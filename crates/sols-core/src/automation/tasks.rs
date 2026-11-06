@@ -41,6 +41,12 @@ pub enum TaskKind {
     },
     RecordPath {
         name: String,
+        /// Camera turn after the alignment (see `ui::turn_camera`); saved into the path file.
+        camera_turn_px: i32,
+    },
+    /// Camera alignment + turn without recording, to check which way a recording would face.
+    TestCamera {
+        turn_px: i32,
     },
     TestPoint {
         key: String,
@@ -49,6 +55,8 @@ pub enum TaskKind {
         key: String,
     },
     ResetCharacter,
+    /// Click the Quest Board's close button (manual unstick / calibration check).
+    CloseQuestBoard,
 }
 
 impl TaskKind {
@@ -64,10 +72,12 @@ impl TaskKind {
             TaskKind::AutoRollCheck => 55,
             TaskKind::RecordPath { .. }
             | TaskKind::PlayPath { .. }
+            | TaskKind::TestCamera { .. }
             | TaskKind::TestPoint { .. }
             | TaskKind::OcrTest { .. }
             | TaskKind::UseItem { .. }
-            | TaskKind::ResetCharacter => 50,
+            | TaskKind::ResetCharacter
+            | TaskKind::CloseQuestBoard => 50,
             TaskKind::Dailies | TaskKind::SeasonPass | TaskKind::QuestBoard | TaskKind::Crafting => 40,
             TaskKind::AntiAfk => 20,
         }
@@ -104,10 +114,12 @@ impl TaskKind {
             TaskKind::AntiAfk => "Anti-AFK".into(),
             TaskKind::UseItem { item, amount } => format!("Use {amount}x {item}"),
             TaskKind::PlayPath { name } => format!("Play path {name}"),
-            TaskKind::RecordPath { name } => format!("Record path {name}"),
+            TaskKind::RecordPath { name, .. } => format!("Record path {name}"),
+            TaskKind::TestCamera { turn_px } => format!("Test camera ({turn_px} px turn)"),
             TaskKind::TestPoint { key } => format!("Test point {key}"),
             TaskKind::OcrTest { key } => format!("OCR test {key}"),
             TaskKind::ResetCharacter => "Reset character".into(),
+            TaskKind::CloseQuestBoard => "Close quest board".into(),
         }
     }
 
@@ -123,6 +135,7 @@ impl TaskKind {
                 | TaskKind::Crafting
                 | TaskKind::PlayPath { .. }
                 | TaskKind::RecordPath { .. }
+                | TaskKind::TestCamera { .. }
                 | TaskKind::ResetCharacter
         )
     }
@@ -173,6 +186,11 @@ pub fn run(ctx: &mut Ctx, kind: &TaskKind) -> Step {
         TaskKind::Dailies => dailies::claim_dailies(ctx),
         TaskKind::SeasonPass => dailies::claim_season_pass(ctx),
         TaskKind::QuestBoard => quest_board::run(ctx),
+        TaskKind::CloseQuestBoard => {
+            ctx.require_in_game()?;
+            ctx.focus()?;
+            quest_board::close_board(ctx)
+        }
         TaskKind::Resonance { biome } => quest_board::resonance(ctx, biome),
         TaskKind::Crafting => crafting::run(ctx),
         TaskKind::AutoRollCheck => auto_roll::check(ctx),
@@ -190,7 +208,12 @@ pub fn run(ctx: &mut Ctx, kind: &TaskKind) -> Step {
             ui::prelude(ctx)?;
             paths::play_named(ctx, name)
         }
-        TaskKind::RecordPath { name } => paths::record(ctx, name),
+        TaskKind::RecordPath { name, camera_turn_px } => paths::record(ctx, name, *camera_turn_px),
+        TaskKind::TestCamera { turn_px } => {
+            ctx.require_in_game()?;
+            ui::prelude(ctx)?;
+            ui::turn_camera(ctx, *turn_px)
+        }
         TaskKind::TestPoint { key } => ui::test_point(ctx, key),
         TaskKind::OcrTest { key } => ui::ocr_test(ctx, key),
         TaskKind::ResetCharacter => ui::reset_character(ctx),

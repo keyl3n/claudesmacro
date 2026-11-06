@@ -46,7 +46,15 @@ pub struct PathFile {
     pub vip: bool,
     pub created: String,
     pub note: String,
+    /// Camera turn (mouse px, see `ui::turn_camera`) applied after the camera alignment when this
+    /// path was recorded; playback applies the same turn so the keys walk the same way.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub camera_turn_px: i32,
     pub events: Vec<PathEvent>,
+}
+
+fn is_zero(v: &i32) -> bool {
+    *v == 0
 }
 
 impl PathFile {
@@ -147,6 +155,7 @@ pub fn play(ctx: &mut Ctx, path: &PathFile) -> Step {
     if events.is_empty() {
         return fail(format!("path '{}' has no key events", path.name));
     }
+    ui::turn_camera(ctx, path.camera_turn_px)?;
     ctx.status(format!("Walking path '{}' ({:.1}s)", path.name, path.duration_s() * mult));
     ctx.focus()?;
     let pauses_before = ctx.shared.control.pause_count();
@@ -186,12 +195,13 @@ pub fn play(ctx: &mut Ctx, path: &PathFile) -> Step {
     result
 }
 
-/// Record a path: prelude (so recordings start from the same spot/camera), then capture physical
-/// key presses until the record-stop hotkey (F8) or Stop.
-pub fn record(ctx: &mut Ctx, name: &str) -> Step {
+/// Record a path: prelude (so recordings start from the same spot/camera) and the optional camera
+/// turn, then capture physical key presses until the record-stop hotkey (F8) or Stop.
+pub fn record(ctx: &mut Ctx, name: &str, camera_turn_px: i32) -> Step {
     use std::sync::atomic::Ordering;
     ctx.require_in_game()?;
     ui::prelude(ctx)?;
+    ui::turn_camera(ctx, camera_turn_px)?;
     let shared = ctx.shared.clone();
     shared.record_stop.store(false, Ordering::SeqCst);
     shared.listener.set_recording(true);
@@ -251,6 +261,7 @@ pub fn record(ctx: &mut Ctx, name: &str) -> Step {
         vip: ctx.cfg.general.vip,
         created: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
         note: String::new(),
+        camera_turn_px,
         events,
     };
     save(&p).map_err(|e| Abort::Failed(e.to_string()))?;
@@ -275,6 +286,24 @@ mod tests {
         }
         let sell: PathFile = serde_json::from_str(BUNDLED[0].1).unwrap();
         assert_eq!(sell.events.last().unwrap().key.as_deref(), Some("e"));
+    }
+
+    #[test]
+    fn camera_turn_round_trip() {
+        // Older files (and EndSol/Noteab ones) have no turn.
+        let old: PathFile = serde_json::from_str(r#"{"events":[]}"#).unwrap();
+        assert_eq!(old.camera_turn_px, 0);
+        assert!(!serde_json::to_string(&old).unwrap().contains("camera_turn_px"));
+        let turned = PathFile { camera_turn_px: 360, ..Default::default() };
+        let back: PathFile = serde_json::from_str(&serde_json::to_string(&turned).unwrap()).unwrap();
+        assert_eq!(back.camera_turn_px, 360);
+    }
+
+    #[test]
+    fn quest_board_turn_reaches_existing_configs() {
+        let cfg: crate::config::PathsConfig = serde_json::from_str(r#"{"speed_multiplier":1.0}"#).unwrap();
+        assert_eq!(cfg.camera_turn_px.get("quest_board"), Some(&crate::config::QUEST_BOARD_DEFAULT_TURN_PX));
+        assert_eq!(cfg.camera_turn_px.get("fishing_spot"), None);
     }
 
     #[test]

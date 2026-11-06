@@ -22,25 +22,53 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
         ui.add(egui::DragValue::new(&mut app.draft.paths.speed_multiplier).range(0.25..=4.0).speed(0.01));
         help(ui, "(1.0 = as recorded; non-VIP characters walking VIP paths are slowed automatically)");
     });
-    egui::Grid::new("path_slots").num_columns(5).striped(true).show(ui, |ui| {
+    help(
+        ui,
+        "Camera turn spins the camera around your character after the alignment, for walks that need to face \
+         another way (the Quest Board can only be opened facing the other way). It is saved into the recording, so \
+         change it before recording. About 360 px = half a turn at Roblox camera sensitivity 1; use Test to check \
+         (it resets your character and turns the camera without recording).",
+    );
+    egui::Grid::new("path_slots").num_columns(7).striped(true).show(ui, |ui| {
         ui.weak("Slot");
         ui.weak("File");
         ui.weak("Status");
+        ui.weak("Camera turn (px)");
+        ui.weak("");
         ui.weak("");
         ui.weak("");
         ui.end_row();
         for (slot, desc) in PATH_SLOTS {
             let file = app.draft.paths.slots.entry(slot.to_string()).or_insert_with(|| slot.to_string());
             ui.label(*desc).on_hover_text(*slot);
-            ui.add(egui::TextEdit::singleline(file).desired_width(120.0));
+            // Claim the width first: a Grid column never grows past last frame's width otherwise.
+            ui.scope(|ui| {
+                ui.set_min_width(120.0);
+                ui.add(egui::TextEdit::singleline(file).desired_width(120.0));
+            });
             let status = match paths::load(file) {
                 Some(p) if paths::is_bundled_default(file) => format!("default ({:.1}s)", p.duration_s()),
+                Some(p) if p.camera_turn_px != 0 => {
+                    format!("recorded ({:.1}s, turned {} px)", p.duration_s(), p.camera_turn_px)
+                }
                 Some(p) => format!("recorded ({:.1}s)", p.duration_s()),
                 None => "missing".into(),
             };
             ui.label(status);
+            // Only non-zero turns are stored, so just looking at the page never changes the config.
+            let turns = &mut app.draft.paths.camera_turn_px;
+            let mut turn = turns.get(*slot).copied().unwrap_or(0);
+            ui.add(egui::DragValue::new(&mut turn).range(-2000..=2000).speed(1.0));
+            if turn == 0 {
+                turns.remove(*slot);
+            } else {
+                turns.insert(slot.to_string(), turn);
+            }
+            if ui.button("Test").on_hover_text("Reset + camera alignment + this turn, without recording").clicked() {
+                app.engine.run_now(TaskKind::TestCamera { turn_px: turn });
+            }
             if ui.button("Record").clicked() {
-                app.engine.run_now(TaskKind::RecordPath { name: file.clone() });
+                app.engine.run_now(TaskKind::RecordPath { name: file.clone(), camera_turn_px: turn });
             }
             if ui.button("Play").clicked() {
                 app.engine.run_now(TaskKind::PlayPath { name: slot.to_string() });
@@ -77,7 +105,7 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.add(egui::TextEdit::singleline(&mut app.new_path_name).desired_width(140.0).hint_text("new path name"));
         if ui.button("Record new").clicked() && !app.new_path_name.trim().is_empty() {
-            app.engine.run_now(TaskKind::RecordPath { name: app.new_path_name.trim().to_string() });
+            app.engine.run_now(TaskKind::RecordPath { name: app.new_path_name.trim().to_string(), camera_turn_px: 0 });
         }
     });
     ui.horizontal(|ui| {
@@ -134,9 +162,12 @@ pub fn calibration(app: &mut App, ui: &mut Ui, st: &SharedState) {
     for group in calibration::groups() {
         let keys: Vec<_> = calibration::KEYS.iter().filter(|k| k.group == group).collect();
         let set = keys.iter().filter(|k| cal.is_set(k.key)).count();
-        egui::CollapsingHeader::new(format!("{group} ({set}/{})", keys.len())).default_open(group == "General").show(
-            ui,
-            |ui| {
+        // Stable id: the "(set/total)" count in the title changes when a pick finishes, and a
+        // title-derived id would forget the open/closed state and collapse the section.
+        egui::CollapsingHeader::new(format!("{group} ({set}/{})", keys.len()))
+            .id_salt(("cal_group", group))
+            .default_open(group == "General")
+            .show(ui, |ui| {
                 egui::Grid::new(("cal", group)).num_columns(3).striped(true).show(ui, |ui| {
                     for k in keys {
                         ui.label(k.label).on_hover_text(k.key);
@@ -160,8 +191,7 @@ pub fn calibration(app: &mut App, ui: &mut Ui, st: &SharedState) {
                         ui.end_row();
                     }
                 });
-            },
-        );
+            });
     }
 }
 

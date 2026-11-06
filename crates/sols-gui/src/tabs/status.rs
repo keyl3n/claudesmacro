@@ -89,13 +89,19 @@ pub fn ui(app: &mut App, ui: &mut Ui, st: &SharedState) {
     crate::widgets::help(ui, "Run-now actions work even while the macro is stopped. Press Stop to cancel one.");
 
     if !st.active_quests.is_empty() {
-        section_title(ui, "Accepted quests");
+        section_title(
+            ui,
+            &format!("Accepted quests ({}/{})", st.active_quests.len(), sols_core::automation::quest_board::MAX_ACTIVE),
+        );
+        let now = sols_core::util::unix_now();
         for q in &st.active_quests {
+            let left = (q.accepted_at + sols_core::automation::quest_board::QUEST_EXPIRE_S - now).max(0) as u64;
             ui.label(format!(
-                "{} ({}){}",
+                "{} ({}){} - dismissed in {} if not done",
                 q.name,
                 q.type_id,
-                q.biome.as_ref().map(|b| format!(" - {b}")).unwrap_or_default()
+                q.biome.as_ref().map(|b| format!(" - {b}")).unwrap_or_default(),
+                sols_core::util::fmt_duration(left)
             ));
         }
     }

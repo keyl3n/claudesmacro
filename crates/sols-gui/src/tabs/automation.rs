@@ -276,12 +276,20 @@ pub fn quests(app: &mut App, ui: &mut Ui, st: &SharedState) {
             if ui.button("Run now").clicked() {
                 app.engine.run_now(TaskKind::QuestBoard);
             }
+            if ui.button("Close board").on_hover_text("Click the Quest Board's close button (if it got stuck open)").clicked()
+            {
+                app.engine.run_now(TaskKind::CloseQuestBoard);
+            }
         });
         help(
             ui,
-            "Needs the 'quest_board' path and the Quest Board calibration. Accepted quests are completed by normal play \
+            "Needs the 'quest_board' path and the Quest Board calibration, including its Close button (the board is \
+             closed after every visit, and before the next reset if a visit was stopped halfway). Accepted quests are completed by normal play \
              (hunts, breakthroughs, meditation), by fishing, or by the Grail/NPC helpers when their paths exist. \
-             Dismissed = blacklisted. Quests that cannot be completed with your setup are dismissed automatically.",
+             Only quest types set to Dismiss are dismissed. The game allows 3 quests at once, so once 3 are accepted \
+             the rest stay on the board until a slot frees up. Quests that cannot be completed with your setup yet (or \
+             whose tier is not allowed) are also left on the board for a later visit. Accepted quests that are still \
+             not completed after 24 hours are dismissed.",
         );
         egui::Grid::new("quest_types").num_columns(3).striped(true).show(ui, |ui| {
             ui.weak("Quest type");
@@ -306,7 +314,8 @@ pub fn quests(app: &mut App, ui: &mut Ui, st: &SharedState) {
         });
         if !st.active_quests.is_empty() {
             ui.label(format!(
-                "Accepted this session: {}",
+                "Accepted ({}/3): {}",
+                st.active_quests.len(),
                 st.active_quests.iter().map(|q| q.name.as_str()).collect::<Vec<_>>().join(", ")
             ));
         }

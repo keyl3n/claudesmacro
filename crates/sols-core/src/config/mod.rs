@@ -553,11 +553,23 @@ pub struct PathsConfig {
     /// Slot -> path file name in `data/paths` (without extension).
     pub slots: BTreeMap<String, String>,
     pub speed_multiplier: f32,
+    /// Slot -> camera turn (mouse px, see `automation::ui::turn_camera`) applied after the camera
+    /// alignment when that slot is recorded. Missing = no turn. The turn is stored in the path
+    /// file, so changing this only affects new recordings.
+    pub camera_turn_px: BTreeMap<String, i32>,
 }
+
+/// At the default alignment the Quest Board cannot be opened; facing the other way it can.
+/// 360 px is about 180° at Roblox camera sensitivity 1.
+pub const QUEST_BOARD_DEFAULT_TURN_PX: i32 = 360;
 
 impl Default for PathsConfig {
     fn default() -> Self {
-        Self { slots: PATH_SLOTS.iter().map(|(s, _)| (s.to_string(), s.to_string())).collect(), speed_multiplier: 1.0 }
+        Self {
+            slots: PATH_SLOTS.iter().map(|(s, _)| (s.to_string(), s.to_string())).collect(),
+            speed_multiplier: 1.0,
+            camera_turn_px: [("quest_board".to_string(), QUEST_BOARD_DEFAULT_TURN_PX)].into(),
+        }
     }
 }
 

@@ -106,7 +106,7 @@ pub fn run(ctx: &mut Ctx) -> Step {
         ctx.sleep_ms(400)?;
         ctx.ctrl_a()?;
         ctx.tap("backspace", 40)?;
-        ctx.type_text(&job.potion)?;
+        ctx.type_text(&super::ui::exact_search(&job.potion))?;
         ctx.tap("enter", 40)?;
         ctx.sleep_ms(1500)?;
         for _ in 0..2 {

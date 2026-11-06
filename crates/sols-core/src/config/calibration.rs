@@ -79,7 +79,7 @@ pub const KEYS: &[CalKey] = &[
     p!("quest_board_dismiss_button", "Dismiss button", "Quest Board"),
     p!("quest_board_claim_button", "Claim button", "Quest Board"),
     p!("quest_board_right_arrow", "Next quest arrow", "Quest Board"),
-    p!("quest_board_close_button", "Close button", "Quest Board"),
+    p!("quest_board_close_button", "Close button (required)", "Quest Board"),
     // Stella's cauldron
     p!("potion_items_tab", "Potions tab", "Crafting"),
     p!("potion_search_bar", "Potion search box", "Crafting"),

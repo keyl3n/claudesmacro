@@ -64,6 +64,9 @@ pub fn biome_combo(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug,
 /// Item name field with suggestions from the wiki item list.
 pub fn item_field(ui: &mut Ui, value: &mut String, width: f32) {
     ui.vertical(|ui| {
+        // Claim the width up front: inside a Grid the cell is only as wide as the column was last
+        // frame, and a text box never grows past that, so the column would stay narrow forever.
+        ui.set_min_width(width);
         ui.add(egui::TextEdit::singleline(value).desired_width(width).hint_text("Item name"));
         let exact = items::all().iter().any(|i| i.eq_ignore_ascii_case(value.trim()));
         if !exact && value.trim().len() >= 2 {

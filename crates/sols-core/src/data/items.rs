@@ -1,4 +1,5 @@
-//! Item names for GUI autocomplete (from the wiki's Category:Items, with tier names expanded).
+//! Item names for GUI autocomplete (from the wiki's Category:Items, with group pages such as
+//! "Runes" or "Candies" expanded into the individual items they list).
 
 use std::sync::OnceLock;
 
@@ -37,5 +38,20 @@ mod tests {
             assert!(all.iter().any(|n| n == name), "missing {name}");
         }
         assert_eq!(super::suggest("portable c", 3), vec!["Portable Crack"]);
+    }
+
+    /// Wiki group pages (one page for several items) and non-items must not be offered as names.
+    #[test]
+    fn no_group_pages() {
+        let all = super::all();
+        for name in
+            ["Runes", "Candies", "Boost Modules", "Potion Gift Boxes", "Easter Eggs", "Quest Board", "Lime", "Items"]
+        {
+            assert!(!all.iter().any(|n| n == name), "{name} is not a single item");
+        }
+        for name in ["Heavenly Potion", "Rune of Wind", "Berry Candy", "Boost Module - V1", "Potion Gift Box"] {
+            assert!(all.iter().any(|n| n == name), "missing {name}");
+        }
+        assert!(!all.iter().any(|n| n.starts_with("Heavenly Potion I")), "Heavenly Potion I/II were removed");
     }
 }

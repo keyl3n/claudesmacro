@@ -75,6 +75,14 @@ pub struct App {
     pub preset: String,
     pub new_asset_id: String,
     pub new_asset_merchant: String,
+    /// The "Show changes" window is open.
+    pub show_changes: bool,
+    /// Which view the "Show changes" window uses (Settings or Config file).
+    pub changes_view: crate::diff::View,
+    /// The "unsaved changes, exit anyway?" dialog is open.
+    confirm_exit: bool,
+    /// The user confirmed exiting; let the next close request through.
+    allow_close: bool,
 }
 
 impl App {
@@ -107,6 +115,10 @@ impl App {
             preset: sols_core::config::calibration::DEFAULT_PRESET.to_string(),
             new_asset_id: String::new(),
             new_asset_merchant: "Mari".into(),
+            show_changes: false,
+            changes_view: Default::default(),
+            confirm_exit: false,
+            allow_close: false,
         }
     }
 
@@ -118,12 +130,22 @@ impl App {
         d != *live
     }
 
-    fn save(&mut self) {
-        match self.engine.apply_config(self.draft.clone()) {
-            Ok(w) => self.warnings = w,
-            Err(e) => self.warnings = vec![format!("Saving failed: {e:#}")],
+    /// Save the draft; false when writing the settings failed.
+    fn save(&mut self) -> bool {
+        let ok = match self.engine.apply_config(self.draft.clone()) {
+            Ok(w) => {
+                self.warnings = w;
+                true
+            }
+            Err(e) => {
+                self.warnings = vec![format!("Saving failed: {e:#}")];
+                false
+            }
+        };
+        if ok {
+            self.draft = (*self.engine.config()).clone();
         }
-        self.draft = (*self.engine.config()).clone();
+        ok
     }
 
     fn top_bar(&mut self, ui: &mut Ui, st: &SharedState) {
@@ -209,6 +231,18 @@ impl App {
                 self.draft = (*self.engine.config()).clone();
                 self.warnings.clear();
             }
+            let changes_label = if dirty {
+                format!("Show changes ({})", crate::diff::change_count(&self.engine.config(), &self.draft))
+            } else {
+                "Show changes".to_string()
+            };
+            if ui
+                .add_enabled(dirty, egui::Button::new(changes_label).selected(self.show_changes && dirty))
+                .on_hover_text("Saved settings on the left, unsaved ones on the right")
+                .clicked()
+            {
+                self.show_changes = !self.show_changes;
+            }
             if dirty {
                 ui.weak("Unsaved changes");
             }
@@ -219,6 +253,82 @@ impl App {
         });
         for w in &self.warnings {
             ui.label(format!("Warning: {w}"));
+        }
+    }
+
+    fn changes_window(&mut self, ctx: &egui::Context) {
+        if !self.show_changes {
+            return;
+        }
+        let live = self.engine.config();
+        let mut open = true;
+        let goto = egui::Window::new("Unsaved changes")
+            .open(&mut open)
+            .collapsible(false)
+            .default_size([900.0, 520.0])
+            .show(ctx, |ui| crate::diff::show(ui, &mut self.changes_view, &live, &self.draft))
+            .and_then(|r| r.inner.flatten());
+        if let Some(section) = goto {
+            self.section = section;
+        }
+        self.show_changes = open;
+    }
+
+    /// Closing the window with unsaved settings asks first.
+    fn exit_guard(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.dirty() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm_exit = true;
+        }
+        if !self.confirm_exit {
+            return;
+        }
+        #[derive(PartialEq)]
+        enum Choice {
+            Save,
+            Discard,
+            Review,
+            Cancel,
+        }
+        let mut choice = None;
+        let modal = egui::Modal::new(egui::Id::unique("confirm_exit")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.heading("Unsaved changes");
+            ui.label("You have unsaved changes. Are you sure you want to exit?");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Save and exit").clicked() {
+                    choice = Some(Choice::Save);
+                }
+                if ui.button("Exit without saving").clicked() {
+                    choice = Some(Choice::Discard);
+                }
+                if ui.button("Show changes").clicked() {
+                    choice = Some(Choice::Review);
+                }
+                if ui.button("Cancel").clicked() {
+                    choice = Some(Choice::Cancel);
+                }
+            });
+        });
+        if choice.is_none() && modal.should_close() {
+            choice = Some(Choice::Cancel);
+        }
+        let Some(choice) = choice else { return };
+        self.confirm_exit = false;
+        let exit = match choice {
+            // A failed save keeps the window open; the error shows in the bottom bar.
+            Choice::Save => self.save(),
+            Choice::Discard => true,
+            Choice::Review => {
+                self.show_changes = true;
+                false
+            }
+            Choice::Cancel => false,
+        };
+        if exit {
+            self.allow_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 }
@@ -261,6 +371,9 @@ impl eframe::App for App {
                 Section::About => tabs::tools::about(self, ui),
             });
         });
+        let ctx = ui.ctx().clone();
+        self.changes_window(&ctx);
+        self.exit_guard(&ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

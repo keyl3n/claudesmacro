@@ -7,6 +7,7 @@
 //! single-instance mutex, logging and the window are created.
 
 mod app;
+mod diff;
 mod tabs;
 mod theme;
 mod widgets;

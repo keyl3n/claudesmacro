@@ -55,11 +55,16 @@ pub struct LogLine {
     pub text: String,
 }
 
-#[derive(Clone, Debug)]
+/// A quest the macro accepted on the Quest Board (saved to `data/quests.json`).
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ActiveQuest {
     pub name: String,
     pub type_id: String,
     pub biome: Option<String>,
+    /// Unix seconds when it was accepted; it is dismissed once it is older than
+    /// [`QUEST_EXPIRE_S`](crate::automation::quest_board::QUEST_EXPIRE_S).
+    #[serde(default)]
+    pub accepted_at: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -88,6 +93,9 @@ pub struct SharedState {
     pub recording: Option<String>,
     pub pick: Option<PickState>,
     pub active_quests: Vec<ActiveQuest>,
+    /// The macro opened the Quest Board and has not confirmed it closed (e.g. stopped mid-visit).
+    /// The next character reset clicks the board's close button first.
+    pub quest_board_open: bool,
     pub unmatched_assets: VecDeque<String>,
     pub fflag_warnings: Vec<String>,
     pub hosts: hosts::HostsStatus,
@@ -232,7 +240,10 @@ impl Engine {
         let listener = Listener::start(config.hotkeys.clone());
         let shared = Arc::new(Shared {
             config: ArcSwap::from_pointee(config),
-            state: RwLock::new(SharedState::default()),
+            state: RwLock::new(SharedState {
+                active_quests: crate::automation::quest_board::load_active(),
+                ..SharedState::default()
+            }),
             stats: Mutex::new(Stats::load()),
             log: Mutex::new(VecDeque::new()),
             control: Control::new(),

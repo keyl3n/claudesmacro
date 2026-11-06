@@ -13,6 +13,14 @@ use super::ctx::{Ctx, Step, fail};
 pub fn reset_character(ctx: &mut Ctx) -> Step {
     ctx.require_in_game()?;
     ctx.focus()?;
+    // An open Quest Board swallows Esc, so the reset would do nothing.
+    if ctx.shared.state.read().quest_board_open {
+        ctx.log("The Quest Board was left open; closing it before resetting");
+        match ctx.critical(super::quest_board::close_board) {
+            Err(super::ctx::Abort::Failed(e)) => ctx.warn(format!("Could not close the Quest Board: {e}")),
+            other => other?,
+        }
+    }
     ctx.status("Resetting character");
     ctx.critical(|ctx| {
         ctx.tap("esc", 60)?;
@@ -72,6 +80,22 @@ pub fn zoom_normalize(ctx: &mut Ctx) -> Step {
     ctx.sleep_ms(300)
 }
 
+/// Spin the camera around the character: right-drag sideways by `px` mouse pixels from the
+/// middle of the screen (positive = to the right). How many degrees a pixel is depends on the
+/// Roblox camera sensitivity; at sensitivity 1 it is about half a degree, so 360 px ~ 180°.
+/// The same pixel count always gives the same turn, which is all a recorded walk needs.
+pub fn turn_camera(ctx: &mut Ctx, px: i32) -> Step {
+    if px == 0 {
+        return Ok(());
+    }
+    ctx.focus()?;
+    let c = ctx.client()?;
+    let (cx, cy) = c.center();
+    let steps = (px.unsigned_abs() / 20).max(1);
+    input::right_drag(cx, cy, px, 0, steps);
+    ctx.sleep_ms(250)
+}
+
 /// Deterministic start for every recorded walk: (unequip) -> reset -> close chat -> camera -> zoom.
 pub fn prelude(ctx: &mut Ctx) -> Step {
     ctx.require_in_game()?;
@@ -90,6 +114,17 @@ fn aura_is_none(ctx: &Ctx) -> Option<bool> {
     st.aura_known.then(|| st.aura.is_none())
 }
 
+/// Zoom the camera out a little over the middle of the screen. In first person Roblox locks the
+/// cursor to the centre, so every click on a menu would land in the middle of the screen instead.
+/// Wheel-down only ever zooms out, so this can never put the camera into first person.
+fn leave_first_person(ctx: &mut Ctx) -> Step {
+    let c = ctx.client()?;
+    let (cx, cy) = c.center();
+    input::smooth_move_to(cx, cy, 4, Duration::from_millis(40));
+    ctx.scroll(-10, 25)?;
+    ctx.sleep_ms(250)
+}
+
 /// Unequip the current aura (aura storage -> first slot -> Equip/Unequip), verified via the RPC.
 pub fn unequip_aura(ctx: &mut Ctx) -> Step {
     if aura_is_none(ctx) == Some(true) {
@@ -104,12 +139,13 @@ pub fn unequip_aura(ctx: &mut Ctx) -> Step {
     ctx.focus()?;
     ctx.status("Unequipping aura");
     for attempt in 0..2 {
+        leave_first_person(ctx)?;
         ctx.click_key("aura_menu")?;
-        ctx.sleep_ms(600)?;
+        ctx.sleep_ms(800)?;
+        // No mouse wheel in here: the storage opens at the top (equipped aura first), and when the
+        // list cannot scroll any further Roblox hands the wheel to the camera, which zoomed into
+        // first person and then sent every following click (and the zoom-out) into the list.
         let (sx, sy) = ctx.point("first_aura_slot_pos")?;
-        input::smooth_move_to(sx, sy, 6, Duration::from_millis(60));
-        ctx.scroll(30, 5)?; // list to the top: the equipped aura is listed first
-        ctx.sleep_ms(250)?;
         ctx.click_xy(sx, sy)?;
         ctx.sleep_ms(400)?;
         ctx.click_key("equip_aura_button")?;
@@ -166,7 +202,7 @@ pub fn use_item(ctx: &mut Ctx, item: &str, amount: u32) -> Step<bool> {
     ctx.ctrl_a()?;
     ctx.tap("backspace", 40)?;
     ctx.sleep_ms(150)?;
-    ctx.type_text(item)?;
+    ctx.type_text(&exact_search(item))?;
     ctx.sleep_ms(500)?;
     ctx.click_key("first_item_inventory_slot_pos")?;
     ctx.sleep_ms(450)?;
@@ -198,6 +234,28 @@ pub fn use_item(ctx: &mut Ctx, item: &str, amount: u32) -> Step<bool> {
     ctx.stat(crate::tracking::stats::Stat::ItemUsed(item, amount.max(1) as u64));
     ctx.log(format!("Used {amount}x {item}"));
     Ok(true)
+}
+
+/// Search-box text that matches `name` and nothing else: `^name$`, so "Biome Randomizer" no longer
+/// also lists "One-time Biome Randomizer" (which could land in the first slot and be used).
+/// Pattern characters are put in a `[x]` class instead of being backslash/percent-escaped, which
+/// reads the same as a regex and as a Lua pattern. The few characters that cannot go in a class
+/// that way become `.` (any one character).
+pub fn exact_search(name: &str) -> String {
+    let mut out = String::from("^");
+    for ch in name.trim().chars() {
+        match ch {
+            '(' | ')' | '.' | '*' | '+' | '-' | '?' | '$' | '{' | '}' | '|' => {
+                out.push('[');
+                out.push(ch);
+                out.push(']');
+            }
+            '^' | '[' | ']' | '%' | '\\' => out.push('.'),
+            _ => out.push(ch),
+        }
+    }
+    out.push('$');
+    out
 }
 
 /// OCR of a small slot often only catches part of the name; accept a match on the first word.
@@ -250,4 +308,28 @@ pub fn ocr_test(ctx: &mut Ctx, key: &str) -> Step {
     ctx.log(msg.clone());
     ctx.shared.notice(msg);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exact_search;
+
+    #[test]
+    fn exact_search_patterns() {
+        assert_eq!(exact_search("Biome Randomizer"), "^Biome Randomizer$");
+        assert_eq!(exact_search(" Godly Potion (Zeus) "), "^Godly Potion [(]Zeus[)]$");
+        assert_eq!(exact_search("Axis Potion?"), "^Axis Potion[?]$");
+        assert_eq!(exact_search("One-time Biome Randomizer"), "^One[-]time Biome Randomizer$");
+    }
+
+    #[test]
+    fn exact_search_only_matches_the_item() {
+        let names = crate::data::items::all();
+        for name in names {
+            let re = regex::Regex::new(&format!("(?i){}", exact_search(name))).unwrap();
+            for other in names {
+                assert_eq!(re.is_match(other), other.eq_ignore_ascii_case(name), "{name} vs {other}");
+            }
+        }
+    }
 }
