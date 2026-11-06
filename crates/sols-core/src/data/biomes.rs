@@ -60,7 +60,6 @@ pub const BIOMES: &[BiomeInfo] = &[
     BiomeInfo { name: "Blazing Sun", aliases: &[], color: Some(0xffe389), rare: false, duration_s: None },
     BiomeInfo { name: "Incinerator", aliases: &[], color: Some(0xd3593b), rare: false, duration_s: Some(200) },
     BiomeInfo { name: "Eggland", aliases: &[], color: None, rare: false, duration_s: None },
-    BiomeInfo { name: "The Truth", aliases: &[], color: Some(0xffffff), rare: false, duration_s: None },
     BiomeInfo { name: "Limbo", aliases: &["The Limbo"], color: None, rare: false, duration_s: None },
 ];
 

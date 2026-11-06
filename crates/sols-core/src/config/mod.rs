@@ -615,6 +615,8 @@ impl Config {
     /// Make sure every biome / merchant / quest type / path slot has an entry, so editing UIs never
     /// have to insert defaults (which would look like unsaved changes).
     pub fn normalize(&mut self) {
+        // Drop settings for biomes that are no longer in the table (e.g. removed entries).
+        self.biomes.per_biome.retain(|name, _| biomes::BIOMES.iter().any(|b| b.name == name.as_str()));
         for b in biomes::BIOMES {
             self.biomes
                 .per_biome
@@ -697,6 +699,16 @@ mod tests {
         let p = Ping::Role("123".into());
         assert_eq!(serde_json::to_string(&p).unwrap(), r#"{"type":"Role","id":"123"}"#);
         assert_eq!(serde_json::to_string(&Ping::Everyone).unwrap(), r#"{"type":"Everyone"}"#);
+    }
+
+    #[test]
+    fn normalize_prunes_removed_biomes() {
+        let mut cfg: Config =
+            serde_json::from_str(r#"{"biomes":{"per_biome":{"The Truth":{"notify_start":true}}}}"#).unwrap();
+        cfg.normalize();
+        assert!(!cfg.biomes.per_biome.contains_key("The Truth"));
+        assert!(cfg.biomes.per_biome.contains_key("Windy"));
+        assert!(crate::data::biomes::lookup("The Truth").is_none());
     }
 
     #[test]
