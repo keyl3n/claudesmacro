@@ -6,6 +6,7 @@
 use egui::{Color32, RichText, TextWrapMode, Ui};
 use serde_json::Value;
 use sols_core::config::Config;
+use sols_core::config::labels::{self, fmt_value, human, is_scalar_list, join_labels};
 
 use crate::app::Section;
 
@@ -102,9 +103,9 @@ pub fn diff_rows(old: &[&str], new: &[&str]) -> Vec<Row> {
 }
 
 /// Pretty JSON of the settings the Save button covers (calibration is saved live, so both sides
-/// get the same calibration and it never shows up as a change).
+/// get the same calibration and it never shows up as a change). Secrets are masked.
 fn settings_json(cfg: &Config, calibration_from: &Config) -> String {
-    let mut c = cfg.clone();
+    let mut c = labels::masked(cfg);
     c.calibration = calibration_from.calibration.clone();
     serde_json::to_string_pretty(&c).unwrap_or_else(|e| format!("(could not show the settings: {e})"))
 }
@@ -113,24 +114,26 @@ fn settings_json(cfg: &Config, calibration_from: &Config) -> String {
 // Settings view
 // ---------------------------------------------------------------------------------------------
 
-/// Config sections (top-level JSON keys) in page order: heading, and the page "Open page" goes to.
-const SECTION_PAGES: &[(&str, &str, Section)] = &[
-    ("general", "General", Section::General),
-    ("hotkeys", "General: Hotkeys", Section::General),
-    ("webhook", "Webhook", Section::Webhook),
-    ("biomes", "Biome notifications", Section::Biomes),
-    ("merchants", "Merchants", Section::Merchants),
-    ("auras", "Aura notifications", Section::Auras),
-    ("items", "Items", Section::Items),
-    ("limbo", "Limbo", Section::Limbo),
-    ("fishing", "Fishing", Section::Fishing),
-    ("dailies", "Quests: Daily quests", Section::Quests),
-    ("season_pass", "Quests: Season pass", Section::Quests),
-    ("quest_board", "Quests: Quest board", Section::Quests),
-    ("auto_roll", "Quests: Auto Roll guard", Section::Quests),
-    ("crafting", "Crafting", Section::Crafting),
-    ("relaunch", "Relaunch", Section::Relaunch),
-    ("paths", "Paths", Section::Paths),
+/// Config sections (top-level JSON keys) in page order, and the page "Open page" goes to. The
+/// headings come from [`labels::SECTIONS`].
+const SECTION_PAGES: &[(&str, Section)] = &[
+    ("general", Section::General),
+    ("hotkeys", Section::General),
+    ("webhook", Section::Webhook),
+    ("bot", Section::Bot),
+    ("biomes", Section::Biomes),
+    ("merchants", Section::Merchants),
+    ("auras", Section::Auras),
+    ("items", Section::Items),
+    ("limbo", Section::Limbo),
+    ("fishing", Section::Fishing),
+    ("dailies", Section::Quests),
+    ("season_pass", Section::Quests),
+    ("quest_board", Section::Quests),
+    ("auto_roll", Section::Quests),
+    ("crafting", Section::Crafting),
+    ("relaunch", Section::Relaunch),
+    ("paths", Section::Paths),
 ];
 
 /// One changed setting. `None` = the setting does not exist on that side (added / removed entry).
@@ -140,83 +143,6 @@ pub struct Change {
     pub path: String,
     pub old: Option<String>,
     pub new: Option<String>,
-}
-
-/// Field names whose generated label would read badly; worded like the settings pages.
-const LABELS: &[(&str, &str)] = &[
-    ("vip", "I own VIP"),
-    ("verify_with_ocr", "Check the first slot with OCR"),
-    ("anti_afk", "Anti-AFK"),
-    ("biome_rules", "Biome rule"),
-    ("interval_rules", "Interval rule"),
-    ("jobs", "Craft"),
-    ("pick", "Calibration pick"),
-    ("record_stop", "Stop path recording"),
-];
-
-/// `every_min` -> "Every (min)", `unequip_before_paths` -> "Unequip before paths". Keys that are
-/// data rather than field names (biome / merchant names) are kept as they are.
-fn human(key: &str) -> String {
-    if let Some((_, label)) = LABELS.iter().find(|(k, _)| *k == key) {
-        return label.to_string();
-    }
-    if !key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
-        return key.to_string();
-    }
-    let (stem, unit) = [("_ms", " (ms)"), ("_min", " (min)"), ("_secs", " (s)"), ("_s", " (s)")]
-        .iter()
-        .find_map(|(suffix, unit)| key.strip_suffix(suffix).map(|s| (s, *unit)))
-        .unwrap_or((key, ""));
-    let words: Vec<&str> = stem
-        .split('_')
-        .map(|w| match w {
-            "ocr" => "OCR",
-            "afk" => "AFK",
-            "vip" => "VIP",
-            "url" => "URL",
-            "id" => "ID",
-            "ids" => "IDs",
-            _ => w,
-        })
-        .collect();
-    let mut out = words.join(" ");
-    if let Some(first) = out.get_mut(0..1) {
-        first.make_ascii_uppercase();
-    }
-    out + unit
-}
-
-/// "Items" > "Biome rule" > "#1" > "Item" reads "Biome rule #1 > Item".
-fn join_labels(labels: &[String]) -> String {
-    let mut out = String::new();
-    for l in labels {
-        if !out.is_empty() {
-            out.push_str(if l.starts_with('#') { " " } else { " > " });
-        }
-        out.push_str(l);
-    }
-    out
-}
-
-fn is_scalar_list(v: &[Value]) -> bool {
-    v.iter().all(|x| !x.is_object() && !x.is_array())
-}
-
-fn fmt_value(v: &Value) -> String {
-    match v {
-        Value::Null => "(none)".into(),
-        Value::Bool(true) => "On".into(),
-        Value::Bool(false) => "Off".into(),
-        Value::Number(n) => n.to_string(),
-        Value::String(s) if s.is_empty() => "(empty)".into(),
-        Value::String(s) => s.clone(),
-        Value::Array(a) if a.is_empty() => "(empty list)".into(),
-        Value::Array(a) if is_scalar_list(a) => a.iter().map(fmt_value).collect::<Vec<_>>().join(", "),
-        Value::Array(a) => format!("{} entries", a.len()),
-        Value::Object(o) => {
-            o.iter().map(|(k, v)| format!("{}: {}", human(k), fmt_value(v))).collect::<Vec<_>>().join(", ")
-        }
-    }
 }
 
 /// Collect the differences between `old` and `new` (either may be missing) as settings rows.
@@ -252,12 +178,14 @@ fn walk(
                 child(a.get(i), b.get(i), format!("#{}", i + 1), i.to_string(), out);
             }
         }
-        _ => out.push(Change {
-            label: join_labels(labels),
-            path: keys.join("."),
-            old: old.map(fmt_value),
-            new: new.map(fmt_value),
-        }),
+        _ => {
+            let path = keys.join(".");
+            let show = |v: &Value| match v {
+                Value::String(s) if labels::is_secret(&path) => labels::mask_secret(s),
+                v => fmt_value(v),
+            };
+            out.push(Change { label: join_labels(labels), old: old.map(show), new: new.map(show), path })
+        }
     }
 }
 
@@ -271,17 +199,18 @@ pub fn setting_changes(saved: &Config, pending: &Config) -> Vec<(&'static str, S
     };
     let (old, new) = (to_value(saved), to_value(pending));
     let mut out = Vec::new();
-    for (key, title, page) in SECTION_PAGES {
+    for (key, page) in SECTION_PAGES {
+        let title = labels::section_title(key).unwrap_or(key);
         let mut changes = Vec::new();
         walk(old.get(key), new.get(key), &mut Vec::new(), &mut vec![key.to_string()], &mut changes);
         if !changes.is_empty() {
-            out.push((*title, *page, changes));
+            out.push((title, *page, changes));
         }
     }
     // Sections added to the config later and missing from SECTION_PAGES still show up.
     let mut other = Vec::new();
     if let (Value::Object(a), Value::Object(b)) = (&old, &new) {
-        for (k, v) in a.iter().filter(|(k, _)| !SECTION_PAGES.iter().any(|(s, ..)| s == k)) {
+        for (k, v) in a.iter().filter(|(k, _)| !SECTION_PAGES.iter().any(|(s, _)| s == k)) {
             walk(Some(v), b.get(k), &mut vec![human(k)], &mut vec![k.clone()], &mut other);
         }
     }
@@ -471,13 +400,15 @@ mod tests {
     }
 
     #[test]
-    fn labels() {
-        assert_eq!(human("every_min"), "Every (min)");
-        assert_eq!(human("unequip_before_paths"), "Unequip before paths");
-        assert_eq!(human("reenter_delay_s"), "Reenter delay (s)");
-        assert_eq!(human("Glitched"), "Glitched");
-        assert_eq!(human("asset_ids"), "Asset IDs");
-        assert_eq!(human("ignore_after_user_input_s"), "Ignore after user input (s)");
+    fn secrets_are_masked() {
+        let saved = Config::default();
+        let mut pending = saved.clone();
+        pending.bot.token = "MTIz.abc.secretTOKEN".into();
+        let s = setting_changes(&saved, &pending);
+        let (title, page, changes) = &s[0];
+        assert_eq!((*title, *page), ("Discord bot", Section::Bot));
+        assert_eq!(changes[0].new.as_deref(), Some("••••••••OKEN"));
+        assert!(!settings_json(&pending, &saved).contains("secretTOKEN"));
     }
 
     #[test]

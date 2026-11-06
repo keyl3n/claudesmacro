@@ -18,4 +18,4 @@ pub mod ui;
 
 pub use control::{Control, RunState};
 pub use ctx::{Abort, Ctx, Step};
-pub use tasks::TaskKind;
+pub use tasks::{TaskKind, TaskUpdate};

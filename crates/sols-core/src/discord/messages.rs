@@ -12,7 +12,7 @@ pub const STATUS_YELLOW: u32 = 0xfdd835;
 pub const STATUS_RED: u32 = 0xff4444;
 pub const STATUS_GREY: u32 = 0x9e9e9e;
 
-fn footer() -> Value {
+pub(crate) fn footer() -> Value {
     json!({ "text": format!("{} {}", crate::APP_NAME, crate::APP_VERSION) })
 }
 
@@ -35,7 +35,7 @@ pub fn ping_parts(ping: &Ping) -> (String, Value) {
     }
 }
 
-fn discord_time(at: DateTime<Utc>) -> String {
+pub(crate) fn discord_time(at: DateTime<Utc>) -> String {
     let t = at.timestamp();
     format!("<t:{t}:T> (<t:{t}:R>)")
 }

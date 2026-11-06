@@ -2,6 +2,8 @@
 //! older versions load fine and new fields get their defaults.
 
 pub mod calibration;
+pub mod labels;
+pub mod settings;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -113,6 +115,21 @@ impl Default for WebhookConfig {
     fn default() -> Self {
         Self { url: String::new(), status_messages: true, screenshot_rare_biomes: false, stats_every_min: 0 }
     }
+}
+
+/// Discord bot remote control (slash commands, see [`crate::discord::bot`]).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct BotConfig {
+    pub enabled: bool,
+    /// Bot token from the Discord Developer Portal (Bot > Reset Token).
+    pub token: String,
+    /// Discord user IDs that may use the commands, besides the bot's owner.
+    pub allowed_users: Vec<String>,
+    /// Discord role IDs whose members may use the commands (in servers).
+    pub allowed_roles: Vec<String>,
+    /// Replies only the person who used the command can see.
+    pub private_replies: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -578,6 +595,7 @@ impl Default for PathsConfig {
 pub struct Config {
     pub general: GeneralConfig,
     pub webhook: WebhookConfig,
+    pub bot: BotConfig,
     pub biomes: BiomeNotifyConfig,
     pub merchants: MerchantConfig,
     pub auras: AuraConfig,
@@ -685,6 +703,14 @@ impl Config {
             check_ping(&rule.ping, &format!("Merchant {m}"), &mut out);
         }
         check_ping(&self.auras.ping, "Aura", &mut out);
+        if self.bot.enabled && self.bot.token.trim().is_empty() {
+            out.push("Discord bot: paste the bot token (or turn the bot off).".into());
+        }
+        for id in self.bot.allowed_users.iter().chain(&self.bot.allowed_roles) {
+            if !id.trim().chars().all(|c| c.is_ascii_digit()) {
+                out.push(format!("Discord bot: '{id}' is not a Discord ID (numbers only)."));
+            }
+        }
         out
     }
 }

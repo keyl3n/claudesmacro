@@ -34,6 +34,27 @@ impl Counters {
     fn bump(map: &mut BTreeMap<String, u64>, key: &str, n: u64) {
         *map.entry(key.to_string()).or_default() += n;
     }
+
+    /// The totals shown on the Stats page and by the Discord bot's `/stats` (uptime is separate).
+    pub fn totals(&self) -> [(&'static str, u64); 15] {
+        [
+            ("Biomes seen", self.biomes.values().sum()),
+            ("Merchants", self.merchants.values().sum()),
+            ("Auras rolled", self.auras),
+            ("Fish caught", self.fish_caught),
+            ("Sell trips", self.fish_sell_trips),
+            ("Items used", self.items_used.values().sum()),
+            ("Quests accepted", self.quests_accepted),
+            ("Quests dismissed", self.quests_dismissed),
+            ("Quests claimed", self.quests_claimed),
+            ("Daily quest runs", self.dailies_runs),
+            ("Season pass runs", self.season_pass_runs),
+            ("Craft sessions", self.craft_sessions),
+            ("Relaunches", self.relaunches),
+            ("Disconnects", self.disconnects),
+            ("Limbo exits", self.limbo_exits),
+        ]
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

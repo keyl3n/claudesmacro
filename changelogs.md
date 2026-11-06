@@ -1,3 +1,19 @@
+## v0.3.0
+- Added an optional **Discord bot** for controlling the macro from Discord with slash commands (Notifications > **Discord bot**, off by default). The bot runs inside ClaudesMacro and connects out to Discord, so no ports need to be opened. Its replies are embeds in the same style as the webhook messages. Commands:
+  - `/status`: what the macro is doing (Roblox state, biome, aura, current task, accepted quests, recent events), optionally with a screenshot
+  - `/start`, `/pause` and `/stop`
+  - `/run`: any of the **Run now** actions (daily quests, season pass, quest board, close quest board, crafting, unequip aura, Auto Roll check, reset character, enter Limbo, relaunch). The reply changes from Queued to Running to done or failed, with an optional screenshot at the end
+  - `/use-item`: use an item, with item name suggestions
+  - `/stats`: session or lifetime stats
+  - `/screenshot` and `/logs`
+  - `/settings view` shows one settings page. `/settings set` changes one setting and saves it right away, with suggestions for the setting and its value. The bot's own settings and calibration can only be changed in the macro's window
+- Only the bot's owner and the users and roles listed on the **Discord bot** page can use the commands. Everyone else gets "Not allowed". **Private replies** makes the replies visible only to the person who used the command
+- Settings changed from Discord show up in the window right away, and your unsaved edits are kept
+- The bot token and the webhook URL are masked in **Show changes** and never shown in Discord
+- Added a GitHub Actions workflow that runs the tests and builds the Windows exe on every push. Running it by hand with a version number (optionally as a pre-release) publishes a GitHub release with `ClaudesMacro-vX.Y.Z-win-x64.exe` attached
+- Release notes are now taken from this changelog: a release uses the section for its version, and the workflow stops with an error if that section is missing
+- Added Dependabot, which checks weekly for updates to the Rust crates and the GitHub Actions the workflow uses
+
 ## v0.2.1
 - Fixed the Quest Board misreading some quest names (e.g. "Hell Breakthrough" read as "Hell Breol<through"). A misread name is now matched to the closest known quest name, and the log shows the correction (`OCR read 'Hell Breol<through' -> 'Hell Breakthrough'`). If a name still can't be read, the macro reads it again using only the white title text. Breakthrough quests now get their biome even when the name was misread, and quests saved under a misread name in `data/quests.json` are corrected when the macro starts
 - Fixed the Quest Board trying over and over to claim accepted quests that weren't finished. A greyed-out **Claim Rewards** button is no longer treated as claimable. After clicking Claim, the macro checks that the quest actually left the slot before counting it as claimed. If it didn't, the quest stays tracked as in progress

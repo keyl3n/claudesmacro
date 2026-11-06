@@ -197,23 +197,7 @@ pub fn calibration(app: &mut App, ui: &mut Ui, st: &SharedState) {
 
 fn counters_grid(ui: &mut Ui, c: &Counters) {
     egui::Grid::new("counters").num_columns(2).striped(true).show(ui, |ui| {
-        let rows: [(&str, u64); 15] = [
-            ("Biomes seen", c.biomes.values().sum()),
-            ("Merchants", c.merchants.values().sum()),
-            ("Auras rolled", c.auras),
-            ("Fish caught", c.fish_caught),
-            ("Sell trips", c.fish_sell_trips),
-            ("Items used", c.items_used.values().sum()),
-            ("Quests accepted", c.quests_accepted),
-            ("Quests dismissed", c.quests_dismissed),
-            ("Quests claimed", c.quests_claimed),
-            ("Daily quest runs", c.dailies_runs),
-            ("Season pass runs", c.season_pass_runs),
-            ("Craft sessions", c.craft_sessions),
-            ("Relaunches", c.relaunches),
-            ("Disconnects", c.disconnects),
-            ("Limbo exits", c.limbo_exits),
-        ];
+        let rows = c.totals();
         for (k, v) in rows {
             ui.label(k);
             ui.label(group_thousands(v));

@@ -2,7 +2,9 @@
 
 use std::time::Instant;
 
-use super::ctx::{Ctx, Step, fail};
+use crossbeam_channel::Sender;
+
+use super::ctx::{Abort, Ctx, Step, fail};
 use super::{auto_roll, crafting, dailies, items, limbo, paths, quest_board, relaunch, ui};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -141,6 +143,14 @@ impl TaskKind {
     }
 }
 
+/// Progress of a task queued with a reply channel (the Discord bot's `/run`). When the channel
+/// closes without `Started`, the task was dropped (the same task was already queued).
+#[derive(Clone, Debug, PartialEq)]
+pub enum TaskUpdate {
+    Started,
+    Finished(Result<(), Abort>),
+}
+
 /// A queued task (ordered by priority, then FIFO).
 #[derive(Debug)]
 pub struct QueuedTask {
@@ -148,6 +158,7 @@ pub struct QueuedTask {
     pub manual: bool,
     pub not_before: Option<Instant>,
     pub seq: u64,
+    pub reply: Option<Sender<TaskUpdate>>,
 }
 
 impl QueuedTask {

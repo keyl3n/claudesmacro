@@ -7,6 +7,7 @@
 //! - **supervisor**: hotkeys, calibration picks, relaunch watchdog, merchant chat OCR, stats saving.
 //! - **actor**: the only thread that sends input; runs queued tasks by priority, interval tasks,
 //!   and the idle activity (fishing / Limbo / anti-AFK).
+//! - **discord-bot**: optional slash-command remote control (see [`crate::discord::bot`]).
 //! - plus the webhook, OCR and listener threads.
 
 use std::collections::{HashMap, VecDeque};
@@ -23,10 +24,10 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use parking_lot::{Mutex, RwLock};
 
 use crate::automation::fishing::{self, FishingState};
-use crate::automation::tasks::{self, QueuedTask, TaskKind};
+use crate::automation::tasks::{self, QueuedTask, TaskKind, TaskUpdate};
 use crate::automation::{Abort, Control, Ctx, RunState, merchant_ocr};
 use crate::config::calibration::{self, CalKind, Rect};
-use crate::config::{Config, IdleActivity, MerchantSource as CfgMerchantSource, Ping};
+use crate::config::{Config, IdleActivity, MerchantSource as CfgMerchantSource, Ping, settings};
 use crate::data::{auras, biomes};
 use crate::discord::messages::{self, STATUS_GREEN, STATUS_GREY, STATUS_RED, STATUS_YELLOW};
 use crate::discord::webhook::{self, Attachment, WebhookSender};
@@ -106,6 +107,18 @@ pub struct SharedState {
     /// Bumped whenever the engine itself changes the config (calibration picks, presets).
     pub config_rev: u64,
     pub ocr_ok: Option<Result<(), String>>,
+    pub bot: crate::discord::bot::BotStatus,
+}
+
+/// Result of [`Engine::set_setting`].
+#[derive(Clone, Debug)]
+pub struct SettingChanged {
+    /// "General > Idle activity"
+    pub label: String,
+    pub old: String,
+    pub new: String,
+    /// Validation warnings the change introduced.
+    pub warnings: Vec<String>,
 }
 
 pub struct Shared {
@@ -120,6 +133,8 @@ pub struct Shared {
     pub http: reqwest::blocking::Client,
     pub record_stop: AtomicBool,
     pub last_macro_input_ms: AtomicU64,
+    /// Held while the saved config is read, changed and stored (GUI, Discord bot, calibration).
+    config_lock: Mutex<()>,
     task_tx: Sender<QueuedTask>,
     task_seq: AtomicU64,
     event_tx: Sender<(GameEvent, Option<Vec<u8>>)>,
@@ -185,9 +200,19 @@ impl Shared {
     }
 
     pub fn queue_task_at(&self, kind: TaskKind, manual: bool, not_before: Option<Instant>) {
+        self.queue_task_with(kind, manual, not_before, None);
+    }
+
+    fn queue_task_with(
+        &self,
+        kind: TaskKind,
+        manual: bool,
+        not_before: Option<Instant>,
+        reply: Option<Sender<TaskUpdate>>,
+    ) {
         let prio = kind.priority();
         let seq = self.task_seq.fetch_add(1, Ordering::SeqCst);
-        let _ = self.task_tx.send(QueuedTask { kind, manual, not_before, seq });
+        let _ = self.task_tx.send(QueuedTask { kind, manual, not_before, seq, reply });
         if not_before.is_none() {
             self.control.raise_pending(prio);
         }
@@ -212,6 +237,7 @@ impl Shared {
     }
 
     fn modify_config(&self, f: impl FnOnce(&mut Config)) -> Result<()> {
+        let _guard = self.config_lock.lock();
         let mut cfg = (*self.config.load_full()).clone();
         f(&mut cfg);
         cfg.save()?;
@@ -253,6 +279,7 @@ impl Engine {
             http: webhook::http_client(),
             record_stop: AtomicBool::new(false),
             last_macro_input_ms: AtomicU64::new(0),
+            config_lock: Mutex::new(()),
             task_tx,
             task_seq: AtomicU64::new(0),
             event_tx: event_tx.clone(),
@@ -279,7 +306,10 @@ impl Engine {
             biomes::verify_icons(&s.http);
             s.state.write().hosts = hosts::status();
         });
-        Ok(Engine { shared })
+        let engine = Engine { shared };
+        let e = engine.clone();
+        spawn("discord-bot", move || crate::discord::bot::run(e));
+        Ok(engine)
     }
 
     pub fn shared(&self) -> &Arc<Shared> {
@@ -314,9 +344,17 @@ impl Engine {
         stop_macro(&self.shared);
     }
 
+    /// Pause when running (unlike [`Engine::toggle_pause`], never resumes).
+    pub fn pause_macro(&self) {
+        if self.run_state() == RunState::Running {
+            toggle_pause(&self.shared);
+        }
+    }
+
     /// Validate, save and activate a config edited in the GUI. Calibration and path slots edited
     /// by the engine meanwhile are kept. Returns validation warnings.
     pub fn apply_config(&self, mut cfg: Config) -> Result<Vec<String>> {
+        let _guard = self.shared.config_lock.lock();
         let live = self.shared.config.load_full();
         cfg.calibration = live.calibration.clone();
         cfg.normalize();
@@ -331,6 +369,40 @@ impl Engine {
     pub fn run_now(&self, kind: TaskKind) {
         self.shared.info(format!("Queued: {}", kind.label()));
         self.shared.queue_task(kind, true);
+    }
+
+    /// [`Engine::run_now`] that reports when the task starts and how it ended.
+    pub fn run_now_tracked(&self, kind: TaskKind) -> Receiver<TaskUpdate> {
+        let (tx, rx) = unbounded();
+        self.shared.info(format!("Queued: {}", kind.label()));
+        self.shared.queue_task_with(kind, true, None, Some(tx));
+        rx
+    }
+
+    /// PNG of the Roblox window's client area (None when Roblox has no window).
+    pub fn screenshot(&self) -> Option<Vec<u8>> {
+        self.shared.client_screenshot()
+    }
+
+    /// Change one setting outside the settings pages (Discord `/settings set`), then save and apply
+    /// it. `query` is a path or label (see [`settings::find`]); `source` is named in the log.
+    pub fn set_setting(&self, query: &str, value: &str, source: &str) -> Result<SettingChanged, String> {
+        let _guard = self.shared.config_lock.lock();
+        let live = self.shared.config.load_full();
+        let (old, cfg) = settings::set(&live, query, value)?;
+        let new = settings::find(&cfg, &old.path).map(|s| s.display_value()).unwrap_or_default();
+        let before = live.validate();
+        let warnings: Vec<String> = cfg.validate().into_iter().filter(|w| !before.contains(w)).collect();
+        cfg.save().map_err(|e| format!("Saving the settings failed: {e:#}"))?;
+        if cfg.hotkeys != live.hotkeys {
+            self.shared.listener.rebind(cfg.hotkeys.clone());
+        }
+        self.shared.config.store(Arc::new(cfg));
+        self.shared.state.write().config_rev += 1;
+        let changed = SettingChanged { label: old.full_label(), old: old.display_value(), new, warnings };
+        self.shared
+            .info(format!("Setting changed from {source}: {} ({} -> {})", changed.label, changed.old, changed.new));
+        Ok(changed)
     }
 
     pub fn test_webhook(&self) {
@@ -1143,6 +1215,9 @@ fn execute(shared: &Arc<Shared>, task: &QueuedTask) -> (bool, Option<Abort>) {
         st.detail.clear();
     }
     shared.repaint();
+    if let Some(tx) = &task.reply {
+        let _ = tx.send(TaskUpdate::Started);
+    }
     let mut ctx = Ctx::new(shared.clone(), task.prio(), task.kind.preemptible(), task.manual);
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| tasks::run(&mut ctx, &task.kind)));
     input::release_all();
@@ -1176,6 +1251,9 @@ fn execute(shared: &Arc<Shared>, task: &QueuedTask) -> (bool, Option<Abort>) {
         st.detail.clear();
     }
     shared.repaint();
+    if let Some(tx) = &task.reply {
+        let _ = tx.send(TaskUpdate::Finished(abort.clone().map_or(Ok(()), Err)));
+    }
     (moved, abort)
 }
 
@@ -1215,7 +1293,7 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
         for kind in sched.due_tasks(&cfg) {
             if !queue.iter().any(|q| q.kind == kind) {
                 let seq = 0;
-                queue.push(QueuedTask { kind, manual: false, not_before: None, seq });
+                queue.push(QueuedTask { kind, manual: false, not_before: None, seq, reply: None });
             }
         }
         if let Some(t) = pop_task(&mut queue, false) {

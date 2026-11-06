@@ -1,5 +1,6 @@
 //! Main window: top status bar, section list, settings area, save bar.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use egui::Ui;
@@ -15,6 +16,7 @@ pub enum Section {
     Status,
     General,
     Webhook,
+    Bot,
     Biomes,
     Merchants,
     Auras,
@@ -37,6 +39,7 @@ const SECTIONS: &[(&str, &[(Section, &str)])] = &[
         "Notifications",
         &[
             (Section::Webhook, "Webhook"),
+            (Section::Bot, "Discord bot"),
             (Section::Biomes, "Biomes"),
             (Section::Merchants, "Merchants"),
             (Section::Auras, "Auras"),
@@ -61,6 +64,8 @@ const SECTIONS: &[(&str, &[(Section, &str)])] = &[
 pub struct App {
     pub engine: Engine,
     pub draft: Config,
+    /// The saved config the draft was last synced with (see [`App::sync_draft`]).
+    base: Arc<Config>,
     pub section: Section,
     pub warnings: Vec<String>,
     // Per-section scratch state.
@@ -75,6 +80,8 @@ pub struct App {
     pub preset: String,
     pub new_asset_id: String,
     pub new_asset_merchant: String,
+    /// The bot token is shown in plain text on the Discord bot page.
+    pub show_token: bool,
     /// The "Show changes" window is open.
     pub show_changes: bool,
     /// Which view the "Show changes" window uses (Settings or Config file).
@@ -87,7 +94,8 @@ pub struct App {
 
 impl App {
     pub fn new(engine: Engine) -> Self {
-        let draft = (*engine.config()).clone();
+        let base = engine.config();
+        let draft = (*base).clone();
         // Dev aid: CLAUDESMACRO_SECTION=calibration opens that page first.
         let section = std::env::var("CLAUDESMACRO_SECTION")
             .ok()
@@ -102,6 +110,7 @@ impl App {
         Self {
             engine,
             draft,
+            base,
             section,
             warnings: Vec::new(),
             new_path_name: String::new(),
@@ -115,6 +124,7 @@ impl App {
             preset: sols_core::config::calibration::DEFAULT_PRESET.to_string(),
             new_asset_id: String::new(),
             new_asset_merchant: "Mari".into(),
+            show_token: false,
             show_changes: false,
             changes_view: Default::default(),
             confirm_exit: false,
@@ -130,6 +140,21 @@ impl App {
         d != *live
     }
 
+    /// Settings can change behind the GUI's back (Discord `/settings set`, calibration picks). Pull
+    /// those changes into the draft so they are neither lost on Save nor shown as unsaved edits.
+    fn sync_draft(&mut self) {
+        let live = self.engine.config();
+        if Arc::ptr_eq(&live, &self.base) {
+            return;
+        }
+        let base = std::mem::replace(&mut self.base, live.clone());
+        self.draft = if self.draft == *base {
+            (*live).clone()
+        } else {
+            sols_core::config::settings::rebase(&self.draft, &base, &live)
+        };
+    }
+
     /// Save the draft; false when writing the settings failed.
     fn save(&mut self) -> bool {
         let ok = match self.engine.apply_config(self.draft.clone()) {
@@ -143,7 +168,8 @@ impl App {
             }
         };
         if ok {
-            self.draft = (*self.engine.config()).clone();
+            self.base = self.engine.config();
+            self.draft = (*self.base).clone();
         }
         ok
     }
@@ -336,6 +362,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         ui.ctx().request_repaint_after(Duration::from_millis(500));
+        self.sync_draft();
         let st = self.engine.state();
         egui::Panel::top("top").show(ui, |ui| {
             ui.add_space(3.0);
@@ -355,6 +382,7 @@ impl eframe::App for App {
                 Section::Status => tabs::status::ui(self, ui, &st),
                 Section::General => tabs::automation::general(self, ui),
                 Section::Webhook => tabs::notify::webhook(self, ui),
+                Section::Bot => tabs::notify::bot(self, ui, &st),
                 Section::Biomes => tabs::notify::biomes(self, ui),
                 Section::Merchants => tabs::notify::merchants(self, ui, &st),
                 Section::Auras => tabs::notify::auras(self, ui),

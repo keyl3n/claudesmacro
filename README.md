@@ -23,6 +23,8 @@ A single-account macro for the Roblox game **Sol's RNG**, written in Rust: `sols
 - **Auto-relaunch** into the private server when Roblox closes, a disconnect isn't recovered, or the client is
   stuck on the title screen. It presses Start for you.
 - **Auto Roll guard**, **anti-AFK**, **stats** (session and lifetime), and a **log replay** tool.
+- **Discord bot remote control** (optional): slash commands to check the status and stats, start / pause / stop,
+  run any Run now action, use items, take screenshots, read the log and change settings.
 
 ## Build
 
@@ -106,6 +108,38 @@ On the Merchants page:
 
 The **Unmatched failed assets** list shows other failed asset ids, which helps confirm the trick works.
 Alternatively, select **Chat OCR**: it reads the chat box (keep the chat open) using each merchant's text color.
+
+## Discord bot (remote control)
+
+An optional bot, hosted by ClaudesMacro itself, that lets you control the macro with slash commands. It connects
+out to Discord, so no ports need to be opened, and it's online only while the macro is open. Its replies are
+embeds in the same style as the webhook messages.
+
+Setup (**Discord bot** page):
+
+1. Go to <https://discord.com/developers/applications>, create a **New Application**, open **Bot**, press
+   **Reset Token** and paste the token into the macro. No privileged intents are needed.
+2. Tick **Enable the Discord bot**, press **Save settings** and wait for **Status: Online**.
+3. Press **Copy invite link**, open it in your browser and add the bot to your server. Then type `/`.
+
+| Command | What it does |
+|---------|--------------|
+| `/status` | What the macro is doing: Roblox, biome, aura, task, accepted quests, recent events (optional screenshot) |
+| `/start`, `/pause`, `/stop` | Same as the Start, Pause and Stop buttons |
+| `/run` | Any Run now action. The reply goes Queued -> Running -> done / failed (optional screenshot at the end) |
+| `/use-item` | Use an item from the inventory, with item name suggestions |
+| `/stats` | Session or lifetime stats |
+| `/screenshot` | A screenshot of the Roblox window |
+| `/logs` | The latest lines of the Logs page |
+| `/settings view` | The settings of one page |
+| `/settings set` | Change one setting, saved right away. Suggestions show while you type the setting and the value |
+
+- **Who can use it**: the bot's owner (the account that created it) always can. Add other people by user ID or
+  role ID on the Discord bot page; everyone else gets "Not allowed".
+- **Private replies** makes the replies visible only to the person who used the command.
+- The bot's own settings and calibration can only be changed in the macro's window. The webhook URL is never
+  shown in Discord.
+- Keep the token secret: anyone who has it can log in as your bot. If it leaks, reset it in the Developer Portal.
 
 ## Troubleshooting
 

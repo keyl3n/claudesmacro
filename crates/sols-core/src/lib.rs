@@ -4,7 +4,7 @@
 //! - [`config`]: user settings (`data/config.json`) and screen calibration.
 //! - [`data`]: static game knowledge (biomes, merchants, auras, quests, items).
 //! - [`roblox`]: Roblox log tailing/parsing, process + launch handling, hosts helper.
-//! - [`discord`]: webhook delivery and message builders.
+//! - [`discord`]: webhook delivery, message builders and the slash-command remote-control bot.
 //! - [`platform`]: Win32/WinRT glue (window focus, input, capture, OCR, hotkeys, hooks).
 //! - [`automation`]: in-game action flows and the task scheduler.
 //! - [`tracking`]: persistent statistics.

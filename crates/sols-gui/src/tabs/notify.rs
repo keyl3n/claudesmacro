@@ -4,7 +4,7 @@ use sols_core::data::{auras, biomes, merchants};
 use sols_core::engine::SharedState;
 
 use crate::app::App;
-use crate::widgets::{biome_checklist, help, ping_editor, section_title};
+use crate::widgets::{biome_checklist, csv_editor, help, ping_editor, section_title};
 
 pub fn webhook(app: &mut App, ui: &mut Ui) {
     let c = &mut app.draft.webhook;
@@ -29,6 +29,95 @@ pub fn webhook(app: &mut App, ui: &mut Ui) {
         ui.add(egui::DragValue::new(&mut c.stats_every_min).range(0..=1440));
         ui.label("minutes (0 = off)");
     });
+}
+
+pub fn bot(app: &mut App, ui: &mut Ui, st: &SharedState) {
+    let c = &mut app.draft.bot;
+    section_title(ui, "Discord bot (remote control)");
+    help(
+        ui,
+        "Control the macro from Discord with slash commands. The bot runs inside ClaudesMacro, so it is online \
+         only while the macro is open. Its replies look like the webhook messages.",
+    );
+    ui.checkbox(&mut c.enabled, "Enable the Discord bot");
+    ui.label("Bot token");
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut c.token)
+                .password(!app.show_token)
+                .desired_width(420.0)
+                .hint_text("Developer Portal > your app > Bot > Reset Token"),
+        );
+        if ui.button(if app.show_token { "Hide" } else { "Show" }).clicked() {
+            app.show_token = !app.show_token;
+        }
+    });
+    ui.label(format!("Status: {}", st.bot.label()));
+    if let Some(url) = st.bot.invite_url() {
+        ui.horizontal(|ui| {
+            if ui.button("Copy invite link").clicked() {
+                ui.ctx().copy_text(url);
+            }
+            help(ui, "Open it in your browser to add the bot to a server you manage.");
+        });
+    }
+    help(ui, "The switch and the token take effect when you press Save settings.");
+
+    section_title(ui, "Who can use it");
+    help(
+        ui,
+        "The bot's owner (the account that created it in the Developer Portal) can always use the commands. \
+         Everyone else is refused unless listed here.",
+    );
+    egui::Grid::new("bot_access").num_columns(2).show(ui, |ui| {
+        ui.label("Users");
+        csv_editor(ui, &mut c.allowed_users, "Discord user IDs, comma-separated", 380.0);
+        ui.end_row();
+        ui.label("Roles");
+        csv_editor(ui, &mut c.allowed_roles, "Discord role IDs, comma-separated", 380.0);
+        ui.end_row();
+    });
+    help(
+        ui,
+        "To copy an ID, turn on Developer Mode in Discord (Settings > Advanced), then right-click a user or role \
+         and pick Copy ID.",
+    );
+    ui.checkbox(&mut c.private_replies, "Private replies (only the person who used a command sees the reply)");
+
+    section_title(ui, "Commands");
+    egui::Grid::new("bot_commands").num_columns(2).striped(true).show(ui, |ui| {
+        for (cmd, what) in [
+            ("/status", "What the macro is doing, optionally with a screenshot"),
+            ("/start  /pause  /stop", "Same as the Start, Pause and Stop buttons"),
+            ("/run", "Any Run now action. The reply updates when it finishes"),
+            ("/use-item", "Use an item from the inventory"),
+            ("/stats", "Session or lifetime stats"),
+            ("/screenshot", "A screenshot of the Roblox window"),
+            ("/logs", "The latest lines of the Logs page"),
+            ("/settings view", "The settings of one page"),
+            ("/settings set", "Change one setting (saved right away), except the bot's own settings and calibration"),
+        ] {
+            ui.monospace(cmd);
+            ui.label(what);
+            ui.end_row();
+        }
+    });
+
+    section_title(ui, "Setup");
+    for step in [
+        "1. Go to discord.com/developers/applications and create a New Application.",
+        "2. Open Bot, press Reset Token and paste the token above. No privileged intents are needed.",
+        "3. Tick Enable the Discord bot, press Save settings and wait for Status: Online.",
+        "4. Press Copy invite link, open it in your browser and add the bot to your server.",
+        "5. Type / in that server, or in a DM with the bot, to see the commands.",
+    ] {
+        ui.label(step);
+    }
+    help(
+        ui,
+        "Keep the token secret: anyone who has it can log in as your bot. It is saved in data\\config.json, like the \
+         webhook URL. If it leaks, reset it in the Developer Portal.",
+    );
 }
 
 pub fn biomes(app: &mut App, ui: &mut Ui) {
