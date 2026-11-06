@@ -28,6 +28,7 @@ pub enum Section {
     Calibration,
     Stats,
     Logs,
+    About,
 }
 
 const SECTIONS: &[(&str, &[(Section, &str)])] = &[
@@ -54,7 +55,7 @@ const SECTIONS: &[(&str, &[(Section, &str)])] = &[
         ],
     ),
     ("Setup", &[(Section::Calibration, "Calibration"), (Section::Paths, "Paths")]),
-    ("Info", &[(Section::Stats, "Stats"), (Section::Logs, "Logs")]),
+    ("Info", &[(Section::Stats, "Stats"), (Section::Logs, "Logs"), (Section::About, "About")]),
 ];
 
 pub struct App {
@@ -257,6 +258,7 @@ impl eframe::App for App {
                 Section::Calibration => tabs::tools::calibration(self, ui, &st),
                 Section::Stats => tabs::tools::stats(self, ui),
                 Section::Logs => tabs::tools::logs(self, ui),
+                Section::About => tabs::tools::about(self, ui),
             });
         });
     }

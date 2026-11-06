@@ -278,3 +278,14 @@ pub fn logs(app: &mut App, ui: &mut Ui) {
         },
     );
 }
+
+pub fn about(_app: &mut App, ui: &mut Ui) {
+    section_title(ui, "About");
+    ui.heading("Credits");
+    ui.label("Claude - Programming");
+    ui.label("keyl3n - Ideas, vibe coder");
+    ui.label("Bigmancozmo - Goons");
+    ui.label("Lilac - Goatedness");
+    ui.separator();
+    ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+}
