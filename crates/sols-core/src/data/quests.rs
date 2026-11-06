@@ -192,6 +192,77 @@ pub fn classify(name: &str) -> &'static QuestType {
     &UNKNOWN
 }
 
+/// Lowercase letters/digits only ("Hell Breol<through" -> "hellbreolthrough").
+fn compact(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// Board quest names the macro knows, used to snap OCR-damaged names back to the real one.
+/// Player Hunt / NPC / tutorial names vary or aren't listed; those keep their OCR text.
+fn known_names() -> &'static Vec<String> {
+    static N: OnceLock<Vec<String>> = OnceLock::new();
+    N.get_or_init(|| {
+        let mut v: Vec<String> = [
+            "Basic Hunt",
+            "Epic Hunt",
+            "Unique Hunt",
+            "Legendary Hunt",
+            "Mythic Hunt",
+            "Meditation I",
+            "Meditation II",
+            "River Angler",
+            "Minnow Rookie",
+            "Deep-Sea Hunter",
+            "Legendary Fisher",
+            "Delivery I",
+            "Delivery II",
+            "Delivery III",
+            "Delivery IV",
+            "Delivery V",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        for w in ["Wind", "Frost", "Sea", "Sand", "Flame", "Star", "Corruption", "Darkness"] {
+            v.push(format!("Resonance of {w}"));
+        }
+        for b in crate::data::biomes::BIOMES {
+            if !matches!(b.name, "Normal" | "Limbo") {
+                v.push(format!("{} Breakthrough", b.name));
+            }
+        }
+        v
+    })
+}
+
+/// The real quest name for an OCR read, when it is clearly one known name
+/// ("Hell Breol<through" -> "Hell Breakthrough"). `None` when nothing is close enough or two
+/// names are equally close (e.g. "Meditation Il": I or II?), so the caller keeps the raw text.
+pub fn canonical_name(ocr: &str) -> Option<&'static str> {
+    const MIN_SCORE: f64 = 0.8;
+    const MIN_MARGIN: f64 = 0.05;
+    let text = compact(ocr);
+    if text.is_empty() {
+        return None;
+    }
+    let (mut best, mut best_score, mut second) = (None, 0.0f64, 0.0f64);
+    for name in known_names() {
+        let s = strsim::normalized_levenshtein(&text, &compact(name));
+        if s > best_score {
+            second = best_score;
+            best_score = s;
+            best = Some(name.as_str());
+        } else if s > second {
+            second = s;
+        }
+    }
+    if best_score >= 0.999 || (best_score >= MIN_SCORE && best_score - second >= MIN_MARGIN) {
+        best
+    } else {
+        None
+    }
+}
+
 /// Roman-numeral tier from a quest name ("Delivery IV" -> "IV").
 pub fn tier(name: &str) -> Option<String> {
     let last = name.split_whitespace().last()?.trim_matches(|c: char| !c.is_alphanumeric());
@@ -223,9 +294,14 @@ pub fn quest_biome(name: &str) -> Option<String> {
             }
         }
     }
+    // Use the classifier (not a plain "break" check) so OCR-damaged names like
+    // "Hell Breol<through" still give their biome.
+    if classify(name).id != "breakthrough" {
+        return None;
+    }
     for b in crate::data::biomes::BIOMES {
         let k = b.name.to_lowercase().replace(' ', "");
-        if lower.replace(' ', "").contains(&k) && lower.contains("break") {
+        if lower.replace(' ', "").contains(&k) {
             return Some(b.name.to_string());
         }
     }
@@ -272,5 +348,22 @@ mod tests {
         assert_eq!(quest_biome("Resonance of Frost").as_deref(), Some("Snowy"));
         assert_eq!(quest_biome("SandStorm Breakthrough").as_deref(), Some("Sand Storm"));
         assert_eq!(resonance_item("Hell"), Some("Eternal Flame"));
+        assert_eq!(quest_biome("Hell Breol<through").as_deref(), Some("Hell"));
+    }
+
+    #[test]
+    fn canonical_names() {
+        assert_eq!(canonical_name("Hell Breol<through"), Some("Hell Breakthrough"));
+        assert_eq!(canonical_name("Snowy Breol<through"), Some("Snowy Breakthrough"));
+        assert_eq!(canonical_name("Hell\nBreakthrough"), Some("Hell Breakthrough"));
+        assert_eq!(canonical_name("Rlver Angler"), Some("River Angler"));
+        assert_eq!(canonical_name("Meditation II"), Some("Meditation II"));
+        assert_eq!(canonical_name("Meditation I"), Some("Meditation I"));
+        assert_eq!(canonical_name("Delivery IV"), Some("Delivery IV"));
+        // Ambiguous between I and II: keep the raw OCR text.
+        assert_eq!(canonical_name("Meditation Il"), None);
+        assert_eq!(canonical_name("Player Hunt #2"), None);
+        assert_eq!(canonical_name("???"), None);
+        assert_eq!(canonical_name(""), None);
     }
 }

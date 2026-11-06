@@ -36,8 +36,93 @@ pub fn load_active() -> Vec<ActiveQuest> {
         if q.accepted_at <= 0 {
             q.accepted_at = now;
         }
+        // Older versions saved the raw OCR text ("Hell Breol<through").
+        if let Some(c) = quests::canonical_name(&q.name) {
+            q.name = c.to_string();
+        }
+        if q.biome.is_none() {
+            q.biome = quests::quest_biome(&q.name);
+        }
     }
     list
+}
+
+/// The quest name from an OCR read: whitespace collapsed and snapped to the real quest name
+/// when the read is clearly one ("Hell Breol<through" -> "Hell Breakthrough").
+fn resolve_name(raw: &str) -> String {
+    let raw = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    quests::canonical_name(&raw).map(str::to_string).unwrap_or(raw)
+}
+
+/// OCR the quest name in the current board slot. Returns (resolved name, raw OCR text).
+/// When the plain read is unrecognizable, retries with only the white title text kept.
+fn read_name(ctx: &mut Ctx) -> Step<(String, String)> {
+    let raw = ctx.ocr_key("quest_board_ocr_region", OcrOptions::default())?;
+    let name = resolve_name(&raw);
+    if quests::canonical_name(&name).is_some() || quests::classify(&name).id != quests::UNKNOWN.id {
+        return Ok((name, raw));
+    }
+    let masked = OcrOptions { scale: 3, color_mask: Some(([255, 255, 255], 60)) };
+    let raw2 = ctx.ocr_key("quest_board_ocr_region", masked).unwrap_or_default();
+    let name2 = resolve_name(&raw2);
+    if quests::canonical_name(&name2).is_some() || quests::classify(&name2).id != quests::UNKNOWN.id {
+        return Ok((name2, raw2));
+    }
+    Ok((name, raw))
+}
+
+/// Greyed-out Claim text is drawn at 60% brightness (gold 255,222,48 -> 153,133,29), so a lit
+/// button has pixels clearly brighter than any greyed one.
+const CLAIM_LIT_MIN: u8 = 200;
+/// How many bright pixels the claim region needs before the button counts as lit.
+const CLAIM_LIT_PIXELS: usize = 12;
+
+/// Pixels in a BGRA buffer whose brightest channel reaches [`CLAIM_LIT_MIN`].
+fn lit_pixels(bgra: &[u8]) -> usize {
+    bgra.chunks_exact(4).filter(|p| p[0].max(p[1]).max(p[2]) >= CLAIM_LIT_MIN).count()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClaimState {
+    /// No Claim button: the quest isn't accepted.
+    Absent,
+    /// Claim button shown but greyed out: accepted, not finished yet.
+    Greyed,
+    /// Claim button lit: finished, ready to claim.
+    Ready,
+}
+
+fn claim_region(ctx: &mut Ctx) -> Option<Rect> {
+    if ctx.has_key("quest_board_claim_region") {
+        ctx.region("quest_board_claim_region").ok()
+    } else {
+        ctx.region("quest_board_ocr_region").ok().map(|r| Rect::new(r.x, r.y + r.h - 20, r.w, 40))
+    }
+}
+
+/// Is there a Claim button in the current slot, and is it lit or greyed out?
+fn claim_state(ctx: &mut Ctx) -> ClaimState {
+    let Some(r) = claim_region(ctx) else {
+        return ClaimState::Absent;
+    };
+    let t = ctx.ocr_rect(r, OcrOptions::default()).unwrap_or_default().to_lowercase();
+    if !(fuzzy::contains_fuzzy(&t, "claim", 0.8) || t.contains("complete")) {
+        return ClaimState::Absent;
+    }
+    match ctx.grab(r) {
+        Some(f) if lit_pixels(&f.bgra) < CLAIM_LIT_PIXELS => ClaimState::Greyed,
+        _ => ClaimState::Ready,
+    }
+}
+
+/// Click Claim, then confirm it worked: the quest left the slot or its Claim button went away.
+/// A click on a button that only looked lit does nothing in game, so this catches it.
+fn try_claim(ctx: &mut Ctx, name: &str) -> Step<bool> {
+    ctx.click_key("quest_board_claim_button")?;
+    ctx.sleep_ms(1000)?;
+    let (after, _) = read_name(ctx)?;
+    let same = after.eq_ignore_ascii_case(name) || fuzzy::contains_fuzzy(&after, name, 0.85);
+    Ok(!(same && claim_state(ctx) != ClaimState::Absent))
 }
 
 fn save_active(list: &[ActiveQuest]) {
@@ -128,8 +213,7 @@ fn board_visible(ctx: &mut Ctx) -> bool {
     if ctx.shared.ocr.status().is_err() || !ctx.has_key("quest_board_ocr_region") {
         return false;
     }
-    let text = ctx.ocr_key("quest_board_ocr_region", OcrOptions::default()).unwrap_or_default();
-    quests::classify(&text).id != quests::UNKNOWN.id
+    read_name(ctx).is_ok_and(|(name, _)| quests::classify(&name).id != quests::UNKNOWN.id)
 }
 
 /// Click the Quest Board's close button until the board is gone (up to 3 tries).
@@ -184,35 +268,55 @@ pub fn run(ctx: &mut Ctx) -> Step {
 
 /// Go through the 5 board slots: claim, expire, dismiss, accept or leave each quest.
 fn work_board(ctx: &mut Ctx, summary: &mut Vec<String>) -> Step {
-    let opts = OcrOptions::default();
     let mut left = Vec::new();
     let mut seen = Vec::new();
     for slot in 1..=5 {
         ctx.status(format!("Quest board: slot {slot}/5"));
-        let name = ctx.ocr_key("quest_board_ocr_region", opts)?.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (name, raw) = read_name(ctx)?;
         if name.is_empty() {
             ctx.log(format!("Quest board slot {slot}: OCR read nothing (check the OCR region)"));
         } else {
+            let raw = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+            if raw != name {
+                ctx.log(format!("Quest board slot {slot}: OCR read '{raw}' -> '{name}'"));
+            }
             seen.push(name.clone());
-            let claim_region = if ctx.has_key("quest_board_claim_region") {
-                ctx.region("quest_board_claim_region").ok()
-            } else {
-                ctx.region("quest_board_ocr_region").ok().map(|r| Rect::new(r.x, r.y + r.h - 20, r.w, 40))
-            };
-            let claimable = match claim_region {
-                Some(r) => {
-                    let t = ctx.ocr_rect(r, opts).unwrap_or_default().to_lowercase();
-                    fuzzy::contains_fuzzy(&t, "claim", 0.8) || t.contains("complete")
+            let claim = claim_state(ctx);
+            let mut claimed = false;
+            if claim == ClaimState::Ready && ctx.has_key("quest_board_claim_button") {
+                if try_claim(ctx, &name)? {
+                    claimed = true;
+                    ctx.stat(Stat::QuestClaimed);
+                    forget(ctx, &name);
+                    summary.push(format!("claimed '{name}'"));
+                } else {
+                    ctx.log(format!(
+                        "Quest board slot {slot}: '{name}': clicked Claim but the quest is still there (not finished yet)"
+                    ));
                 }
-                None => false,
-            };
+            }
             let now = unix_now();
-            let tracked = ctx.shared.state.read().active_quests.iter().find(|q| same_quest(q, &name)).cloned();
-            if claimable && ctx.has_key("quest_board_claim_button") {
-                ctx.click_key("quest_board_claim_button")?;
-                ctx.stat(Stat::QuestClaimed);
-                forget(ctx, &name);
-                summary.push(format!("claimed '{name}'"));
+            let mut tracked = ctx.shared.state.read().active_quests.iter().find(|q| same_quest(q, &name)).cloned();
+            // A Claim button (greyed or not) means the quest is already accepted. If the macro
+            // isn't tracking it (accepted by hand, or tracking was lost), track it from now on
+            // instead of trying to accept it again.
+            if !claimed && tracked.is_none() && claim != ClaimState::Absent {
+                let qt = quests::classify(&name);
+                let q = ActiveQuest {
+                    name: name.clone(),
+                    type_id: qt.id.to_string(),
+                    biome: quests::quest_biome(&name),
+                    accepted_at: now,
+                };
+                ctx.log(format!("Quest board slot {slot}: '{name}' is already accepted -> tracking it"));
+                let mut st = ctx.shared.state.write();
+                st.active_quests.push(q.clone());
+                save_active(&st.active_quests);
+                drop(st);
+                tracked = Some(q);
+            }
+            if claimed {
+                // done with this slot
             } else if let Some(q) = tracked {
                 let age = now - q.accepted_at;
                 if age >= QUEST_EXPIRE_S {
@@ -317,6 +421,32 @@ mod tests {
         assert_eq!(delivery_npc("Delivery IV"), Some("lime"));
         assert_eq!(delivery_npc("Delivery II"), Some("stella"));
         assert_eq!(delivery_npc("Delivery III"), None);
+    }
+
+    /// BGRA buffer: `text` pixels of `rgb` on a dark-brown background (colors from a screenshot).
+    fn button(rgb: [u8; 3], text: usize) -> Vec<u8> {
+        let mut v = Vec::new();
+        for i in 0..400 {
+            let c = if i < text { rgb } else { [10, 5, 2] };
+            v.extend_from_slice(&[c[2], c[1], c[0], 255]);
+        }
+        v
+    }
+
+    #[test]
+    fn greyed_claim_button_is_not_lit() {
+        // Greyed "Claim Rewards" text from the game.
+        assert!(lit_pixels(&button([153, 133, 29], 80)) < CLAIM_LIT_PIXELS);
+        // Lit buttons (gold claim at full brightness; the red Dismiss for reference).
+        assert!(lit_pixels(&button([255, 222, 48], 80)) >= CLAIM_LIT_PIXELS);
+        assert!(lit_pixels(&button([255, 70, 70], 80)) >= CLAIM_LIT_PIXELS);
+    }
+
+    #[test]
+    fn resolves_ocr_damaged_names() {
+        assert_eq!(resolve_name("Hell Breol<through"), "Hell Breakthrough");
+        assert_eq!(resolve_name("  Hell\n Breakthrough "), "Hell Breakthrough");
+        assert_eq!(resolve_name("Player Hunt #2"), "Player Hunt #2");
     }
 
     #[test]

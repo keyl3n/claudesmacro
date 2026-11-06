@@ -1,3 +1,8 @@
+## v0.2.1
+- Fixed the Quest Board misreading some quest names (e.g. "Hell Breakthrough" read as "Hell Breol<through"). A misread name is now matched to the closest known quest name, and the log shows the correction (`OCR read 'Hell Breol<through' -> 'Hell Breakthrough'`). If a name still can't be read, the macro reads it again using only the white title text. Breakthrough quests now get their biome even when the name was misread, and quests saved under a misread name in `data/quests.json` are corrected when the macro starts
+- Fixed the Quest Board trying over and over to claim accepted quests that weren't finished. A greyed-out **Claim Rewards** button is no longer treated as claimable. After clicking Claim, the macro checks that the quest actually left the slot before counting it as claimed. If it didn't, the quest stays tracked as in progress
+- Quests that already show a Claim button but that the macro wasn't tracking (accepted by hand, or tracking was lost) are now tracked from that visit on, instead of the macro trying to accept them again
+
 ## v0.2.0
 - Item searches now match the exact item name only (`^Item Name$`), so a similar item (e.g. "One-time Biome Randomizer" when using "Biome Randomizer") can no longer land in the first slot and get used by accident. The same applies to the potion search when crafting
 - Fixed the Item column in **Use items when a biome starts** being too narrow (same fix for the interval rules)
