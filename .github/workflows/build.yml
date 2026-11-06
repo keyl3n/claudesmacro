@@ -1,0 +1,117 @@
+name: build
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, e.g. 2.1.0 (leave empty to only build)
+        required: false
+        type: string
+      prerelease:
+        description: Mark the release as a pre-release
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            target: win-x64
+            ext: .exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - id: name
+        shell: bash
+        env:
+          INPUT_VERSION: ${{inputs.version}}
+        run: |
+          v="${INPUT_VERSION:-$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "sols-gui") | .version')}"
+          echo "out=ClaudesMacro-v$v-${{ matrix.target }}${{ matrix.ext }}" >> "$GITHUB_OUTPUT"
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p sols-gui
+      - shell: bash
+        run: cp "target/release/ClaudesMacro${{ matrix.ext }}" "${{ steps.name.outputs.out }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.name.outputs.out }}
+          path: ${{ steps.name.outputs.out }}
+
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.version != ''
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      TAG: v${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Build changelog from commits since last release
+        run: |
+          prev=$(gh release list --limit 1 --exclude-drafts --json tagName --jq '.[0].tagName // empty')
+
+          # oldest first: sha, author (GitHub login, else commit author name), is-login flag, subject
+          fmt='.[] | select((.parents | length) == 1) | [.sha[0:7], (.author.login // .commit.author.name), (.author.login != null), (.commit.message | split("\n")[0])] | join("\t")'
+          if [ -n "$prev" ]; then
+            echo "Previous release: $prev"
+            commits=$(gh api --paginate "repos/$REPO/compare/$prev...${{ github.sha }}" --jq ".commits | $fmt")
+            compare="**Full changelog:** ${{ github.server_url }}/$REPO/compare/$prev...$TAG"
+          else
+            echo "No previous release, listing all commits"
+            commits=$(gh api --paginate "repos/$REPO/commits?sha=${{ github.sha }}" --jq "$fmt" | tac)
+            compare=""
+          fi
+
+          # first-time contributors: authors in this release with no commits reachable from the previous release
+          newcomers=""
+          if [ -n "$prev" ]; then
+            for login in $(echo "$commits" | awk -F'\t' '$3 == "true" && $2 !~ /\[bot\]$/ { print $2 }' | awk '!seen[$0]++'); do
+              if [ "$(gh api "repos/$REPO/commits?sha=$prev&author=$login&per_page=1" --jq length)" = "0" ]; then
+                newcomers="$newcomers- @$login"$'\n'
+              fi
+            done
+          fi
+
+          {
+            echo "## Changes"
+            echo
+            echo "$commits" | while IFS=$'\t' read -r sha author is_login subject; do
+              [ -z "$sha" ] && continue
+              if [ "$is_login" = "true" ]; then by="@$author"; else by="$author"; fi
+              echo "- $subject ($sha) by $by"
+            done
+            if [ -n "$newcomers" ]; then
+              echo
+              echo "## First-time contributors"
+              echo
+              printf '%s' "$newcomers"
+            fi
+            if [ -n "$compare" ]; then echo; echo "$compare"; fi
+          } > notes.md
+
+          cat notes.md
+
+      - name: Create release
+        run: |
+          gh release create "$TAG" \
+            --title "$TAG" \
+            --notes-file notes.md \
+            --target "${{ github.sha }}" \
+            ${{ inputs.prerelease && '--prerelease' || '' }} \
+            artifacts/*
