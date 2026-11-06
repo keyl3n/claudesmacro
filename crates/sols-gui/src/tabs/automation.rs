@@ -1,0 +1,425 @@
+use egui::Ui;
+use sols_core::automation::TaskKind;
+use sols_core::config::{AutoAddState, BiomeItemRule, CraftJob, IdleActivity, IntervalItemRule};
+use sols_core::data::quests::{self, QuestAction};
+use sols_core::data::recipes::STELLA_CRAFTABLES;
+use sols_core::engine::SharedState;
+use sols_core::roblox::links;
+
+use crate::app::App;
+use crate::widgets::{biome_checklist, biome_combo, csv_editor, help, item_field, section_title};
+
+pub fn general(app: &mut App, ui: &mut Ui) {
+    let g = &mut app.draft.general;
+    section_title(ui, "Private server");
+    ui.add(
+        egui::TextEdit::singleline(&mut g.private_server_link)
+            .desired_width(f32::INFINITY)
+            .hint_text("https://www.roblox.com/share?code=...&type=Server or ...?privateServerLinkCode=..."),
+    );
+    match links::parse_link(&g.private_server_link) {
+        Some(l) => help(
+            ui,
+            &format!("Recognized {:?} link (place {}). Used for relaunching and in webhooks.", l.kind, l.place_id),
+        ),
+        None if g.private_server_link.trim().is_empty() => {
+            help(ui, "Needed for auto-relaunch and for join links in webhooks.")
+        }
+        None => help(ui, "Not recognized as a private server link."),
+    }
+    ui.checkbox(
+        &mut g.launch_roblox_on_start,
+        "Launch Roblox into the private server when the macro starts and Roblox is closed",
+    );
+
+    section_title(ui, "Idle activity");
+    ui.horizontal(|ui| {
+        ui.radio_value(&mut g.idle_activity, IdleActivity::None, "Stay put (anti-AFK)");
+        ui.radio_value(&mut g.idle_activity, IdleActivity::Fishing, "Fishing");
+        ui.radio_value(&mut g.idle_activity, IdleActivity::Limbo, "Limbo");
+    });
+    help(ui, "What the macro does between tasks. Fishing and Limbo are configured on their own pages.");
+
+    section_title(ui, "Behaviour");
+    ui.checkbox(&mut g.vip, "I own VIP (walk speed for recorded paths)");
+    ui.checkbox(&mut g.unequip_before_paths, "Unequip my aura before walking any path");
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut g.pause_while_user_active, "Wait until I stop using the mouse/keyboard for");
+        ui.add(egui::DragValue::new(&mut g.user_idle_secs).range(0.5..=30.0).speed(0.1));
+        ui.label("s before clicking");
+    });
+    ui.horizontal(|ui| {
+        ui.label("Extra delay after each click");
+        ui.add(egui::DragValue::new(&mut g.click_delay_ms).range(0..=2000));
+        ui.label("ms");
+    });
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut g.anti_afk.enabled, "Anti-AFK: press");
+        ui.add(egui::TextEdit::singleline(&mut g.anti_afk.key).desired_width(60.0));
+        ui.label("every");
+        ui.add(egui::DragValue::new(&mut g.anti_afk.interval_s).range(30..=1100));
+        ui.label("s when nothing else ran");
+    });
+
+    section_title(ui, "Hotkeys");
+    let h = &mut app.draft.hotkeys;
+    egui::Grid::new("hotkeys").num_columns(2).show(ui, |ui| {
+        for (label, v) in [
+            ("Start / resume", &mut h.start),
+            ("Pause / resume", &mut h.pause),
+            ("Stop", &mut h.stop),
+            ("Calibration pick", &mut h.pick),
+            ("Stop path recording", &mut h.record_stop),
+        ] {
+            ui.label(label);
+            ui.add(egui::TextEdit::singleline(v).desired_width(60.0));
+            ui.end_row();
+        }
+    });
+    help(ui, "Use keys the game does not need (F1-F12).");
+
+    section_title(ui, "Data");
+    ui.horizontal(|ui| {
+        let dir = sols_core::util::data_dir();
+        ui.label(dir.display().to_string());
+        if ui.button("Open folder").clicked() {
+            let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+        }
+    });
+}
+
+pub fn items(app: &mut App, ui: &mut Ui) {
+    let c = &mut app.draft.items;
+    section_title(ui, "Use items when a biome starts");
+    let mut remove = None;
+    egui::Grid::new("biome_items").num_columns(5).striped(true).show(ui, |ui| {
+        ui.weak("On");
+        ui.weak("Biome");
+        ui.weak("Item");
+        ui.weak("Amount");
+        ui.weak("");
+        ui.end_row();
+        for (i, r) in c.biome_rules.iter_mut().enumerate() {
+            ui.checkbox(&mut r.enabled, "");
+            biome_combo(ui, ("bi_biome", i), &mut r.biome);
+            item_field(ui, &mut r.item, 200.0);
+            ui.add(egui::DragValue::new(&mut r.amount).range(1..=10000));
+            if ui.small_button("Remove").clicked() {
+                remove = Some(i);
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(i) = remove {
+        c.biome_rules.remove(i);
+    }
+    if ui.button("Add biome rule").clicked() {
+        c.biome_rules.push(BiomeItemRule::default());
+    }
+    help(ui, "Rules for the same biome run in order. In Limbo mode they run right after leaving Limbo.");
+
+    section_title(ui, "Use items on an interval");
+    let mut remove = None;
+    egui::Grid::new("interval_items").num_columns(6).striped(true).show(ui, |ui| {
+        ui.weak("On");
+        ui.weak("Item");
+        ui.weak("Amount");
+        ui.weak("Every (min)");
+        ui.weak("Only in biomes");
+        ui.weak("");
+        ui.end_row();
+        for (i, r) in c.interval_rules.iter_mut().enumerate() {
+            ui.checkbox(&mut r.enabled, "");
+            item_field(ui, &mut r.item, 180.0);
+            ui.add(egui::DragValue::new(&mut r.amount).range(1..=10000));
+            ui.add(egui::DragValue::new(&mut r.every_min).range(0.5..=1440.0).speed(0.5));
+            csv_editor(ui, &mut r.only_in_biomes, "any biome", 160.0);
+            if ui.small_button("Remove").clicked() {
+                remove = Some(i);
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(i) = remove {
+        c.interval_rules.remove(i);
+    }
+    ui.horizontal(|ui| {
+        if ui.button("Add interval rule").clicked() {
+            c.interval_rules.push(IntervalItemRule::default());
+        }
+        if ui.button("Add Strange Controller (21 min)").clicked() {
+            c.interval_rules.push(IntervalItemRule {
+                item: "Strange Controller".into(),
+                every_min: 21.0,
+                ..Default::default()
+            });
+        }
+        if ui.button("Add Biome Randomizer (36 min)").clicked() {
+            c.interval_rules.push(IntervalItemRule {
+                item: "Biome Randomizer".into(),
+                every_min: 36.0,
+                ..Default::default()
+            });
+        }
+    });
+    ui.add_space(6.0);
+    ui.checkbox(&mut c.verify_with_ocr, "Check the first inventory slot with OCR before pressing Use");
+
+    section_title(ui, "Test");
+    ui.horizontal(|ui| {
+        item_field(ui, &mut app.test_item, 200.0);
+        ui.add(egui::DragValue::new(&mut app.test_amount).range(1..=1000));
+        if ui.button("Use now").clicked() {
+            app.engine.run_now(TaskKind::UseItem { item: app.test_item.clone(), amount: app.test_amount });
+        }
+    });
+}
+
+pub fn limbo(app: &mut App, ui: &mut Ui) {
+    let c = &mut app.draft.limbo;
+    section_title(ui, "Limbo mode");
+    help(
+        ui,
+        "Select Limbo as the idle activity on the General page. The macro enters Limbo with the Portable Crack, \
+         leaves by resetting the character when one of the biomes below starts, and goes back after it ends.",
+    );
+    ui.strong("Leave Limbo for these biomes");
+    biome_checklist(ui, &mut c.exit_biomes);
+    ui.checkbox(&mut c.run_biome_items_on_exit, "Use that biome's item rules after leaving");
+    ui.horizontal(|ui| {
+        ui.label("Re-enter Limbo");
+        ui.add(egui::DragValue::new(&mut c.reenter_delay_s).range(0..=600));
+        ui.label("s after the biome ends");
+    });
+    if ui.button("Enter Limbo now").clicked() {
+        app.engine.run_now(TaskKind::LimboEnter);
+    }
+}
+
+pub fn fishing(app: &mut App, ui: &mut Ui) {
+    let c = &mut app.draft.fishing;
+    section_title(ui, "Fishing");
+    help(
+        ui,
+        "Select Fishing as the idle activity on the General page. Disable in-game notifications (white popups confuse \
+         the bite detection). Calibrate the Fishing points first, and record or check the fishing paths.",
+    );
+    ui.checkbox(&mut c.walk_to_spot, "Walk to the spot with the 'fishing_spot' path (otherwise fish where I stand)");
+    ui.checkbox(&mut c.sell_enabled, "Sell fish at Captain Flarg");
+    ui.horizontal(|ui| {
+        ui.label("Sell after");
+        ui.add(egui::DragValue::new(&mut c.casts_before_sell).range(1..=500));
+        ui.label("catches; up to");
+        ui.add(egui::DragValue::new(&mut c.sells_per_visit).range(1..=100));
+        ui.label("sells per visit");
+    });
+    ui.checkbox(&mut c.sell_all, "Use Sell All");
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut c.advanced_detection, "Advanced detection: click when the bar is narrower than");
+        ui.add(egui::DragValue::new(&mut c.advanced_threshold).range(0..=60));
+        ui.label("px");
+    });
+    egui::Grid::new("fishing_timing").num_columns(2).show(ui, |ui| {
+        ui.label("Bar color tolerance");
+        ui.add(egui::DragValue::new(&mut c.bar_tolerance).range(1..=60));
+        ui.end_row();
+        ui.label("Reel time (s)");
+        ui.add(egui::DragValue::new(&mut c.reel_seconds).range(2.0..=20.0).speed(0.1));
+        ui.end_row();
+        ui.label("Recast if no bite after (s)");
+        ui.add(egui::DragValue::new(&mut c.bite_timeout_s).range(5..=300));
+        ui.end_row();
+        ui.label("Walk back to the spot if no bite after (s)");
+        ui.add(egui::DragValue::new(&mut c.pathing_failsafe_s).range(10..=600));
+        ui.end_row();
+        ui.label("Clicks per burst");
+        ui.add(egui::DragValue::new(&mut c.click_burst).range(1..=5));
+        ui.end_row();
+    });
+}
+
+pub fn quests(app: &mut App, ui: &mut Ui, st: &SharedState) {
+    section_title(ui, "Daily quests");
+    {
+        let d = &mut app.draft.dailies;
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut d.enabled, "Claim daily quests every");
+            ui.add(egui::DragValue::new(&mut d.every_min).range(1.0..=1440.0));
+            ui.label("min");
+            ui.checkbox(&mut d.screenshot, "send a screenshot");
+            if ui.button("Run now").clicked() {
+                app.engine.run_now(TaskKind::Dailies);
+            }
+        });
+    }
+    section_title(ui, "Season pass");
+    {
+        let s = &mut app.draft.season_pass;
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut s.enabled, "Claim All every");
+            ui.add(egui::DragValue::new(&mut s.every_min).range(1.0..=1440.0));
+            ui.label("min");
+            ui.checkbox(&mut s.screenshot, "send a screenshot");
+            if ui.button("Run now").clicked() {
+                app.engine.run_now(TaskKind::SeasonPass);
+            }
+        });
+        help(ui, "Calibrate the Season Pass button, Claim All and close button first.");
+    }
+    section_title(ui, "Quest board");
+    {
+        let q = &mut app.draft.quest_board;
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut q.enabled, "Visit the quest board every");
+            ui.add(egui::DragValue::new(&mut q.every_min).range(5.0..=1440.0));
+            ui.label("min");
+            if ui.button("Run now").clicked() {
+                app.engine.run_now(TaskKind::QuestBoard);
+            }
+        });
+        help(
+            ui,
+            "Needs the 'quest_board' path and the Quest Board calibration. Accepted quests are completed by normal play \
+             (hunts, breakthroughs, meditation), by fishing, or by the Grail/NPC helpers when their paths exist. \
+             Dismissed = blacklisted. Quests that cannot be completed with your setup are dismissed automatically.",
+        );
+        egui::Grid::new("quest_types").num_columns(3).striped(true).show(ui, |ui| {
+            ui.weak("Quest type");
+            ui.weak("Action");
+            ui.weak("Allowed tiers (empty = all)");
+            ui.end_row();
+            for t in quests::QUEST_TYPES {
+                ui.label(t.label);
+                if t.id == "player_hunt" {
+                    ui.weak("always dismissed");
+                } else {
+                    let a = q.actions.entry(t.id.to_string()).or_insert(t.default_action);
+                    ui.horizontal(|ui| {
+                        ui.radio_value(a, QuestAction::Accept, "Accept");
+                        ui.radio_value(a, QuestAction::Dismiss, "Dismiss");
+                    });
+                }
+                let tiers = q.allowed_tiers.entry(t.id.to_string()).or_default();
+                csv_editor(ui, tiers, "I, II, ...", 120.0);
+                ui.end_row();
+            }
+        });
+        if !st.active_quests.is_empty() {
+            ui.label(format!(
+                "Accepted this session: {}",
+                st.active_quests.iter().map(|q| q.name.as_str()).collect::<Vec<_>>().join(", ")
+            ));
+        }
+    }
+    section_title(ui, "Auto Roll guard");
+    {
+        let a = &mut app.draft.auto_roll;
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut a.enabled, "Keep Auto Roll on; check every");
+            ui.add(egui::DragValue::new(&mut a.check_every_min).range(1.0..=120.0));
+            ui.label("min and after every rejoin");
+            if ui.button("Run now").clicked() {
+                app.engine.run_now(TaskKind::AutoRollCheck);
+            }
+        });
+        ui.label("Turn Auto Roll OFF during:");
+        biome_checklist(ui, &mut a.off_in_biomes);
+    }
+}
+
+pub fn crafting(app: &mut App, ui: &mut Ui) {
+    let c = &mut app.draft.crafting;
+    section_title(ui, "Stella's cauldron");
+    help(
+        ui,
+        "Needs the 'stella_cauldron' path and the Crafting calibration (search box, first slot, Add Everything, Craft).",
+    );
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut c.enabled, "Craft every");
+        ui.add(egui::DragValue::new(&mut c.every_min).range(5.0..=1440.0));
+        ui.label("min");
+        if ui.button("Run now").clicked() {
+            app.engine.run_now(TaskKind::Crafting);
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Auto Add button:");
+        ui.radio_value(&mut c.auto_state, AutoAddState::Off, "Off");
+        ui.radio_value(&mut c.auto_state, AutoAddState::On, "On (auto add)");
+        ui.radio_value(&mut c.auto_state, AutoAddState::OnCraft, "On + auto craft");
+    });
+    ui.horizontal(|ui| {
+        ui.label("Wait after Add");
+        ui.add(egui::DragValue::new(&mut c.add_wait_s).range(0.3..=10.0).speed(0.1));
+        ui.label("s, after Craft");
+        ui.add(egui::DragValue::new(&mut c.craft_wait_s).range(1.0..=30.0).speed(0.1));
+        ui.label("s");
+    });
+    let mut remove = None;
+    egui::Grid::new("craft_jobs").num_columns(4).striped(true).show(ui, |ui| {
+        ui.weak("On");
+        ui.weak("Potion / lantern");
+        ui.weak("Add+Craft cycles");
+        ui.weak("");
+        ui.end_row();
+        for (i, j) in c.jobs.iter_mut().enumerate() {
+            ui.checkbox(&mut j.enabled, "");
+            egui::ComboBox::from_id_salt(("craft", i)).width(200.0).selected_text(j.potion.as_str()).show_ui(
+                ui,
+                |ui| {
+                    for p in STELLA_CRAFTABLES {
+                        ui.selectable_value(&mut j.potion, p.to_string(), *p);
+                    }
+                },
+            );
+            ui.add(egui::DragValue::new(&mut j.cycles).range(1..=500));
+            if ui.small_button("Remove").clicked() {
+                remove = Some(i);
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(i) = remove {
+        c.jobs.remove(i);
+    }
+    if ui.button("Add craft").clicked() {
+        c.jobs.push(CraftJob::default());
+    }
+}
+
+pub fn relaunch(app: &mut App, ui: &mut Ui, st: &SharedState) {
+    let c = &mut app.draft.relaunch;
+    section_title(ui, "Auto-relaunch");
+    help(
+        ui,
+        "Relaunches into the private server (General page) when Roblox closes, when a disconnect is not recovered in \
+         time, or when the client sits in the main menu. Teleport-related log lines (reason 285) are ignored.",
+    );
+    ui.checkbox(&mut c.enabled, "Relaunch Roblox automatically");
+    egui::Grid::new("relaunch").num_columns(2).show(ui, |ui| {
+        ui.label("Wait for the client to rejoin by itself (s)");
+        ui.add(egui::DragValue::new(&mut c.recovery_window_s).range(30..=900));
+        ui.end_row();
+        ui.label("Press Start if stuck in the main menu for (s)");
+        ui.add(egui::DragValue::new(&mut c.menu_stuck_s).range(25..=600));
+        ui.end_row();
+        ui.label("Wait for the game to auto-start (s)");
+        ui.add(egui::DragValue::new(&mut c.start_wait_s).range(0..=120));
+        ui.end_row();
+        ui.label("Give up getting into the game after (s)");
+        ui.add(egui::DragValue::new(&mut c.start_timeout_s).range(60..=900));
+        ui.end_row();
+        ui.label("Wait for RobloxPlayerBeta to start (s)");
+        ui.add(egui::DragValue::new(&mut c.process_timeout_s).range(20..=300));
+        ui.end_row();
+    });
+    if ui.button("Relaunch now").clicked() {
+        app.engine.run_now(TaskKind::Relaunch { reason: "requested from the GUI".into() });
+    }
+    if !st.fflag_warnings.is_empty() {
+        section_title(ui, "FFlag warnings");
+        for w in &st.fflag_warnings {
+            ui.label(w);
+        }
+    }
+}

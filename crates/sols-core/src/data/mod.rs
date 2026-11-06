@@ -1,0 +1,11 @@
+//! Static Sol's RNG knowledge used by the macro.
+
+pub mod auras;
+pub mod biomes;
+pub mod items;
+pub mod merchants;
+pub mod quests;
+pub mod recipes;
+
+/// Sol's RNG place id.
+pub const SOLS_PLACE_ID: u64 = 15532962292;

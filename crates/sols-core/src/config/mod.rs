@@ -1,0 +1,712 @@
+//! User configuration (`data/config.json`). Every struct is `#[serde(default)]`, so configs from
+//! older versions load fine and new fields get their defaults.
+
+pub mod calibration;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+pub use calibration::Calibration;
+
+use crate::data::{biomes, merchants, quests};
+
+/// Who to mention in a Discord message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "type", content = "id")]
+pub enum Ping {
+    #[default]
+    None,
+    Everyone,
+    Role(String),
+    User(String),
+}
+
+impl Ping {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Ping::None => "No ping",
+            Ping::Everyone => "@everyone",
+            Ping::Role(_) => "Role",
+            Ping::User(_) => "User",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum IdleActivity {
+    /// Stay put (anti-AFK only).
+    #[default]
+    None,
+    Fishing,
+    Limbo,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AntiAfkConfig {
+    pub enabled: bool,
+    pub interval_s: u32,
+    /// Key to tap: "space", "w", ...
+    pub key: String,
+}
+
+impl Default for AntiAfkConfig {
+    fn default() -> Self {
+        Self { enabled: true, interval_s: 120, key: "space".into() }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct GeneralConfig {
+    /// Private server link (share link or privateServerLinkCode link). Used for relaunching and
+    /// included in webhooks.
+    pub private_server_link: String,
+    pub idle_activity: IdleActivity,
+    /// VIP walk speed (paths recorded without VIP are stretched by 1.22).
+    pub vip: bool,
+    /// Unequip the aura before every recorded walk.
+    pub unequip_before_paths: bool,
+    /// Extra delay added after every UI click.
+    pub click_delay_ms: u32,
+    /// Wait until the user stops using mouse/keyboard before UI actions.
+    pub pause_while_user_active: bool,
+    /// Seconds of no physical input that count as "idle".
+    pub user_idle_secs: f32,
+    pub anti_afk: AntiAfkConfig,
+    /// Launch Roblox into the private server when Start is pressed and Roblox is not running.
+    pub launch_roblox_on_start: bool,
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            private_server_link: String::new(),
+            idle_activity: IdleActivity::None,
+            vip: true,
+            unequip_before_paths: true,
+            click_delay_ms: 0,
+            pause_while_user_active: true,
+            user_idle_secs: 3.0,
+            anti_afk: AntiAfkConfig::default(),
+            launch_roblox_on_start: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WebhookConfig {
+    pub url: String,
+    /// Macro started/stopped, disconnects, relaunches, task results.
+    pub status_messages: bool,
+    /// Attach a screenshot of Roblox when a rare biome starts.
+    pub screenshot_rare_biomes: bool,
+    /// Periodic stats summary (minutes, 0 = off).
+    pub stats_every_min: u32,
+}
+
+impl Default for WebhookConfig {
+    fn default() -> Self {
+        Self { url: String::new(), status_messages: true, screenshot_rare_biomes: false, stats_every_min: 0 }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct BiomeRule {
+    pub notify_start: bool,
+    pub notify_end: bool,
+    pub ping: Ping,
+}
+
+impl Default for BiomeRule {
+    fn default() -> Self {
+        Self { notify_start: true, notify_end: false, ping: Ping::None }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct BiomeNotifyConfig {
+    pub enabled: bool,
+    /// Rare biomes: always notified, ping @everyone (if `rare_ping_everyone`).
+    pub rare_biomes: Vec<String>,
+    pub rare_ping_everyone: bool,
+    /// Add the private server link to biome messages.
+    pub include_link: bool,
+    /// Also announce the biome that was already active when joining a server.
+    pub announce_present_at_join: bool,
+    /// Per-biome settings, keyed by canonical biome name.
+    pub per_biome: BTreeMap<String, BiomeRule>,
+}
+
+impl Default for BiomeNotifyConfig {
+    fn default() -> Self {
+        let per_biome = biomes::BIOMES
+            .iter()
+            .filter(|b| !b.rare)
+            .map(|b| {
+                let rule = BiomeRule { notify_start: b.name != "Normal", ..BiomeRule::default() };
+                (b.name.to_string(), rule)
+            })
+            .collect();
+        Self {
+            enabled: true,
+            rare_biomes: biomes::DEFAULT_RARE.iter().map(|s| s.to_string()).collect(),
+            rare_ping_everyone: true,
+            include_link: true,
+            announce_present_at_join: false,
+            per_biome,
+        }
+    }
+}
+
+impl BiomeNotifyConfig {
+    pub fn is_rare(&self, biome: &str) -> bool {
+        self.rare_biomes.iter().any(|r| biomes::same_biome(r, biome))
+    }
+
+    pub fn rule_for(&self, biome: &str) -> BiomeRule {
+        let canonical = biomes::canonical_name(biome);
+        self.per_biome.get(&canonical).cloned().unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum MerchantSource {
+    /// Hosts-file trick: merchant asset ids in the Roblox log.
+    #[default]
+    Logs,
+    /// OCR of the chat box.
+    ChatOcr,
+    Both,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct MerchantRule {
+    pub notify: bool,
+    pub ping: Ping,
+    pub screenshot: bool,
+}
+
+impl Default for MerchantRule {
+    fn default() -> Self {
+        Self { notify: true, ping: Ping::None, screenshot: false }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct MerchantConfig {
+    pub enabled: bool,
+    pub source: MerchantSource,
+    /// Asset id -> merchant name (log mode).
+    pub asset_ids: BTreeMap<String, String>,
+    pub rules: BTreeMap<String, MerchantRule>,
+    pub include_link: bool,
+    /// Chat OCR: seconds between checks while idle.
+    pub ocr_interval_s: u32,
+    /// Chat OCR: fuzzy match threshold (0..1).
+    pub ocr_threshold: f32,
+    /// Ignore repeat detections of the same merchant within this many seconds.
+    pub dedupe_s: u32,
+}
+
+impl Default for MerchantConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            source: MerchantSource::Logs,
+            asset_ids: merchants::default_asset_map(),
+            rules: merchants::MERCHANTS.iter().map(|m| (m.name.to_string(), MerchantRule::default())).collect(),
+            include_link: true,
+            ocr_interval_s: 10,
+            ocr_threshold: 0.80,
+            dedupe_s: 600,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AuraConfig {
+    pub enabled: bool,
+    /// Only notify auras at least this rare (1 in N). Unknown rarities are notified.
+    pub min_rarity_notify: u64,
+    /// Ping for auras at least this rare.
+    pub min_rarity_ping: u64,
+    pub ping: Ping,
+    pub screenshot: bool,
+    /// Ignore equip changes within this many seconds of physical user input (manual equips).
+    pub ignore_after_user_input_s: u32,
+    /// Ignore equip changes this long after joining a server.
+    pub seed_window_s: u32,
+}
+
+impl Default for AuraConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            min_rarity_notify: 0,
+            min_rarity_ping: 100_000_000,
+            ping: Ping::None,
+            screenshot: false,
+            ignore_after_user_input_s: 10,
+            seed_window_s: 15,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct BiomeItemRule {
+    pub enabled: bool,
+    pub biome: String,
+    pub item: String,
+    pub amount: u32,
+}
+
+impl Default for BiomeItemRule {
+    fn default() -> Self {
+        Self { enabled: true, biome: "Glitched".into(), item: String::new(), amount: 1 }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct IntervalItemRule {
+    pub enabled: bool,
+    pub item: String,
+    pub amount: u32,
+    pub every_min: f32,
+    /// Only use while one of these biomes is active (empty = any biome).
+    pub only_in_biomes: Vec<String>,
+}
+
+impl Default for IntervalItemRule {
+    fn default() -> Self {
+        Self { enabled: true, item: String::new(), amount: 1, every_min: 30.0, only_in_biomes: Vec::new() }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ItemsConfig {
+    pub biome_rules: Vec<BiomeItemRule>,
+    pub interval_rules: Vec<IntervalItemRule>,
+    /// OCR the first inventory slot to verify the searched item before using it.
+    pub verify_with_ocr: bool,
+}
+
+impl Default for ItemsConfig {
+    fn default() -> Self {
+        Self { biome_rules: Vec::new(), interval_rules: Vec::new(), verify_with_ocr: true }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct LimboConfig {
+    /// Leave Limbo (reset character) when one of these biomes starts.
+    pub exit_biomes: Vec<String>,
+    /// Run that biome's item rules after leaving.
+    pub run_biome_items_on_exit: bool,
+    /// Seconds to wait after the biome ends before re-entering Limbo.
+    pub reenter_delay_s: u32,
+}
+
+impl Default for LimboConfig {
+    fn default() -> Self {
+        Self {
+            exit_biomes: biomes::DEFAULT_RARE.iter().map(|s| s.to_string()).collect(),
+            run_biome_items_on_exit: true,
+            reenter_delay_s: 3,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct FishingConfig {
+    /// Walk to the spot with the `fishing_spot` path when fishing starts (else fish in place).
+    pub walk_to_spot: bool,
+    pub sell_enabled: bool,
+    pub casts_before_sell: u32,
+    pub sells_per_visit: u32,
+    pub sell_all: bool,
+    /// FishSol "advanced detection" (bar-width threshold) instead of the plain color search.
+    pub advanced_detection: bool,
+    /// Pixels at 1920 px client width.
+    pub advanced_threshold: u32,
+    pub bar_tolerance: u8,
+    pub reel_seconds: f32,
+    /// Seconds without a bite before closing popups and recasting.
+    pub bite_timeout_s: u32,
+    /// Seconds without a bite before resetting and walking back.
+    pub pathing_failsafe_s: u32,
+    pub click_burst: u32,
+}
+
+impl Default for FishingConfig {
+    fn default() -> Self {
+        Self {
+            walk_to_spot: true,
+            sell_enabled: true,
+            casts_before_sell: 15,
+            sells_per_visit: 15,
+            sell_all: true,
+            advanced_detection: false,
+            advanced_threshold: 25,
+            bar_tolerance: 12,
+            reel_seconds: 9.0,
+            bite_timeout_s: 31,
+            pathing_failsafe_s: 61,
+            click_burst: 2,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct IntervalTask {
+    pub enabled: bool,
+    pub every_min: f32,
+    /// Send a screenshot to the webhook after running.
+    pub screenshot: bool,
+}
+
+impl IntervalTask {
+    fn every(min: f32) -> Self {
+        Self { enabled: false, every_min: min, screenshot: false }
+    }
+}
+
+impl Default for IntervalTask {
+    fn default() -> Self {
+        Self::every(30.0)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct QuestBoardConfig {
+    pub enabled: bool,
+    pub every_min: f32,
+    /// Quest type id -> Accept / Dismiss (dismissed = blacklisted).
+    pub actions: BTreeMap<String, quests::QuestAction>,
+    /// Quest type id -> allowed tiers ("I", "II", ...); empty = any tier.
+    pub allowed_tiers: BTreeMap<String, Vec<String>>,
+}
+
+impl Default for QuestBoardConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            every_min: 15.0,
+            actions: quests::QUEST_TYPES.iter().map(|q| (q.id.to_string(), q.default_action)).collect(),
+            allowed_tiers: BTreeMap::new(),
+        }
+    }
+}
+
+impl QuestBoardConfig {
+    pub fn action_for(&self, type_id: &str) -> quests::QuestAction {
+        if type_id == "player_hunt" || type_id == "unknown" {
+            return quests::QuestAction::Dismiss;
+        }
+        self.actions.get(type_id).copied().unwrap_or(quests::QuestAction::Dismiss)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AutoAddState {
+    Off,
+    #[default]
+    On,
+    OnCraft,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CraftJob {
+    pub enabled: bool,
+    pub potion: String,
+    /// "Add Everything + Craft" cycles per session.
+    pub cycles: u32,
+}
+
+impl Default for CraftJob {
+    fn default() -> Self {
+        Self { enabled: true, potion: "Fortune Potion I".into(), cycles: 5 }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CraftingConfig {
+    pub enabled: bool,
+    pub every_min: f32,
+    pub jobs: Vec<CraftJob>,
+    pub auto_state: AutoAddState,
+    pub add_wait_s: f32,
+    pub craft_wait_s: f32,
+}
+
+impl Default for CraftingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            every_min: 60.0,
+            jobs: vec![CraftJob::default()],
+            auto_state: AutoAddState::On,
+            add_wait_s: 1.0,
+            craft_wait_s: 4.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RelaunchConfig {
+    pub enabled: bool,
+    /// After a disconnect line, wait this long for the client to rejoin by itself.
+    pub recovery_window_s: u32,
+    /// After the main menu appears, wait this long for the game to start by itself.
+    pub start_wait_s: u32,
+    /// Give up on the Start loop after this many seconds and relaunch.
+    pub start_timeout_s: u32,
+    /// Wait this long for a new RobloxPlayerBeta.exe after launching the link.
+    pub process_timeout_s: u32,
+    pub cooldown_s: u32,
+    /// Seconds in the main menu before the Start button is pressed for us.
+    pub menu_stuck_s: u32,
+}
+
+impl Default for RelaunchConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            recovery_window_s: 180,
+            start_wait_s: 30,
+            start_timeout_s: 180,
+            process_timeout_s: 60,
+            cooldown_s: 30,
+            menu_stuck_s: 40,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AutoRollConfig {
+    pub enabled: bool,
+    pub check_every_min: f32,
+    /// Turn Auto Roll OFF while one of these biomes is active (empty = always on).
+    pub off_in_biomes: Vec<String>,
+}
+
+impl Default for AutoRollConfig {
+    fn default() -> Self {
+        Self { enabled: false, check_every_min: 5.0, off_in_biomes: Vec::new() }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct HotkeyConfig {
+    pub start: String,
+    pub pause: String,
+    pub stop: String,
+    /// Captures the cursor position while calibrating.
+    pub pick: String,
+    /// Stops a path recording.
+    pub record_stop: String,
+}
+
+impl Default for HotkeyConfig {
+    fn default() -> Self {
+        Self { start: "F1".into(), pause: "F2".into(), stop: "F3".into(), pick: "F6".into(), record_stop: "F8".into() }
+    }
+}
+
+/// Named path slots used by features.
+pub const PATH_SLOTS: &[(&str, &str)] = &[
+    ("fishing_spot", "Spawn -> fishing spot"),
+    ("fishing_sell", "Spawn -> Captain Flarg (ends next to him)"),
+    ("fishing_return", "Captain Flarg -> fishing spot"),
+    ("quest_board", "Spawn -> Quest Board"),
+    ("stella_cauldron", "Spawn -> Stella's cauldron"),
+    ("grail", "Spawn -> Grail of Resonance"),
+    ("lime", "Spawn -> Lime"),
+    ("stella", "Spawn -> Stella"),
+    ("jake", "Spawn -> Jake"),
+];
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PathsConfig {
+    /// Slot -> path file name in `data/paths` (without extension).
+    pub slots: BTreeMap<String, String>,
+    pub speed_multiplier: f32,
+}
+
+impl Default for PathsConfig {
+    fn default() -> Self {
+        Self { slots: PATH_SLOTS.iter().map(|(s, _)| (s.to_string(), s.to_string())).collect(), speed_multiplier: 1.0 }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct Config {
+    pub general: GeneralConfig,
+    pub webhook: WebhookConfig,
+    pub biomes: BiomeNotifyConfig,
+    pub merchants: MerchantConfig,
+    pub auras: AuraConfig,
+    pub items: ItemsConfig,
+    pub limbo: LimboConfig,
+    pub fishing: FishingConfig,
+    pub dailies: IntervalTask,
+    pub season_pass: IntervalTask,
+    pub quest_board: QuestBoardConfig,
+    pub crafting: CraftingConfig,
+    pub relaunch: RelaunchConfig,
+    pub auto_roll: AutoRollConfig,
+    pub hotkeys: HotkeyConfig,
+    pub paths: PathsConfig,
+    pub calibration: Calibration,
+}
+
+impl Config {
+    pub fn path() -> PathBuf {
+        crate::util::data_dir().join("config.json")
+    }
+
+    /// Load `data/config.json`, or defaults (first run) with the default calibration preset queued.
+    pub fn load() -> Result<Config> {
+        let path = Self::path();
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                let mut cfg: Config =
+                    serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+                cfg.normalize();
+                Ok(cfg)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::first_run()),
+            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        }
+    }
+
+    /// Defaults for a brand-new install.
+    pub fn first_run() -> Config {
+        let mut cfg =
+            Config { dailies: IntervalTask::every(30.0), season_pass: IntervalTask::every(60.0), ..Default::default() };
+        cfg.calibration.pending_preset = Some(calibration::DEFAULT_PRESET.to_string());
+        cfg.normalize();
+        cfg
+    }
+
+    /// Make sure every biome / merchant / quest type / path slot has an entry, so editing UIs never
+    /// have to insert defaults (which would look like unsaved changes).
+    pub fn normalize(&mut self) {
+        for b in biomes::BIOMES {
+            self.biomes
+                .per_biome
+                .entry(b.name.to_string())
+                .or_insert_with(|| BiomeRule { notify_start: b.name != "Normal", ..BiomeRule::default() });
+        }
+        for m in merchants::MERCHANTS {
+            self.merchants.rules.entry(m.name.to_string()).or_default();
+        }
+        for q in quests::QUEST_TYPES {
+            self.quest_board.actions.entry(q.id.to_string()).or_insert(q.default_action);
+            self.quest_board.allowed_tiers.entry(q.id.to_string()).or_default();
+        }
+        for (slot, _) in PATH_SLOTS {
+            self.paths.slots.entry(slot.to_string()).or_insert_with(|| slot.to_string());
+        }
+    }
+
+    pub fn save(&self) -> Result<()> {
+        let json = serde_json::to_string_pretty(self)?;
+        crate::util::atomic_write(&Self::path(), json.as_bytes())
+            .with_context(|| format!("writing {}", Self::path().display()))
+    }
+
+    /// Problems that should be shown to the user (not fatal).
+    pub fn validate(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let url = self.webhook.url.trim();
+        if !url.is_empty()
+            && !(url.starts_with("https://discord.com/api/webhooks/")
+                || url.starts_with("https://discordapp.com/api/webhooks/")
+                || url.starts_with("https://ptb.discord.com/api/webhooks/")
+                || url.starts_with("https://canary.discord.com/api/webhooks/"))
+        {
+            out.push("Webhook URL does not look like a Discord webhook URL.".into());
+        }
+        let link = self.general.private_server_link.trim();
+        if !link.is_empty() && crate::roblox::links::parse_link(link).is_none() {
+            out.push(
+                "Private server link is not recognized (expected a share link or privateServerLinkCode link).".into(),
+            );
+        }
+        let check_ping = |p: &Ping, what: &str, out: &mut Vec<String>| {
+            if let Ping::Role(id) | Ping::User(id) = p
+                && (id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()))
+            {
+                out.push(format!("{what}: ping id must be a numeric Discord id."));
+            }
+        };
+        for (biome, rule) in &self.biomes.per_biome {
+            check_ping(&rule.ping, &format!("Biome {biome}"), &mut out);
+        }
+        for (m, rule) in &self.merchants.rules {
+            check_ping(&rule.ping, &format!("Merchant {m}"), &mut out);
+        }
+        check_ping(&self.auras.ping, "Aura", &mut out);
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_and_missing_fields() {
+        let cfg = Config::first_run();
+        let json = serde_json::to_string(&cfg).unwrap();
+        let back: Config = serde_json::from_str(&json).unwrap();
+        assert_eq!(cfg, back);
+        // Old/partial configs load with defaults.
+        let partial: Config = serde_json::from_str(r#"{"webhook":{"url":"x"}}"#).unwrap();
+        assert_eq!(partial.webhook.url, "x");
+        assert!(partial.webhook.status_messages);
+        assert_eq!(partial.fishing.casts_before_sell, 15);
+    }
+
+    #[test]
+    fn ping_serialization() {
+        let p = Ping::Role("123".into());
+        assert_eq!(serde_json::to_string(&p).unwrap(), r#"{"type":"Role","id":"123"}"#);
+        assert_eq!(serde_json::to_string(&Ping::Everyone).unwrap(), r#"{"type":"Everyone"}"#);
+    }
+
+    #[test]
+    fn defaults_are_sane() {
+        let cfg = Config::first_run();
+        assert!(cfg.biomes.is_rare("GLITCHED"));
+        assert!(cfg.biomes.is_rare("the radiant forest"));
+        assert!(!cfg.biomes.rule_for("NORMAL").notify_start);
+        assert!(cfg.biomes.rule_for("WINDY").notify_start);
+        assert_eq!(cfg.quest_board.action_for("player_hunt"), quests::QuestAction::Dismiss);
+        assert_eq!(cfg.merchants.asset_ids.get("18247420806").map(String::as_str), Some("Jester"));
+    }
+}

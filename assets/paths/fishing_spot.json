@@ -1,0 +1,109 @@
+{
+ "version": 1,
+ "name": "fishing_spot",
+ "vip": true,
+ "created": "FishSol v2.1 default",
+ "note": "Default from FishSol v2.1 VIP pathing (after reset + camera/zoom normalization). Re-record if it does not fit your spawn.",
+ "events": [
+  {
+   "t": 0.0,
+   "type": "key_down",
+   "key": "w"
+  },
+  {
+   "t": 0.0,
+   "type": "key_down",
+   "key": "a"
+  },
+  {
+   "t": 4.15,
+   "type": "key_up",
+   "key": "w"
+  },
+  {
+   "t": 4.75,
+   "type": "key_up",
+   "key": "a"
+  },
+  {
+   "t": 4.95,
+   "type": "key_down",
+   "key": "w"
+  },
+  {
+   "t": 5.35,
+   "type": "key_up",
+   "key": "w"
+  },
+  {
+   "t": 5.65,
+   "type": "key_down",
+   "key": "d"
+  },
+  {
+   "t": 5.83,
+   "type": "key_up",
+   "key": "d"
+  },
+  {
+   "t": 5.98,
+   "type": "key_down",
+   "key": "w"
+  },
+  {
+   "t": 7.08,
+   "type": "key_up",
+   "key": "w"
+  },
+  {
+   "t": 7.38,
+   "type": "key_down",
+   "key": "s"
+  },
+  {
+   "t": 7.68,
+   "type": "key_up",
+   "key": "s"
+  },
+  {
+   "t": 7.98,
+   "type": "key_down",
+   "key": "space"
+  },
+  {
+   "t": 8.005,
+   "type": "key_down",
+   "key": "w"
+  },
+  {
+   "t": 9.205,
+   "type": "key_up",
+   "key": "space"
+  },
+  {
+   "t": 9.405,
+   "type": "key_up",
+   "key": "w"
+  },
+  {
+   "t": 10.305,
+   "type": "key_down",
+   "key": "a"
+  },
+  {
+   "t": 11.705,
+   "type": "key_up",
+   "key": "a"
+  },
+  {
+   "t": 11.78,
+   "type": "key_down",
+   "key": "w"
+  },
+  {
+   "t": 14.45,
+   "type": "key_up",
+   "key": "w"
+  }
+ ]
+}

@@ -1,0 +1,431 @@
+//! Screen calibration: named points/regions stored as fractions (0..1) of the Roblox client area,
+//! so they survive window moves and resizes (EndSol `coordinates.py` model).
+//!
+//! Presets are pixel coordinates measured on a 1920x1080 monitor, relative to that monitor's
+//! top-left corner. Applying a preset adds the origin of the monitor that currently holds the
+//! Roblox window and converts to client-normalized values using the live client rectangle.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CalKind {
+    Point,
+    Region,
+}
+
+#[derive(Debug)]
+pub struct CalKey {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub group: &'static str,
+    pub kind: CalKind,
+}
+
+macro_rules! p {
+    ($k:literal, $l:literal, $g:literal) => {
+        CalKey { key: $k, label: $l, group: $g, kind: CalKind::Point }
+    };
+}
+macro_rules! r {
+    ($k:literal, $l:literal, $g:literal) => {
+        CalKey { key: $k, label: $l, group: $g, kind: CalKind::Region }
+    };
+}
+
+/// Every calibration key the macro uses.
+pub const KEYS: &[CalKey] = &[
+    // General UI
+    p!("collections_button", "Collections button (left menu)", "General"),
+    p!("exit_collections_button", "Collections close button", "General"),
+    p!("menu_button", "Menu button (left menu, 6th)", "General"),
+    p!("reconnect_start_button", "Start button (title screen)", "General"),
+    p!("chat_hover_pos", "Chat hover point", "General"),
+    r!("chat_tab_ocr_pos", "Chat tab text (OCR)", "General"),
+    p!("chat_close_button", "Chat close button", "General"),
+    r!("chat_box_ocr_pos", "Chat messages (OCR, merchant detection)", "General"),
+    r!("autoroll_status_region", "Auto Roll ON/OFF text (OCR)", "General"),
+    p!("autoroll_toggle_button", "Auto Roll button", "General"),
+    // Inventory
+    p!("inventory_menu", "Inventory button (left menu)", "Inventory"),
+    p!("items_tab", "Items tab", "Inventory"),
+    p!("search_bar", "Search box", "Inventory"),
+    p!("first_item_inventory_slot_pos", "First item slot", "Inventory"),
+    r!("first_item_slot_ocr_pos", "First item slot (OCR check)", "Inventory"),
+    p!("amount_box", "Amount box", "Inventory"),
+    p!("use_button", "Use button", "Inventory"),
+    p!("inventory_close_button", "Inventory close button", "Inventory"),
+    // Aura storage
+    p!("aura_menu", "Aura storage button (left menu)", "Auras"),
+    p!("aura_search_bar", "Aura search box", "Auras"),
+    p!("first_aura_slot_pos", "First aura slot", "Auras"),
+    p!("equip_aura_button", "Equip / Unequip button", "Auras"),
+    p!("aura_close_button", "Aura storage close button", "Auras"),
+    // Daily quests
+    p!("quest_menu", "Quests button (left menu)", "Quests"),
+    p!("quest1_button", "Daily quest 1", "Quests"),
+    p!("quest2_button", "Daily quest 2", "Quests"),
+    p!("quest3_button", "Daily quest 3", "Quests"),
+    p!("claim_quest_button", "Daily quest Claim button", "Quests"),
+    // Season pass
+    p!("season_pass_open_button", "Season Pass button (in menu)", "Season Pass"),
+    p!("season_pass_claim_all_button", "Season Pass Claim All", "Season Pass"),
+    p!("season_pass_close_button", "Season Pass close button", "Season Pass"),
+    // Quest board
+    r!("quest_board_ocr_region", "Quest name (OCR)", "Quest Board"),
+    r!("quest_board_claim_region", "Claim/Complete text (OCR)", "Quest Board"),
+    p!("quest_board_accept_button", "Accept button", "Quest Board"),
+    p!("quest_board_dismiss_button", "Dismiss button", "Quest Board"),
+    p!("quest_board_claim_button", "Claim button", "Quest Board"),
+    p!("quest_board_right_arrow", "Next quest arrow", "Quest Board"),
+    p!("quest_board_close_button", "Close button", "Quest Board"),
+    // Stella's cauldron
+    p!("potion_items_tab", "Potions tab", "Crafting"),
+    p!("potion_search_bar", "Potion search box", "Crafting"),
+    p!("potion_first_potion_slot_pos", "First potion slot", "Crafting"),
+    p!("potion_auto_add_button", "Auto Add button", "Crafting"),
+    r!("potion_auto_state_region", "Auto Add button color (state)", "Crafting"),
+    p!("potion_recipe_button", "Recipe button", "Crafting"),
+    p!("potion_add_everything_button", "Add Everything button", "Crafting"),
+    p!("potion_add_cancel_button", "Add confirmation close/cancel", "Crafting"),
+    p!("potion_craft_button", "Craft button", "Crafting"),
+    p!("potion_close_button", "Cauldron close button", "Crafting"),
+    // Fishing
+    p!("fishing_click_position", "Fish / cast button", "Fishing"),
+    p!("fishing_detect_pixel", "Bite indicator pixel", "Fishing"),
+    p!("fishing_midbar_sample_pos", "Reel bar color sample", "Fishing"),
+    r!("fishing_bar_region", "Reel bar region", "Fishing"),
+    p!("fishing_park_pos", "Mouse park point while reeling", "Fishing"),
+    p!("fishing_close_button_pos", "Catch result close button", "Fishing"),
+    p!("fishing_flarg_dialogue_box", "Captain Flarg dialogue box", "Fishing"),
+    p!("fishing_shop_open_button", "Flarg: open shop option", "Fishing"),
+    p!("fishing_shop_sell_tab", "Shop: Sell tab", "Fishing"),
+    p!("fishing_shop_first_fish", "Shop: first fish", "Fishing"),
+    p!("fishing_shop_sell_all_button", "Shop: Sell All", "Fishing"),
+    p!("fishing_confirm_sell_all_button", "Shop: confirm sell", "Fishing"),
+    r!("fishing_shop_fish_region", "Shop: fish list (empty check)", "Fishing"),
+    p!("fishing_shop_close_button", "Shop: close", "Fishing"),
+    // Quest helpers (Resonance / Delivery)
+    p!("grail_offer_button", "Grail: offer button", "Quest Helpers"),
+    p!("npc_dialogue_option_1", "NPC dialogue option 1", "Quest Helpers"),
+    p!("npc_dialogue_option_2", "NPC dialogue option 2", "Quest Helpers"),
+];
+
+pub fn key_info(key: &str) -> Option<&'static CalKey> {
+    KEYS.iter().find(|k| k.key == key)
+}
+
+pub fn groups() -> Vec<&'static str> {
+    let mut out: Vec<&str> = Vec::new();
+    for k in KEYS {
+        if !out.contains(&k.group) {
+            out.push(k.group);
+        }
+    }
+    out
+}
+
+pub struct Preset {
+    pub name: &'static str,
+    pub monitor_w: i32,
+    pub monitor_h: i32,
+    /// `[x, y]` points or `[x, y, w, h]` regions, relative to the monitor's top-left corner.
+    pub values: &'static [(&'static str, &'static [i32])],
+}
+
+pub const DEFAULT_PRESET: &str = "1920x1080 Windowed (maximized) 100%";
+
+/// Noteab-Macro `assets/macro_calibs_preset.json`, "1920x1080 / 100% / Windowed" (+ aliases).
+pub const PRESET_WINDOWED_1080: Preset = Preset {
+    name: DEFAULT_PRESET,
+    monitor_w: 1920,
+    monitor_h: 1080,
+    values: &[
+        ("collections_button", &[34, 446]),
+        ("exit_collections_button", &[376, 152]),
+        ("menu_button", &[35, 659]),
+        ("reconnect_start_button", &[265, 952]),
+        ("chat_hover_pos", &[60, 209]),
+        ("chat_tab_ocr_pos", &[247, 86, 231, 34]),
+        ("chat_close_button", &[138, 59]),
+        ("chat_box_ocr_pos", &[10, 124, 470, 255]),
+        ("inventory_menu", &[33, 501]),
+        ("items_tab", &[1271, 324]),
+        ("search_bar", &[809, 353]),
+        ("first_item_inventory_slot_pos", &[849, 467]),
+        ("first_item_slot_ocr_pos", &[804, 418, 91, 91]),
+        ("amount_box", &[568, 568]),
+        ("use_button", &[678, 567]),
+        ("inventory_close_button", &[1414, 285]),
+        ("aura_menu", &[32, 395]),
+        ("aura_search_bar", &[823, 353]),
+        ("first_aura_slot_pos", &[819, 423]),
+        ("equip_aura_button", &[622, 622]),
+        ("aura_close_button", &[1414, 285]),
+        ("quest_menu", &[32, 608]),
+        ("quest1_button", &[1096, 521]),
+        ("quest2_button", &[1101, 585]),
+        ("quest3_button", &[1098, 664]),
+        ("claim_quest_button", &[625, 757]),
+        ("potion_items_tab", &[1527, 233]),
+        ("potion_search_bar", &[1487, 273]),
+        ("potion_first_potion_slot_pos", &[1622, 359]),
+        ("potion_recipe_button", &[200, 792]),
+        ("potion_auto_add_button", &[406, 789]),
+        ("fishing_bar_region", &[759, 723, 407, 28]),
+        ("fishing_detect_pixel", &[1175, 803]),
+        ("fishing_click_position", &[846, 800]),
+        ("fishing_midbar_sample_pos", &[948, 732]),
+        ("fishing_close_button_pos", &[1108, 337]),
+        ("fishing_flarg_dialogue_box", &[795, 809]),
+        ("fishing_shop_open_button", &[685, 901]),
+        ("fishing_shop_sell_tab", &[1311, 316]),
+        ("fishing_shop_close_button", &[1461, 273]),
+        ("fishing_shop_first_fish", &[834, 410]),
+        ("fishing_shop_sell_all_button", &[668, 776]),
+        ("fishing_confirm_sell_all_button", &[832, 595]),
+    ],
+};
+
+/// Noteab "1920x1080 / 100% / Fullscreen" (+ EndSol auto-roll defaults).
+pub const PRESET_FULLSCREEN_1080: Preset = Preset {
+    name: "1920x1080 Fullscreen 100%",
+    monitor_w: 1920,
+    monitor_h: 1080,
+    values: &[
+        ("collections_button", &[35, 463]),
+        ("exit_collections_button", &[386, 126]),
+        ("menu_button", &[36, 678]),
+        ("reconnect_start_button", &[244, 1003]),
+        ("chat_hover_pos", &[70, 192]),
+        ("chat_tab_ocr_pos", &[242, 62, 241, 40]),
+        ("chat_close_button", &[140, 35]),
+        ("chat_box_ocr_pos", &[8, 101, 474, 269]),
+        ("autoroll_status_region", &[689, 976, 133, 29]),
+        ("autoroll_toggle_button", &[761, 986]),
+        ("inventory_menu", &[32, 515]),
+        ("items_tab", &[1272, 337]),
+        ("search_bar", &[828, 369]),
+        ("first_item_inventory_slot_pos", &[846, 480]),
+        ("first_item_slot_ocr_pos", &[805, 433, 87, 89]),
+        ("amount_box", &[566, 577]),
+        ("use_button", &[687, 581]),
+        ("inventory_close_button", &[1413, 301]),
+        ("aura_menu", &[28, 401]),
+        ("aura_search_bar", &[809, 361]),
+        ("first_aura_slot_pos", &[821, 437]),
+        ("equip_aura_button", &[623, 637]),
+        ("aura_close_button", &[1413, 301]),
+        ("quest_menu", &[38, 624]),
+        ("quest1_button", &[1100, 524]),
+        ("quest2_button", &[1104, 595]),
+        ("quest3_button", &[1101, 677]),
+        ("claim_quest_button", &[618, 770]),
+        ("potion_items_tab", &[1507, 227]),
+        ("potion_search_bar", &[1448, 264]),
+        ("potion_first_potion_slot_pos", &[1624, 353]),
+        ("potion_recipe_button", &[212, 822]),
+        ("potion_auto_add_button", &[430, 821]),
+        ("fishing_bar_region", &[758, 757, 407, 27]),
+        ("fishing_detect_pixel", &[1175, 836]),
+        ("fishing_click_position", &[850, 835]),
+        ("fishing_midbar_sample_pos", &[944, 765]),
+        ("fishing_close_button_pos", &[1112, 342]),
+        ("fishing_flarg_dialogue_box", &[764, 824]),
+        ("fishing_shop_open_button", &[629, 942]),
+        ("fishing_shop_sell_tab", &[1301, 314]),
+        ("fishing_shop_close_button", &[1461, 273]),
+        ("fishing_shop_first_fish", &[835, 408]),
+        ("fishing_shop_sell_all_button", &[665, 804]),
+        ("fishing_confirm_sell_all_button", &[795, 619]),
+        ("fishing_shop_fish_region", &[770, 440, 413, 164]),
+    ],
+};
+
+pub const PRESETS: &[&Preset] = &[&PRESET_WINDOWED_1080, &PRESET_FULLSCREEN_1080];
+
+pub fn preset(name: &str) -> Option<&'static Preset> {
+    PRESETS.iter().copied().find(|p| p.name == name)
+}
+
+/// A rectangle in screen (virtual-desktop) pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Rect {
+    pub fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
+        Self { x, y, w, h }
+    }
+    pub fn center(&self) -> (i32, i32) {
+        (self.x + self.w / 2, self.y + self.h / 2)
+    }
+    pub fn contains(&self, px: i32, py: i32) -> bool {
+        px >= self.x && py >= self.y && px < self.x + self.w && py < self.y + self.h
+    }
+    pub fn is_valid(&self) -> bool {
+        self.w > 0 && self.h > 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NPoint {
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NRegion {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct Calibration {
+    /// Name of the last applied preset.
+    pub preset: String,
+    /// Preset to apply as soon as a Roblox window is found (first run).
+    pub pending_preset: Option<String>,
+    /// Client size the calibration was made on (to warn on size changes).
+    pub reference_client: Option<(i32, i32)>,
+    pub points: BTreeMap<String, NPoint>,
+    pub regions: BTreeMap<String, NRegion>,
+}
+
+fn clamp01(v: f64) -> f64 {
+    v.clamp(0.0, 1.0)
+}
+
+impl Calibration {
+    pub fn is_set(&self, key: &str) -> bool {
+        self.points.contains_key(key) || self.regions.contains_key(key)
+    }
+
+    /// Screen position of a calibrated point inside `client`.
+    pub fn point(&self, key: &str, client: Rect) -> Option<(i32, i32)> {
+        let p = self.points.get(key)?;
+        Some((client.x + (p.x * client.w as f64).round() as i32, client.y + (p.y * client.h as f64).round() as i32))
+    }
+
+    /// Screen rectangle of a calibrated region inside `client`.
+    pub fn region(&self, key: &str, client: Rect) -> Option<Rect> {
+        let r = self.regions.get(key)?;
+        Some(Rect {
+            x: client.x + (r.x * client.w as f64).round() as i32,
+            y: client.y + (r.y * client.h as f64).round() as i32,
+            w: ((r.w * client.w as f64).round() as i32).max(1),
+            h: ((r.h * client.h as f64).round() as i32).max(1),
+        })
+    }
+
+    pub fn set_point_screen(&mut self, key: &str, sx: i32, sy: i32, client: Rect) {
+        if !client.is_valid() {
+            return;
+        }
+        self.points.insert(
+            key.to_string(),
+            NPoint {
+                x: clamp01((sx - client.x) as f64 / client.w as f64),
+                y: clamp01((sy - client.y) as f64 / client.h as f64),
+            },
+        );
+        self.reference_client = Some((client.w, client.h));
+    }
+
+    pub fn set_region_screen(&mut self, key: &str, r: Rect, client: Rect) {
+        if !client.is_valid() || !r.is_valid() {
+            return;
+        }
+        self.regions.insert(
+            key.to_string(),
+            NRegion {
+                x: clamp01((r.x - client.x) as f64 / client.w as f64),
+                y: clamp01((r.y - client.y) as f64 / client.h as f64),
+                w: clamp01(r.w as f64 / client.w as f64),
+                h: clamp01(r.h as f64 / client.h as f64),
+            },
+        );
+        self.reference_client = Some((client.w, client.h));
+    }
+
+    pub fn clear(&mut self, key: &str) {
+        self.points.remove(key);
+        self.regions.remove(key);
+    }
+
+    /// Apply a monitor-relative preset. `monitor_origin` is the top-left of the monitor holding the
+    /// Roblox window; `client` is the live client rectangle. Returns how many keys were set.
+    pub fn apply_preset(&mut self, preset: &Preset, monitor_origin: (i32, i32), client: Rect) -> usize {
+        let mut n = 0;
+        for (key, v) in preset.values {
+            match v.len() {
+                2 => {
+                    self.set_point_screen(key, monitor_origin.0 + v[0], monitor_origin.1 + v[1], client);
+                    n += 1;
+                }
+                4 => {
+                    let r = Rect::new(monitor_origin.0 + v[0], monitor_origin.1 + v[1], v[2], v[3]);
+                    self.set_region_screen(key, r, client);
+                    n += 1;
+                }
+                _ => {}
+            }
+        }
+        self.preset = preset.name.to_string();
+        self.pending_preset = None;
+        n
+    }
+
+    /// Human-readable value for the GUI ("x 0.4417, y 0.7612").
+    pub fn describe(&self, key: &str) -> String {
+        if let Some(p) = self.points.get(key) {
+            format!("x {:.4}, y {:.4}", p.x, p.y)
+        } else if let Some(r) = self.regions.get(key) {
+            format!("x {:.4}, y {:.4}, w {:.4}, h {:.4}", r.x, r.y, r.w, r.h)
+        } else {
+            "not set".to_string()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preset_on_second_monitor_roundtrips() {
+        // Roblox maximized on DISPLAY2 at x=1920; client area 1920x1009 starting at y=31.
+        let client = Rect::new(1920, 31, 1920, 1009);
+        let mut cal = Calibration::default();
+        let n = cal.apply_preset(&PRESET_WINDOWED_1080, (1920, 0), client);
+        assert_eq!(n, PRESET_WINDOWED_1080.values.len());
+        // Point lands where the preset says, on the second monitor.
+        assert_eq!(cal.point("inventory_menu", client), Some((1920 + 33, 501)));
+        let r = cal.region("fishing_bar_region", client).unwrap();
+        assert_eq!((r.x, r.y, r.w, r.h), (1920 + 759, 723, 407, 28));
+        // Moving the window keeps relative positions.
+        let moved = Rect::new(0, 31, 1920, 1009);
+        assert_eq!(cal.point("inventory_menu", moved), Some((33, 501)));
+    }
+
+    #[test]
+    fn every_preset_key_is_registered() {
+        for p in PRESETS {
+            for (k, v) in p.values {
+                let info = key_info(k).unwrap_or_else(|| panic!("{k} not in KEYS"));
+                match info.kind {
+                    CalKind::Point => assert_eq!(v.len(), 2, "{k}"),
+                    CalKind::Region => assert_eq!(v.len(), 4, "{k}"),
+                }
+            }
+        }
+    }
+}

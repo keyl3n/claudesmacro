@@ -1,0 +1,22 @@
+[package]
+name = "sols-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Core logic for ClaudesMacro, a Sol's RNG macro: log parsing, Discord webhooks, input automation."
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+chrono.workspace = true
+crossbeam-channel.workspace = true
+parking_lot.workspace = true
+arc-swap.workspace = true
+strsim.workspace = true
+image.workspace = true
+reqwest.workspace = true
+tracing.workspace = true
+windows.workspace = true

@@ -1,0 +1,236 @@
+//! Finds the active Roblox client log and tails it.
+//!
+//! - Candidates: `%LOCALAPPDATA%\Roblox\logs\*_Player_*.log`, excluding `*CrashHandler*`.
+//! - Newest = filename session timestamp (`_20261105T215516Z_`), then modification time.
+//! - First attach: the last few MB are returned as *backlog* (to seed state silently), then the
+//!   tail continues from the end. Files that appear later are read from the start as live lines.
+//! - Only complete `\n`-terminated lines are returned; partial lines are carried over.
+//! - Truncation (size below offset) reopens the file.
+
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+const WARM_START_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_READ_PER_POLL: u64 = 8 * 1024 * 1024;
+const RESCAN_EVERY: Duration = Duration::from_millis(1500);
+
+pub fn logs_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    base.join("Roblox").join("logs")
+}
+
+fn session_stamp(name: &str) -> Option<String> {
+    // ..._20261105T215516Z_...
+    let bytes = name.as_bytes();
+    if bytes.len() < 17 {
+        return None;
+    }
+    for i in 0..=bytes.len() - 17 {
+        let s = &bytes[i..i + 17];
+        if s[0] == b'_'
+            && s[9] == b'T'
+            && s[16] == b'Z'
+            && s[1..9].iter().all(u8::is_ascii_digit)
+            && s[10..16].iter().all(u8::is_ascii_digit)
+        {
+            return Some(String::from_utf8_lossy(&s[1..16]).into_owned());
+        }
+    }
+    None
+}
+
+/// Newest client log in `dir`.
+pub fn find_latest_log(dir: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut best: Option<(String, SystemTime, PathBuf)> = None;
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let lower = name.to_lowercase();
+        if !lower.ends_with(".log") || !lower.contains("_player_") || lower.contains("crashhandler") {
+            continue;
+        }
+        let mtime = e.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+        let stamp = session_stamp(&name).unwrap_or_default();
+        let candidate = (stamp, mtime, e.path());
+        if best.as_ref().map(|b| (&candidate.0, candidate.1) > (&b.0, b.1)).unwrap_or(true) {
+            best = Some(candidate);
+        }
+    }
+    best.map(|b| b.2)
+}
+
+#[derive(Default, Debug)]
+pub struct TailBatch {
+    /// Set when the tailer switched to a different log file during this poll.
+    pub new_file: Option<PathBuf>,
+    /// Old lines read once at first attach (seed state only, do not notify).
+    pub backlog: Vec<String>,
+    /// New lines.
+    pub lines: Vec<String>,
+}
+
+pub struct LogTailer {
+    dir: PathBuf,
+    path: Option<PathBuf>,
+    file: Option<File>,
+    offset: u64,
+    carry: Vec<u8>,
+    last_scan: Option<Instant>,
+    attached_once: bool,
+}
+
+impl LogTailer {
+    pub fn new(dir: PathBuf) -> Self {
+        Self { dir, path: None, file: None, offset: 0, carry: Vec::new(), last_scan: None, attached_once: false }
+    }
+
+    pub fn current_path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    fn attach(&mut self, path: PathBuf, batch: &mut TailBatch) {
+        self.file = None;
+        self.carry.clear();
+        self.offset = 0;
+        let Ok(file) = File::open(&path) else {
+            return;
+        };
+        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        self.file = Some(file);
+        self.path = Some(path.clone());
+        batch.new_file = Some(path);
+        if !self.attached_once {
+            // First attach: read the tail as backlog, then continue from the end.
+            self.attached_once = true;
+            let start = len.saturating_sub(WARM_START_BYTES);
+            self.offset = start;
+            let mut lines = Vec::new();
+            self.read_new(len, &mut lines);
+            if start > 0 && !lines.is_empty() {
+                lines.remove(0); // first line is probably partial
+            }
+            batch.backlog = lines;
+        }
+    }
+
+    fn read_new(&mut self, len: u64, out: &mut Vec<String>) {
+        let Some(file) = self.file.as_mut() else { return };
+        if len <= self.offset {
+            return;
+        }
+        let to_read = (len - self.offset).min(MAX_READ_PER_POLL);
+        if file.seek(SeekFrom::Start(self.offset)).is_err() {
+            return;
+        }
+        let mut buf = vec![0u8; to_read as usize];
+        let mut read = 0usize;
+        while read < buf.len() {
+            match file.read(&mut buf[read..]) {
+                Ok(0) => break,
+                Ok(n) => read += n,
+                Err(_) => break,
+            }
+        }
+        buf.truncate(read);
+        self.offset += read as u64;
+        let mut data = std::mem::take(&mut self.carry);
+        data.extend_from_slice(&buf);
+        let mut start = 0usize;
+        for (i, b) in data.iter().enumerate() {
+            if *b == b'\n' {
+                let mut line = &data[start..i];
+                if line.last() == Some(&b'\r') {
+                    line = &line[..line.len() - 1];
+                }
+                if !line.is_empty() {
+                    out.push(String::from_utf8_lossy(line).into_owned());
+                }
+                start = i + 1;
+            }
+        }
+        self.carry = data[start..].to_vec();
+        if self.carry.len() > 1024 * 1024 {
+            self.carry.clear(); // absurdly long line; drop it
+        }
+    }
+
+    /// Check for a newer log and read any new complete lines.
+    pub fn poll(&mut self) -> TailBatch {
+        let mut batch = TailBatch::default();
+        let rescan = self.last_scan.map(|t| t.elapsed() >= RESCAN_EVERY).unwrap_or(true);
+        if rescan || self.file.is_none() {
+            self.last_scan = Some(Instant::now());
+            if let Some(latest) = find_latest_log(&self.dir)
+                && self.path.as_deref() != Some(latest.as_path())
+            {
+                let first = !self.attached_once;
+                self.attach(latest, &mut batch);
+                if !first {
+                    // A log created after we started watching: everything in it is new.
+                    let len = self.file.as_ref().and_then(|f| f.metadata().ok()).map(|m| m.len()).unwrap_or(0);
+                    self.read_new(len, &mut batch.lines);
+                    return batch;
+                }
+            }
+        }
+        let len = match self.file.as_ref().and_then(|f| f.metadata().ok()) {
+            Some(m) => m.len(),
+            None => return batch,
+        };
+        if len < self.offset {
+            // Truncated/replaced: restart from the beginning.
+            self.offset = 0;
+            self.carry.clear();
+        }
+        self.read_new(len, &mut batch.lines);
+        batch
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn stamps() {
+        assert_eq!(
+            session_stamp("0.745.0.7451137_20261105T215516Z_Player_82EFA_last.log").as_deref(),
+            Some("20261105T215516")
+        );
+        assert_eq!(session_stamp("nothing.log"), None);
+    }
+
+    #[test]
+    fn tails_complete_lines_and_rotation() {
+        let dir = std::env::temp_dir().join(format!("sols-tail-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p1 = dir.join("0.1_20260101T000000Z_Player_AAAA_last.log");
+        std::fs::write(&p1, b"old1\nold2\n").unwrap();
+        let mut t = LogTailer::new(dir.clone());
+        let b = t.poll();
+        assert_eq!(b.backlog, vec!["old1", "old2"]);
+        assert!(b.lines.is_empty());
+        {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&p1).unwrap();
+            f.write_all(b"new1\npart").unwrap();
+        }
+        assert_eq!(t.poll().lines, vec!["new1"]);
+        {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&p1).unwrap();
+            f.write_all(b"ial\r\n").unwrap();
+        }
+        assert_eq!(t.poll().lines, vec!["partial"]);
+        // A newer session log appears: read from its start as live lines.
+        let p2 = dir.join("0.1_20260102T000000Z_Player_BBBB_last.log");
+        std::fs::write(&p2, b"second1\n").unwrap();
+        t.last_scan = None;
+        let b = t.poll();
+        assert_eq!(b.new_file.as_deref(), Some(p2.as_path()));
+        assert_eq!(b.lines, vec!["second1"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -1,0 +1,280 @@
+use egui::Ui;
+use sols_core::automation::{TaskKind, paths};
+use sols_core::config::PATH_SLOTS;
+use sols_core::config::calibration::{self, CalKind};
+use sols_core::engine::{LogLevel, SharedState};
+use sols_core::tracking::Counters;
+use sols_core::util::{fmt_duration, group_thousands};
+
+use crate::app::App;
+use crate::widgets::{help, section_title};
+
+pub fn paths(app: &mut App, ui: &mut Ui) {
+    section_title(ui, "Paths");
+    help(
+        ui,
+        "A path is a recording of the keys you press while walking from spawn. Recording starts with the same \
+         reset + camera alignment the macro uses before every walk, so stand still until the status says RECORDING, \
+         then walk and press the stop hotkey. Defaults for the fishing paths come from FishSol (VIP speed).",
+    );
+    ui.horizontal(|ui| {
+        ui.label("Playback speed multiplier");
+        ui.add(egui::DragValue::new(&mut app.draft.paths.speed_multiplier).range(0.25..=4.0).speed(0.01));
+        help(ui, "(1.0 = as recorded; non-VIP characters walking VIP paths are slowed automatically)");
+    });
+    egui::Grid::new("path_slots").num_columns(5).striped(true).show(ui, |ui| {
+        ui.weak("Slot");
+        ui.weak("File");
+        ui.weak("Status");
+        ui.weak("");
+        ui.weak("");
+        ui.end_row();
+        for (slot, desc) in PATH_SLOTS {
+            let file = app.draft.paths.slots.entry(slot.to_string()).or_insert_with(|| slot.to_string());
+            ui.label(*desc).on_hover_text(*slot);
+            ui.add(egui::TextEdit::singleline(file).desired_width(120.0));
+            let status = match paths::load(file) {
+                Some(p) if paths::is_bundled_default(file) => format!("default ({:.1}s)", p.duration_s()),
+                Some(p) => format!("recorded ({:.1}s)", p.duration_s()),
+                None => "missing".into(),
+            };
+            ui.label(status);
+            if ui.button("Record").clicked() {
+                app.engine.run_now(TaskKind::RecordPath { name: file.clone() });
+            }
+            if ui.button("Play").clicked() {
+                app.engine.run_now(TaskKind::PlayPath { name: slot.to_string() });
+            }
+            ui.end_row();
+        }
+    });
+    ui.horizontal(|ui| {
+        if ui.button("Stop recording").clicked() {
+            app.engine.stop_recording();
+        }
+        help(ui, &format!("or press {} in game", app.engine.config().hotkeys.record_stop));
+    });
+
+    section_title(ui, "Saved paths");
+    let saved = paths::list();
+    if saved.is_empty() {
+        ui.weak("No recorded paths yet.");
+    }
+    let mut delete = None;
+    for name in &saved {
+        ui.horizontal(|ui| {
+            let info =
+                paths::load(name).map(|p| format!("{} events, {:.1}s, {}", p.events.len(), p.duration_s(), p.created));
+            ui.label(format!("{name}  ({})", info.unwrap_or_default()));
+            if ui.small_button("Delete").clicked() {
+                delete = Some(name.clone());
+            }
+        });
+    }
+    if let Some(n) = delete {
+        let _ = paths::delete(&n);
+    }
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut app.new_path_name).desired_width(140.0).hint_text("new path name"));
+        if ui.button("Record new").clicked() && !app.new_path_name.trim().is_empty() {
+            app.engine.run_now(TaskKind::RecordPath { name: app.new_path_name.trim().to_string() });
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut app.import_path)
+                .desired_width(300.0)
+                .hint_text("path to an EndSol/Noteab .json"),
+        );
+        ui.add(egui::TextEdit::singleline(&mut app.import_name).desired_width(120.0).hint_text("save as"));
+        if ui.button("Import").clicked() && !app.import_name.trim().is_empty() {
+            match paths::import(std::path::Path::new(app.import_path.trim().trim_matches('"')), app.import_name.trim())
+            {
+                Ok(p) => app.warnings = vec![format!("Imported '{}' ({} events)", p.name, p.events.len())],
+                Err(e) => app.warnings = vec![format!("Import failed: {e:#}")],
+            }
+        }
+    });
+}
+
+pub fn calibration(app: &mut App, ui: &mut Ui, st: &SharedState) {
+    let live = app.engine.config();
+    let cal = &live.calibration;
+    section_title(ui, "Calibration");
+    help(
+        ui,
+        "Points are stored relative to the Roblox window, so moving the window is fine. Pick: hover the spot in Roblox \
+         and press the pick hotkey (regions: top-left corner, then bottom-right). Test: moves the cursor there. \
+         Changes here are saved immediately.",
+    );
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt("preset").width(260.0).selected_text(app.preset.as_str()).show_ui(ui, |ui| {
+            for p in calibration::PRESETS {
+                ui.selectable_value(&mut app.preset, p.name.to_string(), p.name);
+            }
+        });
+        if ui.button("Apply preset to the Roblox window").clicked() {
+            match app.engine.apply_preset(&app.preset) {
+                Ok(n) => app.warnings = vec![format!("Applied {n} preset entries.")],
+                Err(e) => app.warnings = vec![e],
+            }
+        }
+    });
+    if !cal.preset.is_empty() {
+        help(ui, &format!("Last preset: {}", cal.preset));
+    }
+    if let Some(p) = &st.pick {
+        ui.horizontal(|ui| {
+            ui.strong(format!("Picking '{}' - press {} in Roblox", p.key, live.hotkeys.pick));
+            if ui.button("Cancel").clicked() {
+                app.engine.cancel_pick();
+            }
+        });
+    }
+    for group in calibration::groups() {
+        let keys: Vec<_> = calibration::KEYS.iter().filter(|k| k.group == group).collect();
+        let set = keys.iter().filter(|k| cal.is_set(k.key)).count();
+        egui::CollapsingHeader::new(format!("{group} ({set}/{})", keys.len())).default_open(group == "General").show(
+            ui,
+            |ui| {
+                egui::Grid::new(("cal", group)).num_columns(3).striped(true).show(ui, |ui| {
+                    for k in keys {
+                        ui.label(k.label).on_hover_text(k.key);
+                        ui.weak(cal.describe(k.key));
+                        ui.horizontal(|ui| {
+                            if ui.small_button("Pick").clicked() {
+                                app.engine.begin_pick(k.key);
+                            }
+                            if ui.add_enabled(cal.is_set(k.key), egui::Button::new("Test").small()).clicked() {
+                                app.engine.run_now(TaskKind::TestPoint { key: k.key.to_string() });
+                            }
+                            if k.kind == CalKind::Region
+                                && ui.add_enabled(cal.is_set(k.key), egui::Button::new("OCR").small()).clicked()
+                            {
+                                app.engine.run_now(TaskKind::OcrTest { key: k.key.to_string() });
+                            }
+                            if ui.add_enabled(cal.is_set(k.key), egui::Button::new("Clear").small()).clicked() {
+                                let _ = app.engine.clear_calibration(k.key);
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+            },
+        );
+    }
+}
+
+fn counters_grid(ui: &mut Ui, c: &Counters) {
+    egui::Grid::new("counters").num_columns(2).striped(true).show(ui, |ui| {
+        let rows: [(&str, u64); 15] = [
+            ("Biomes seen", c.biomes.values().sum()),
+            ("Merchants", c.merchants.values().sum()),
+            ("Auras rolled", c.auras),
+            ("Fish caught", c.fish_caught),
+            ("Sell trips", c.fish_sell_trips),
+            ("Items used", c.items_used.values().sum()),
+            ("Quests accepted", c.quests_accepted),
+            ("Quests dismissed", c.quests_dismissed),
+            ("Quests claimed", c.quests_claimed),
+            ("Daily quest runs", c.dailies_runs),
+            ("Season pass runs", c.season_pass_runs),
+            ("Craft sessions", c.craft_sessions),
+            ("Relaunches", c.relaunches),
+            ("Disconnects", c.disconnects),
+            ("Limbo exits", c.limbo_exits),
+        ];
+        for (k, v) in rows {
+            ui.label(k);
+            ui.label(group_thousands(v));
+            ui.end_row();
+        }
+        ui.label("Uptime");
+        ui.label(fmt_duration(c.uptime_s));
+        ui.end_row();
+    });
+}
+
+fn map_list(ui: &mut Ui, title: &str, map: &std::collections::BTreeMap<String, u64>) {
+    if map.is_empty() {
+        return;
+    }
+    ui.collapsing(title, |ui| {
+        let mut v: Vec<_> = map.iter().collect();
+        v.sort_by(|a, b| b.1.cmp(a.1));
+        for (k, n) in v {
+            ui.label(format!("{k}: {n}"));
+        }
+    });
+}
+
+pub fn stats(app: &mut App, ui: &mut Ui) {
+    let stats = app.engine.stats();
+    section_title(ui, "Stats");
+    ui.horizontal(|ui| {
+        ui.radio_value(&mut app.stats_lifetime, false, "This session");
+        ui.radio_value(&mut app.stats_lifetime, true, "Lifetime");
+    });
+    let c = if app.stats_lifetime { &stats.lifetime } else { &stats.session };
+    counters_grid(ui, c);
+    map_list(ui, "Biomes", &c.biomes);
+    map_list(ui, "Merchants", &c.merchants);
+    map_list(ui, "Auras", &c.auras_by_name);
+    map_list(ui, "Items used", &c.items_used);
+    ui.add_space(8.0);
+    if ui.button("Reset lifetime stats").clicked() {
+        app.engine.reset_stats();
+    }
+}
+
+pub fn logs(app: &mut App, ui: &mut Ui) {
+    section_title(ui, "Logs");
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut app.log_filter).desired_width(200.0).hint_text("filter"));
+        if ui.button("Copy").clicked() {
+            let text: Vec<String> = app
+                .engine
+                .shared()
+                .log_lines()
+                .iter()
+                .map(|l| format!("{} {}", l.at.format("%H:%M:%S"), l.text))
+                .collect();
+            ui.ctx().copy_text(text.join("\n"));
+        }
+        if ui.button("Clear").clicked() {
+            app.engine.shared().clear_log();
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut app.replay_path)
+                .desired_width(360.0)
+                .hint_text("Roblox log file to replay"),
+        );
+        if ui.button("Latest").clicked()
+            && let Some(p) = sols_core::roblox::logs::find_latest_log(&sols_core::roblox::logs::logs_dir())
+        {
+            app.replay_path = p.display().to_string();
+        }
+        if ui.button("Replay").clicked() && !app.replay_path.trim().is_empty() {
+            app.engine.replay(app.replay_path.trim().trim_matches('"').into());
+        }
+    });
+    help(ui, "Replay runs a log file through the detectors (no webhooks) to check what would be detected.");
+    ui.separator();
+    let filter = app.log_filter.to_lowercase();
+    let lines = app.engine.shared().log_lines();
+    egui::ScrollArea::vertical().id_salt("log_scroll").stick_to_bottom(true).auto_shrink([false, false]).show(
+        ui,
+        |ui| {
+            for l in lines.iter().filter(|l| filter.is_empty() || l.text.to_lowercase().contains(&filter)) {
+                let prefix = match l.level {
+                    LogLevel::Info => "",
+                    LogLevel::Warn => "WARN ",
+                    LogLevel::Error => "ERROR ",
+                };
+                ui.monospace(format!("{} {prefix}{}", l.at.format("%H:%M:%S"), l.text));
+            }
+        },
+    );
+}

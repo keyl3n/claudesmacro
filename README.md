@@ -1,0 +1,125 @@
+# ClaudesMacro
+
+A single-account macro for the Roblox game **Sol's RNG**, written in Rust: `sols-core` (all logic) and
+`sols-gui` (a plain dark egui window, `ClaudesMacro.exe`).
+
+## Features
+
+- **Biome logs to Discord**: colors and icons from timeless-rng, an optional private server link, `@everyone`
+  for rare biomes (Glitched, Dreamspace, Cyberspace, Singularity, The Radiant Forest by default), and a role,
+  user or `@everyone` ping per biome.
+- **Merchant logs**: from the Roblox log through the hosts-file trick, and/or OCR of the chat box. Mari, Jester
+  and Rin are covered, each with its own ping.
+- **Aura roll detection**: detected from the game's auto-equip in the Roblox log. Rarities come from the wiki,
+  and a ping threshold can be set.
+- **Auto-fishing** with selling at Captain Flarg (a port of FishSol v2.1 with EndSol's refinements).
+- **Limbo mode**: idles in Limbo via the Portable Crack, resets to Sol's Island when a chosen biome starts, and
+  goes back afterwards.
+- **Item rules**: use set amounts of items when a biome starts, or every N minutes (with optional biome limits).
+- **Aura unequip** before every walk.
+- **Daily quests**, the **Season Pass** "Claim All", and **Stella's cauldron** crafting.
+- **Quest Board**: walks there, reads each quest by OCR, then claims finished ones, accepts wanted ones and
+  dismisses blacklisted ones.
+- **Auto-relaunch** into the private server when Roblox closes, a disconnect isn't recovered, or the client is
+  stuck on the title screen. It presses Start for you.
+- **Auto Roll guard**, **anti-AFK**, **stats** (session and lifetime), and a **log replay** tool.
+
+## Build
+
+```
+cargo build --release
+```
+
+The program is `target\release\ClaudesMacro.exe`. Settings, stats, recorded paths and logs are stored in a `data`
+folder next to the exe. You need Windows 10/11 with the English OCR language (installed by default on English
+Windows).
+
+## First-time setup
+
+1. **Start Roblox** in your private server, windowed and maximized (your setup: 1920x1080 at 100% scale), then
+   start ClaudesMacro. The default click positions (the 1920x1080 windowed preset) are applied to the Roblox
+   window automatically. This works on either monitor.
+2. **General** page: paste your **private server link** (a share link or a `privateServerLinkCode` link) and
+   pick the **idle activity**: stay put, Fishing, or Limbo.
+3. **Webhook** page: paste the webhook URL, press **Save settings**, then **Send test message**.
+4. **Biomes / Merchants / Auras** pages: choose what gets posted and who gets pinged.
+5. **In-game settings**:
+   - Set *Auto Equip Rarity* low enough that the auras you want reported get equipped. Aura detection reads the
+     equip from the log.
+   - For fishing, disable in-game notifications. White popups confuse the bite check.
+6. **Calibration** page: press **Test** on the groups you'll use. It moves the cursor to each point (and traces
+   each region). If a point is off, press **Pick**, hover the spot in Roblox, and press **F6**. For a region,
+   press F6 on its top-left corner, then on its bottom-right corner. These groups have no preset and must be
+   picked:
+   - **Season Pass**: the Season Pass button inside the menu, Claim All, and close.
+   - **Quest Board**: quest-name OCR region, Accept, Dismiss, Claim, next arrow, and close.
+   - **Crafting extras**: Add Everything, Craft, the confirmation close button, the Auto button color region,
+     and the cauldron close button.
+   - **Auto Roll**: the ON/OFF text region and the button.
+
+   Regions have an **OCR** button that shows what the macro reads there.
+7. **Paths** page: record `quest_board` and `stella_cauldron`. Optionally record `grail`, `lime`, `stella` and
+   `jake` for quest helpers.
+   - When you press Record, the macro first resets your character and aligns the camera (the same prelude it
+     uses before every walk). When the status shows **RECORDING**, walk the route and press **F8** to finish.
+   - The fishing paths ship with FishSol's VIP defaults. Re-record them if they don't fit your spot.
+
+## Hotkeys
+
+| Key | Action |
+|-----|--------|
+| F1 | Start / resume |
+| F2 | Pause / resume (releases held keys) |
+| F3 | Stop (also cancels a running "Run now" action) |
+| F6 | Calibration pick |
+| F8 | Stop a path recording |
+
+You can change these on the General page.
+
+## How it runs
+
+- **Logs**: biome, aura, merchant and connection state come from `%LOCALAPPDATA%\Roblox\logs`, so they work
+  even when Roblox is in the background.
+- **Task order**: one thread owns the mouse and keyboard and runs tasks by priority: relaunch > Limbo >
+  biome items > aura unequip > interval items > Auto Roll > crafting / quest board / dailies / season pass.
+  When nothing is due, it runs the idle activity.
+- **Waiting for you**: before clicking anything, the macro waits until you've stopped using the mouse and
+  keyboard for a few seconds. You can turn this off on the General page.
+- **Disconnects**: disconnect lines caused by teleports (reason 285) are ignored. For real drops, the client
+  gets time to rejoin by itself before the macro relaunches it. On the title screen, the macro waits for the
+  game's own auto-start (~20 s) before pressing Start.
+- **Run now**: the Status page buttons run a single action even while the macro is stopped. Use them to test
+  each feature.
+
+## Merchant detection (hosts trick)
+
+Roblox no longer writes chat to its log. Instead, ClaudesMacro can block `assetdelivery.roblox.com`: when a
+merchant spawns, its animation fails to download, and Roblox logs the failure with the asset id. The ids are
+`18247165978` (Mari), `18247420806` (Jester) and `97148159887178` (Rin).
+
+On the Merchants page:
+
+1. Close Roblox and press **Clear Roblox asset cache**.
+2. Optional: start Roblox once, wait for the Play button so normal assets get cached, then close it.
+3. Press **Apply hosts block** (Windows asks for administrator permission). **Remove hosts block** undoes it.
+   The block affects every Roblox game on this PC.
+
+The **Unmatched failed assets** list shows other failed asset ids, which helps confirm the trick works.
+Alternatively, select **Chat OCR**: it reads the chat box (keep the chat open) using each merchant's text color.
+
+## Troubleshooting
+
+- **Logs page**: everything the macro does. Daily log files are also kept in `data\logs`.
+- **Replay** (Logs page): runs any Roblox log through the detectors without sending webhooks.
+- **Status page warnings**: hotkeys already used by another program, and FFlags that break automation (an FPS
+  cap below 30, a render-resolution override, UI-scale overrides). Fishstrap's low-resource FFlag profile is one
+  example; it is currently not applied.
+- **Window title**: the macro finds Roblox by process and window class, so Fishstrap's custom title is fine.
+
+## Sources
+
+- FishSol v2.1: fishing, selling, paths
+- J.JARAM: merchant asset ids, the hosts trick, chat OCR colors, webhook rate limits
+- EndSol and Noteab: calibration presets, quest board, crafting, reconnect, aura detection
+- The Sol's RNG wiki: biomes, quests, auras and items
+- `timeless-rng`: biome colors and icons

@@ -1,0 +1,227 @@
+use egui::Ui;
+use sols_core::config::MerchantSource;
+use sols_core::data::{auras, biomes, merchants};
+use sols_core::engine::SharedState;
+
+use crate::app::App;
+use crate::widgets::{biome_checklist, help, ping_editor, section_title};
+
+pub fn webhook(app: &mut App, ui: &mut Ui) {
+    let c = &mut app.draft.webhook;
+    section_title(ui, "Discord webhook");
+    ui.label("Webhook URL");
+    ui.add(
+        egui::TextEdit::singleline(&mut c.url)
+            .desired_width(f32::INFINITY)
+            .hint_text("https://discord.com/api/webhooks/..."),
+    );
+    ui.horizontal(|ui| {
+        if ui.button("Send test message").clicked() {
+            app.engine.test_webhook();
+        }
+        help(ui, "Uses the saved URL: press Save settings first.");
+    });
+    ui.add_space(6.0);
+    ui.checkbox(&mut c.status_messages, "Status messages (start/stop, disconnects, relaunches, task results)");
+    ui.checkbox(&mut c.screenshot_rare_biomes, "Attach a screenshot when a rare biome starts");
+    ui.horizontal(|ui| {
+        ui.label("Session stats summary every");
+        ui.add(egui::DragValue::new(&mut c.stats_every_min).range(0..=1440));
+        ui.label("minutes (0 = off)");
+    });
+}
+
+pub fn biomes(app: &mut App, ui: &mut Ui) {
+    let c = &mut app.draft.biomes;
+    section_title(ui, "Biome notifications");
+    ui.checkbox(&mut c.enabled, "Send biome notifications");
+    ui.checkbox(&mut c.include_link, "Include the private server link");
+    ui.checkbox(
+        &mut c.announce_present_at_join,
+        "Also announce the biome that is already active when joining a server",
+    );
+    ui.add_space(6.0);
+    ui.strong("Rare biomes (always notified)");
+    ui.checkbox(&mut c.rare_ping_everyone, "Ping @everyone for rare biomes");
+    biome_checklist(ui, &mut c.rare_biomes);
+    help(ui, "Default rare list: Glitched, Dreamspace, Cyberspace, Singularity, The Radiant Forest.");
+    ui.add_space(6.0);
+    ui.strong("Per-biome settings");
+    egui::Grid::new("biome_rules").num_columns(4).striped(true).show(ui, |ui| {
+        ui.weak("Biome");
+        ui.weak("Start");
+        ui.weak("End");
+        ui.weak("Ping");
+        ui.end_row();
+        for b in biomes::BIOMES {
+            let rare = c.rare_biomes.iter().any(|r| biomes::same_biome(r, b.name));
+            let rule = c.per_biome.entry(b.name.to_string()).or_default();
+            ui.label(if rare { format!("{} (rare)", b.name) } else { b.name.to_string() });
+            if rare {
+                ui.weak("always");
+            } else {
+                ui.checkbox(&mut rule.notify_start, "");
+            }
+            ui.checkbox(&mut rule.notify_end, "");
+            ui.horizontal(|ui| {
+                if rare && c.rare_ping_everyone {
+                    ui.weak("@everyone");
+                } else {
+                    ping_editor(ui, ("biome_ping", b.name), &mut rule.ping);
+                }
+            });
+            ui.end_row();
+        }
+    });
+}
+
+pub fn merchants(app: &mut App, ui: &mut Ui, st: &SharedState) {
+    let c = &mut app.draft.merchants;
+    section_title(ui, "Merchant notifications");
+    ui.checkbox(&mut c.enabled, "Send merchant notifications");
+    ui.horizontal(|ui| {
+        ui.label("Detect from:");
+        ui.radio_value(&mut c.source, MerchantSource::Logs, "Roblox logs (hosts trick)");
+        ui.radio_value(&mut c.source, MerchantSource::ChatOcr, "Chat OCR");
+        ui.radio_value(&mut c.source, MerchantSource::Both, "Both");
+    });
+    ui.checkbox(&mut c.include_link, "Include the private server link");
+    ui.horizontal(|ui| {
+        ui.label("Ignore repeats of the same merchant for");
+        ui.add(egui::DragValue::new(&mut c.dedupe_s).range(10..=3600));
+        ui.label("s");
+    });
+    egui::Grid::new("merchant_rules").num_columns(4).striped(true).show(ui, |ui| {
+        ui.weak("Merchant");
+        ui.weak("Notify");
+        ui.weak("Screenshot");
+        ui.weak("Ping");
+        ui.end_row();
+        for m in merchants::MERCHANTS {
+            let rule = c.rules.entry(m.name.to_string()).or_default();
+            ui.label(m.name);
+            ui.checkbox(&mut rule.notify, "");
+            ui.checkbox(&mut rule.screenshot, "");
+            ui.horizontal(|ui| ping_editor(ui, ("merchant_ping", m.name), &mut rule.ping));
+            ui.end_row();
+        }
+    });
+
+    section_title(ui, "Log detection (hosts-file trick)");
+    help(
+        ui,
+        "Roblox no longer logs chat, so log detection blocks assetdelivery.roblox.com: when a merchant spawns, \
+         its animation fails to download and Roblox logs the asset id. Steps: 1) close Roblox, 2) clear the asset \
+         cache, 3) optionally start Roblox once and wait for the Play button so normal assets get cached, then close it, \
+         4) apply the hosts block (administrator prompt). Remove the block to undo. Note: the block affects every \
+         Roblox game on this PC.",
+    );
+    let hs = st.hosts;
+    ui.label(format!(
+        "Hosts block: {}",
+        if hs.ours {
+            "applied (by ClaudesMacro)"
+        } else if hs.other {
+            "present (added by something else)"
+        } else {
+            "not applied"
+        }
+    ));
+    ui.horizontal(|ui| {
+        if ui.button("Clear Roblox asset cache").clicked() {
+            app.engine.clear_rbx_storage();
+        }
+        if ui.button("Apply hosts block (admin)").clicked() {
+            app.engine.hosts_block(true);
+        }
+        if ui.button("Remove hosts block (admin)").clicked() {
+            app.engine.hosts_block(false);
+        }
+        if ui.button("Refresh").clicked() {
+            app.engine.refresh_hosts_status();
+        }
+    });
+    ui.add_space(4.0);
+    ui.strong("Asset id -> merchant");
+    let mut remove: Option<String> = None;
+    egui::Grid::new("asset_ids").num_columns(3).show(ui, |ui| {
+        for (id, name) in c.asset_ids.iter_mut() {
+            ui.monospace(id);
+            ui.add(egui::TextEdit::singleline(name).desired_width(120.0));
+            if ui.small_button("Remove").clicked() {
+                remove = Some(id.clone());
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(id) = remove {
+        c.asset_ids.remove(&id);
+    }
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut app.new_asset_id).desired_width(150.0).hint_text("asset id"));
+        ui.add(egui::TextEdit::singleline(&mut app.new_asset_merchant).desired_width(120.0).hint_text("merchant"));
+        if ui.button("Add").clicked()
+            && app.new_asset_id.trim().chars().all(|ch| ch.is_ascii_digit())
+            && !app.new_asset_id.trim().is_empty()
+        {
+            c.asset_ids.insert(app.new_asset_id.trim().to_string(), app.new_asset_merchant.trim().to_string());
+            app.new_asset_id.clear();
+        }
+    });
+    if !st.unmatched_assets.is_empty() {
+        ui.collapsing(format!("Unmatched failed assets ({})", st.unmatched_assets.len()), |ui| {
+            help(ui, "Assets that failed to load but are not mapped to a merchant. Useful to confirm the trick works.");
+            for line in &st.unmatched_assets {
+                ui.monospace(line);
+            }
+        });
+    }
+
+    section_title(ui, "Chat OCR detection");
+    help(
+        ui,
+        "Reads the chat box (calibrate 'chat_box_ocr_pos') while Roblox is in the foreground. Keep the chat open.",
+    );
+    ui.horizontal(|ui| {
+        ui.label("Check every");
+        ui.add(egui::DragValue::new(&mut c.ocr_interval_s).range(3..=120));
+        ui.label("s; match threshold");
+        ui.add(egui::Slider::new(&mut c.ocr_threshold, 0.5..=1.0));
+    });
+}
+
+pub fn auras(app: &mut App, ui: &mut Ui) {
+    let c = &mut app.draft.auras;
+    section_title(ui, "Aura roll detection");
+    help(
+        ui,
+        "Rolls are detected when the game auto-equips a new aura (Roblox log). Set the in-game \"Auto Equip Rarity\" \
+         low enough that the auras you care about get equipped. Changes right after joining or right after you touch \
+         the mouse/keyboard are treated as manual equips.",
+    );
+    ui.checkbox(&mut c.enabled, "Send aura notifications");
+    ui.horizontal(|ui| {
+        ui.label("Notify auras rarer than 1 in");
+        ui.add(egui::DragValue::new(&mut c.min_rarity_notify).range(0..=u64::MAX).speed(1000));
+    });
+    ui.horizontal(|ui| {
+        ui.label("Ping for auras rarer than 1 in");
+        ui.add(egui::DragValue::new(&mut c.min_rarity_ping).range(0..=u64::MAX).speed(100000));
+        ping_editor(ui, "aura_ping", &mut c.ping);
+    });
+    ui.checkbox(&mut c.screenshot, "Attach a screenshot");
+    ui.horizontal(|ui| {
+        ui.label("Ignore equips within");
+        ui.add(egui::DragValue::new(&mut c.ignore_after_user_input_s).range(0..=120));
+        ui.label("s of your own input; ignore for");
+        ui.add(egui::DragValue::new(&mut c.seed_window_s).range(0..=120));
+        ui.label("s after joining");
+    });
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(format!("Aura database: {} auras", auras::db().len()));
+        if ui.button("Update from the wiki").clicked() {
+            app.engine.update_auras();
+        }
+    });
+}

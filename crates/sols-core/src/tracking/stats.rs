@@ -1,0 +1,150 @@
+//! Session + lifetime counters and a short event history.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use serde::{Deserialize, Serialize};
+
+use crate::util::{atomic_write, data_dir, unix_now};
+
+const HISTORY_MAX: usize = 200;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Counters {
+    pub biomes: BTreeMap<String, u64>,
+    pub merchants: BTreeMap<String, u64>,
+    pub auras: u64,
+    pub auras_by_name: BTreeMap<String, u64>,
+    pub fish_caught: u64,
+    pub fish_sell_trips: u64,
+    pub items_used: BTreeMap<String, u64>,
+    pub quests_accepted: u64,
+    pub quests_dismissed: u64,
+    pub quests_claimed: u64,
+    pub dailies_runs: u64,
+    pub season_pass_runs: u64,
+    pub craft_sessions: u64,
+    pub relaunches: u64,
+    pub disconnects: u64,
+    pub limbo_exits: u64,
+    pub uptime_s: u64,
+}
+
+impl Counters {
+    fn bump(map: &mut BTreeMap<String, u64>, key: &str, n: u64) {
+        *map.entry(key.to_string()).or_default() += n;
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct HistoryEntry {
+    pub at: i64,
+    pub kind: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Stats {
+    pub lifetime: Counters,
+    #[serde(skip)]
+    pub session: Counters,
+    pub history: VecDeque<HistoryEntry>,
+}
+
+/// Something worth counting.
+#[derive(Clone, Debug)]
+pub enum Stat<'a> {
+    Biome(&'a str),
+    Merchant(&'a str),
+    Aura(&'a str),
+    FishCaught(u64),
+    FishSellTrip,
+    ItemUsed(&'a str, u64),
+    QuestAccepted,
+    QuestDismissed,
+    QuestClaimed,
+    DailiesRun,
+    SeasonPassRun,
+    CraftSession,
+    Relaunch,
+    Disconnect,
+    LimboExit,
+    Uptime(u64),
+}
+
+impl Stats {
+    pub fn path() -> std::path::PathBuf {
+        data_dir().join("stats.json")
+    }
+
+    pub fn load() -> Stats {
+        std::fs::read_to_string(Self::path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        if let Ok(json) = serde_json::to_string_pretty(self)
+            && let Err(e) = atomic_write(&Self::path(), json.as_bytes())
+        {
+            tracing::warn!("saving stats failed: {e}");
+        }
+    }
+
+    pub fn record(&mut self, stat: Stat<'_>) {
+        for c in [&mut self.lifetime, &mut self.session] {
+            match &stat {
+                Stat::Biome(b) => Counters::bump(&mut c.biomes, b, 1),
+                Stat::Merchant(m) => Counters::bump(&mut c.merchants, m, 1),
+                Stat::Aura(a) => {
+                    c.auras += 1;
+                    Counters::bump(&mut c.auras_by_name, a, 1);
+                }
+                Stat::FishCaught(n) => c.fish_caught += n,
+                Stat::FishSellTrip => c.fish_sell_trips += 1,
+                Stat::ItemUsed(i, n) => Counters::bump(&mut c.items_used, i, *n),
+                Stat::QuestAccepted => c.quests_accepted += 1,
+                Stat::QuestDismissed => c.quests_dismissed += 1,
+                Stat::QuestClaimed => c.quests_claimed += 1,
+                Stat::DailiesRun => c.dailies_runs += 1,
+                Stat::SeasonPassRun => c.season_pass_runs += 1,
+                Stat::CraftSession => c.craft_sessions += 1,
+                Stat::Relaunch => c.relaunches += 1,
+                Stat::Disconnect => c.disconnects += 1,
+                Stat::LimboExit => c.limbo_exits += 1,
+                Stat::Uptime(s) => c.uptime_s += s,
+            }
+        }
+    }
+
+    pub fn add_history(&mut self, kind: &str, text: impl Into<String>) {
+        self.history.push_front(HistoryEntry { at: unix_now(), kind: kind.to_string(), text: text.into() });
+        while self.history.len() > HISTORY_MAX {
+            self.history.pop_back();
+        }
+    }
+
+    pub fn reset_lifetime(&mut self) {
+        self.lifetime = Counters::default();
+        self.history.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_both_scopes() {
+        let mut s = Stats::default();
+        s.record(Stat::Biome("Glitched"));
+        s.record(Stat::ItemUsed("Lucky Potion", 3));
+        s.add_history("biome", "Glitched started");
+        assert_eq!(s.lifetime.biomes["Glitched"], 1);
+        assert_eq!(s.session.items_used["Lucky Potion"], 3);
+        let json = serde_json::to_string(&s).unwrap();
+        let back: Stats = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.lifetime, s.lifetime);
+        assert_eq!(back.session, Counters::default()); // session is not persisted
+        assert_eq!(back.history.len(), 1);
+    }
+}

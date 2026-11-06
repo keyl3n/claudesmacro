@@ -1,0 +1,114 @@
+use egui::Ui;
+use sols_core::automation::TaskKind;
+use sols_core::engine::SharedState;
+
+use crate::app::App;
+use crate::widgets::section_title;
+
+pub fn ui(app: &mut App, ui: &mut Ui, st: &SharedState) {
+    section_title(ui, "Status");
+    egui::Grid::new("status_grid").num_columns(2).striped(true).show(ui, |ui| {
+        ui.label("Roblox");
+        ui.label(match st.roblox_pid {
+            Some(pid) => format!("running (pid {pid}), {}", st.session.label()),
+            None => "not running".into(),
+        });
+        ui.end_row();
+        ui.label("Biome");
+        ui.label(st.biome.as_ref().map(|(b, _)| b.clone()).unwrap_or_else(|| "-".into()));
+        ui.end_row();
+        ui.label("Equipped aura");
+        ui.label(match (&st.aura, st.aura_known) {
+            (_, false) => "unknown".to_string(),
+            (None, true) => "none".to_string(),
+            (Some(id), true) => sols_core::data::auras::db()
+                .lookup(id)
+                .map(|i| i.name.clone())
+                .unwrap_or_else(|| sols_core::data::auras::pretty_id(id)),
+        });
+        ui.end_row();
+        ui.label("Server");
+        ui.label(st.job_id.clone().unwrap_or_else(|| "-".into()));
+        ui.end_row();
+        ui.label("Last merchant");
+        ui.label(
+            st.last_merchant
+                .as_ref()
+                .map(|(m, t)| format!("{m} at {}", t.format("%H:%M:%S")))
+                .unwrap_or_else(|| "-".into()),
+        );
+        ui.end_row();
+        ui.label("Limbo");
+        ui.label(if st.in_limbo { "in Limbo" } else { "on Sol's Island" });
+        ui.end_row();
+        ui.label("Log file");
+        ui.label(
+            st.log_file
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "not found yet".into()),
+        );
+        ui.end_row();
+        ui.label("OCR");
+        ui.label(match &st.ocr_ok {
+            Some(Ok(())) => "ready (en-US)".to_string(),
+            Some(Err(e)) => e.clone(),
+            None => "checking...".into(),
+        });
+        ui.end_row();
+    });
+
+    let hk_errors = app.engine.hotkey_errors();
+    if !hk_errors.is_empty() || !st.fflag_warnings.is_empty() {
+        section_title(ui, "Warnings");
+        for e in hk_errors.iter().chain(st.fflag_warnings.iter()) {
+            ui.label(e);
+        }
+    }
+
+    section_title(ui, "Run now");
+    ui.horizontal_wrapped(|ui| {
+        let tasks = [
+            ("Claim daily quests", TaskKind::Dailies),
+            ("Claim season pass", TaskKind::SeasonPass),
+            ("Quest board", TaskKind::QuestBoard),
+            ("Craft at Stella", TaskKind::Crafting),
+            ("Unequip aura", TaskKind::UnequipAura),
+            ("Auto Roll check", TaskKind::AutoRollCheck),
+            ("Reset character", TaskKind::ResetCharacter),
+            ("Enter Limbo", TaskKind::LimboEnter),
+            ("Relaunch Roblox", TaskKind::Relaunch { reason: "requested from the GUI".into() }),
+        ];
+        for (label, kind) in tasks {
+            if ui.button(label).clicked() {
+                app.engine.run_now(kind);
+            }
+        }
+    });
+    crate::widgets::help(ui, "Run-now actions work even while the macro is stopped. Press Stop to cancel one.");
+
+    if !st.active_quests.is_empty() {
+        section_title(ui, "Accepted quests");
+        for q in &st.active_quests {
+            ui.label(format!(
+                "{} ({}){}",
+                q.name,
+                q.type_id,
+                q.biome.as_ref().map(|b| format!(" - {b}")).unwrap_or_default()
+            ));
+        }
+    }
+
+    section_title(ui, "Recent events");
+    let stats = app.engine.stats();
+    if stats.history.is_empty() {
+        ui.weak("Nothing yet.");
+    }
+    for h in stats.history.iter().take(20) {
+        let t = chrono::DateTime::from_timestamp(h.at, 0)
+            .map(|d| d.with_timezone(&chrono::Local).format("%m-%d %H:%M").to_string())
+            .unwrap_or_default();
+        ui.label(format!("{t}  {}", h.text));
+    }
+}

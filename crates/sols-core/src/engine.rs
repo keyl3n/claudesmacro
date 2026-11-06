@@ -1,0 +1,1321 @@
+//! The engine: owns all threads and exposes [`Engine`] to the GUI.
+//!
+//! Threads:
+//! - **log**: tails the Roblox log, parses + interprets lines, updates [`SharedState`], forwards
+//!   [`GameEvent`]s to the dispatcher (backlog lines only seed state).
+//! - **dispatcher**: webhooks, stats, and reactive tasks (biome items, Limbo exit/re-entry...).
+//! - **supervisor**: hotkeys, calibration picks, relaunch watchdog, merchant chat OCR, stats saving.
+//! - **actor**: the only thread that sends input; runs queued tasks by priority, interval tasks,
+//!   and the idle activity (fishing / Limbo / anti-AFK).
+//! - plus the webhook, OCR and listener threads.
+
+use std::collections::{HashMap, VecDeque};
+use std::panic::AssertUnwindSafe;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use arc_swap::ArcSwap;
+use chrono::{DateTime, Local, Utc};
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use parking_lot::{Mutex, RwLock};
+
+use crate::automation::fishing::{self, FishingState};
+use crate::automation::tasks::{self, QueuedTask, TaskKind};
+use crate::automation::{Abort, Control, Ctx, RunState, merchant_ocr};
+use crate::config::calibration::{self, CalKind, Rect};
+use crate::config::{Config, IdleActivity, MerchantSource as CfgMerchantSource, Ping};
+use crate::data::{auras, biomes};
+use crate::discord::messages::{self, STATUS_GREEN, STATUS_GREY, STATUS_RED, STATUS_YELLOW};
+use crate::discord::webhook::{self, Attachment, WebhookSender};
+use crate::events::{DisconnectStrength, GameEvent, MerchantSource, SessionState};
+use crate::platform::listener::{self, Listener, ListenerEvent};
+use crate::platform::ocr::OcrService;
+use crate::platform::{capture, input, window};
+use crate::roblox::interpreter::LogInterpreter;
+use crate::roblox::logs::{LogTailer, logs_dir};
+use crate::roblox::parser::{line_timestamp, parse_line};
+use crate::roblox::{fflags, hosts, links, process};
+use crate::tracking::stats::{Stat, Stats};
+use crate::util::fmt_duration;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogLevel {
+    Info,
+    Warn,
+    Error,
+}
+
+#[derive(Clone, Debug)]
+pub struct LogLine {
+    pub at: DateTime<Local>,
+    pub level: LogLevel,
+    pub text: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct ActiveQuest {
+    pub name: String,
+    pub type_id: String,
+    pub biome: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PickState {
+    pub key: String,
+    pub kind: CalKind,
+    pub first: Option<(i32, i32)>,
+}
+
+/// Live status shown by the GUI.
+#[derive(Clone, Debug, Default)]
+pub struct SharedState {
+    pub session: SessionState,
+    pub biome: Option<(String, DateTime<Utc>)>,
+    pub aura: Option<String>,
+    pub aura_known: bool,
+    pub job_id: Option<String>,
+    pub roblox_pid: Option<u32>,
+    pub log_file: Option<PathBuf>,
+    pub current_task: Option<String>,
+    pub detail: String,
+    pub notice: Option<String>,
+    pub last_merchant: Option<(String, DateTime<Local>)>,
+    pub in_limbo: bool,
+    pub relaunching: bool,
+    pub recording: Option<String>,
+    pub pick: Option<PickState>,
+    pub active_quests: Vec<ActiveQuest>,
+    pub unmatched_assets: VecDeque<String>,
+    pub fflag_warnings: Vec<String>,
+    pub hosts: hosts::HostsStatus,
+    pub started_at: Option<Instant>,
+    pub last_disconnect: Option<(Instant, DisconnectStrength, String)>,
+    pub menu_since: Option<Instant>,
+    pub macro_unequip_at: Option<Instant>,
+    /// Bumped whenever the engine itself changes the config (calibration picks, presets).
+    pub config_rev: u64,
+    pub ocr_ok: Option<Result<(), String>>,
+}
+
+pub struct Shared {
+    pub config: ArcSwap<Config>,
+    pub state: RwLock<SharedState>,
+    pub stats: Mutex<Stats>,
+    log: Mutex<VecDeque<LogLine>>,
+    pub control: Control,
+    pub webhook: WebhookSender,
+    pub ocr: OcrService,
+    pub listener: Listener,
+    pub http: reqwest::blocking::Client,
+    pub record_stop: AtomicBool,
+    pub last_macro_input_ms: AtomicU64,
+    task_tx: Sender<QueuedTask>,
+    task_seq: AtomicU64,
+    event_tx: Sender<(GameEvent, Option<Vec<u8>>)>,
+    repaint: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    merchant_seen: Mutex<HashMap<String, Instant>>,
+}
+
+const LOG_MAX: usize = 2000;
+
+impl Shared {
+    fn push_log(&self, level: LogLevel, text: String) {
+        match level {
+            LogLevel::Info => tracing::info!("{text}"),
+            LogLevel::Warn => tracing::warn!("{text}"),
+            LogLevel::Error => tracing::error!("{text}"),
+        }
+        let mut log = self.log.lock();
+        log.push_back(LogLine { at: Local::now(), level, text });
+        while log.len() > LOG_MAX {
+            log.pop_front();
+        }
+        drop(log);
+        self.repaint();
+    }
+
+    pub fn info(&self, text: impl Into<String>) {
+        self.push_log(LogLevel::Info, text.into());
+    }
+    pub fn warn(&self, text: impl Into<String>) {
+        self.push_log(LogLevel::Warn, text.into());
+    }
+    pub fn error(&self, text: impl Into<String>) {
+        self.push_log(LogLevel::Error, text.into());
+    }
+
+    pub fn log_lines(&self) -> Vec<LogLine> {
+        self.log.lock().iter().cloned().collect()
+    }
+
+    pub fn clear_log(&self) {
+        self.log.lock().clear();
+    }
+
+    pub fn set_detail(&self, text: impl Into<String>) {
+        self.state.write().detail = text.into();
+        self.repaint();
+    }
+
+    /// A message for the user (shown in the GUI status bar).
+    pub fn notice(&self, text: impl Into<String>) {
+        self.state.write().notice = Some(text.into());
+        self.repaint();
+    }
+
+    pub fn repaint(&self) {
+        if let Some(f) = self.repaint.lock().clone() {
+            f();
+        }
+    }
+
+    pub fn queue_task(&self, kind: TaskKind, manual: bool) {
+        self.queue_task_at(kind, manual, None);
+    }
+
+    pub fn queue_task_at(&self, kind: TaskKind, manual: bool, not_before: Option<Instant>) {
+        let prio = kind.priority();
+        let seq = self.task_seq.fetch_add(1, Ordering::SeqCst);
+        let _ = self.task_tx.send(QueuedTask { kind, manual, not_before, seq });
+        if not_before.is_none() {
+            self.control.raise_pending(prio);
+        }
+        self.control.notify();
+    }
+
+    fn webhook_send(&self, payload: serde_json::Value, png: Option<Vec<u8>>) {
+        let url = self.config.load().webhook.url.clone();
+        let file = png.map(|bytes| Attachment { name: "screenshot.png".into(), bytes });
+        self.webhook.send(&url, payload, file);
+    }
+
+    pub fn send_status(&self, title: &str, desc: &str, color: u32, png: Option<Vec<u8>>) {
+        let payload = messages::status(title, desc, color, png.is_some());
+        self.webhook_send(payload, png);
+    }
+
+    fn client_screenshot(&self) -> Option<Vec<u8>> {
+        let w = window::find_roblox_window()?;
+        let r = w.client_rect()?;
+        capture::grab(r).map(|f| f.to_png())
+    }
+
+    fn modify_config(&self, f: impl FnOnce(&mut Config)) -> Result<()> {
+        let mut cfg = (*self.config.load_full()).clone();
+        f(&mut cfg);
+        cfg.save()?;
+        self.config.store(Arc::new(cfg));
+        self.state.write().config_rev += 1;
+        self.repaint();
+        Ok(())
+    }
+}
+
+/// Handle to the running engine (cheap to clone).
+#[derive(Clone)]
+pub struct Engine {
+    shared: Arc<Shared>,
+}
+
+impl Engine {
+    /// Load config + stats and start every thread.
+    pub fn start() -> Result<Engine> {
+        let config = Config::load().unwrap_or_else(|e| {
+            tracing::error!("config could not be loaded ({e}); using defaults");
+            Config::first_run()
+        });
+        let (task_tx, task_rx) = unbounded();
+        let (event_tx, event_rx) = unbounded();
+        let listener = Listener::start(config.hotkeys.clone());
+        let shared = Arc::new(Shared {
+            config: ArcSwap::from_pointee(config),
+            state: RwLock::new(SharedState::default()),
+            stats: Mutex::new(Stats::load()),
+            log: Mutex::new(VecDeque::new()),
+            control: Control::new(),
+            webhook: WebhookSender::start(),
+            ocr: OcrService::start(),
+            listener,
+            http: webhook::http_client(),
+            record_stop: AtomicBool::new(false),
+            last_macro_input_ms: AtomicU64::new(0),
+            task_tx,
+            task_seq: AtomicU64::new(0),
+            event_tx: event_tx.clone(),
+            repaint: Mutex::new(None),
+            merchant_seen: Mutex::new(HashMap::new()),
+        });
+        shared.info(format!(
+            "{} {} started. Data folder: {}",
+            crate::APP_NAME,
+            crate::APP_VERSION,
+            crate::util::data_dir().display()
+        ));
+
+        let s = shared.clone();
+        spawn("log", move || log_thread(s, event_tx));
+        let s = shared.clone();
+        spawn("dispatcher", move || dispatcher_thread(s, event_rx));
+        let s = shared.clone();
+        spawn("supervisor", move || supervisor_thread(s));
+        let s = shared.clone();
+        spawn("actor", move || actor_thread(s, task_rx));
+        let s = shared.clone();
+        spawn("startup-checks", move || {
+            biomes::verify_icons(&s.http);
+            s.state.write().hosts = hosts::status();
+        });
+        Ok(Engine { shared })
+    }
+
+    pub fn shared(&self) -> &Arc<Shared> {
+        &self.shared
+    }
+
+    pub fn config(&self) -> Arc<Config> {
+        self.shared.config.load_full()
+    }
+
+    pub fn state(&self) -> SharedState {
+        self.shared.state.read().clone()
+    }
+
+    pub fn run_state(&self) -> RunState {
+        self.shared.control.state()
+    }
+
+    pub fn set_repaint(&self, f: Arc<dyn Fn() + Send + Sync>) {
+        *self.shared.repaint.lock() = Some(f);
+    }
+
+    pub fn start_macro(&self) {
+        start_macro(&self.shared);
+    }
+
+    pub fn toggle_pause(&self) {
+        toggle_pause(&self.shared);
+    }
+
+    pub fn stop_macro(&self) {
+        stop_macro(&self.shared);
+    }
+
+    /// Validate, save and activate a config edited in the GUI. Calibration and path slots edited
+    /// by the engine meanwhile are kept. Returns validation warnings.
+    pub fn apply_config(&self, mut cfg: Config) -> Result<Vec<String>> {
+        let live = self.shared.config.load_full();
+        cfg.calibration = live.calibration.clone();
+        cfg.normalize();
+        let warnings = cfg.validate();
+        cfg.save()?;
+        self.shared.listener.rebind(cfg.hotkeys.clone());
+        self.shared.config.store(Arc::new(cfg));
+        self.shared.info("Settings saved");
+        Ok(warnings)
+    }
+
+    pub fn run_now(&self, kind: TaskKind) {
+        self.shared.info(format!("Queued: {}", kind.label()));
+        self.shared.queue_task(kind, true);
+    }
+
+    pub fn test_webhook(&self) {
+        let s = self.shared.clone();
+        std::thread::spawn(move || {
+            let url = s.config.load().webhook.url.clone();
+            let payload = messages::status(
+                "Webhook test",
+                &format!("{} is connected. Biome, merchant and aura messages will appear here.", crate::APP_NAME),
+                STATUS_GREEN,
+                false,
+            );
+            match s.webhook.send_and_wait(&url, payload, None, Duration::from_secs(30)) {
+                Ok(()) => s.notice("Webhook test sent."),
+                Err(e) => s.notice(format!("Webhook test failed: {e}")),
+            }
+        });
+    }
+
+    /// Start a calibration pick: the user hovers the spot in Roblox and presses the pick hotkey.
+    pub fn begin_pick(&self, key: &str) {
+        let Some(info) = calibration::key_info(key) else { return };
+        let hk = self.config().hotkeys.pick.clone();
+        self.shared.state.write().pick = Some(PickState { key: key.to_string(), kind: info.kind, first: None });
+        self.shared.notice(match info.kind {
+            CalKind::Point => format!("Picking '{key}': hover over it in Roblox and press {hk}."),
+            CalKind::Region => format!("Picking '{key}': hover the TOP-LEFT corner in Roblox and press {hk}."),
+        });
+    }
+
+    pub fn cancel_pick(&self) {
+        self.shared.state.write().pick = None;
+        self.shared.notice("Pick cancelled.");
+    }
+
+    pub fn clear_calibration(&self, key: &str) -> Result<()> {
+        self.shared.modify_config(|c| c.calibration.clear(key))
+    }
+
+    /// Apply a monitor-relative preset to the current Roblox window.
+    pub fn apply_preset(&self, name: &str) -> Result<usize, String> {
+        let preset = calibration::preset(name).ok_or("unknown preset")?;
+        let w = window::find_roblox_window().ok_or("Open Roblox first (the preset is applied to its window).")?;
+        let client = w.client_rect().ok_or("Could not read the Roblox window size.")?;
+        let mon = w.monitor_rect().ok_or("Could not read the monitor.")?;
+        let mut n = 0;
+        self.shared
+            .modify_config(|c| n = c.calibration.apply_preset(preset, (mon.x, mon.y), client))
+            .map_err(|e| e.to_string())?;
+        self.shared.info(format!("Applied calibration preset '{name}' ({n} points/regions)"));
+        Ok(n)
+    }
+
+    pub fn stop_recording(&self) {
+        self.shared.record_stop.store(true, Ordering::SeqCst);
+    }
+
+    /// Apply/remove the hosts-file merchant block through an elevated helper (UAC prompt).
+    pub fn hosts_block(&self, enable: bool) {
+        let s = self.shared.clone();
+        std::thread::spawn(move || {
+            let arg = if enable { "--hosts apply" } else { "--hosts remove" };
+            match crate::platform::elevate::run_self_elevated(arg) {
+                Ok(0) => {
+                    s.notice(if enable { "Merchant hosts block applied." } else { "Merchant hosts block removed." })
+                }
+                Ok(code) => s.notice(format!("Hosts helper failed (exit code {code}).")),
+                Err(e) => s.notice(format!("Hosts helper: {e}")),
+            }
+            s.state.write().hosts = hosts::status();
+            s.repaint();
+        });
+    }
+
+    pub fn refresh_hosts_status(&self) {
+        self.shared.state.write().hosts = hosts::status();
+    }
+
+    pub fn clear_rbx_storage(&self) {
+        if process::roblox_running() {
+            self.shared.notice("Close Roblox first (the cache is in use while it runs).");
+            return;
+        }
+        match hosts::clear_rbx_storage() {
+            Ok(n) => self.shared.notice(format!("Cleared Roblox asset cache ({n} entries).")),
+            Err(e) => self.shared.notice(format!("Clearing the cache failed: {e}")),
+        }
+    }
+
+    pub fn update_auras(&self) {
+        let s = self.shared.clone();
+        std::thread::spawn(move || {
+            s.notice("Downloading aura data from the wiki...");
+            match auras::update_from_wiki(&s.http) {
+                Ok(n) => s.notice(format!("Aura data updated ({n} auras with rarities).")),
+                Err(e) => s.notice(format!("Aura update failed: {e}")),
+            }
+        });
+    }
+
+    /// Replay a Roblox log file through the detectors (no webhooks); results go to the log view.
+    pub fn replay(&self, path: PathBuf) {
+        let s = self.shared.clone();
+        std::thread::spawn(move || {
+            let cfg = s.config.load_full();
+            match crate::roblox::replay::replay_file(&path, &cfg.merchants.asset_ids, cfg.auras.seed_window_s) {
+                Ok(sum) => {
+                    s.info(format!("Replay of {}: {} lines, {} joins", path.display(), sum.lines, sum.joins));
+                    for e in sum.events.iter().take(500) {
+                        s.info(format!("  {e}"));
+                    }
+                    s.info(format!(
+                        "Replay summary: biome starts {:?}; aura changes {}; merchants {}; disconnect lines {}",
+                        sum.biome_starts, sum.aura_changes, sum.merchants, sum.disconnects
+                    ));
+                    s.notice("Replay finished (see Logs).");
+                }
+                Err(e) => s.notice(format!("Replay failed: {e}")),
+            }
+        });
+    }
+
+    pub fn reset_stats(&self) {
+        let mut st = self.shared.stats.lock();
+        st.reset_lifetime();
+        st.session = Default::default();
+        st.save();
+    }
+
+    pub fn stats(&self) -> Stats {
+        self.shared.stats.lock().clone()
+    }
+
+    pub fn hotkey_errors(&self) -> Vec<String> {
+        self.shared.listener.errors.lock().clone()
+    }
+
+    pub fn shutdown(&self) {
+        stop_macro(&self.shared);
+        self.shared.stats.lock().save();
+    }
+}
+
+fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
+    let n = name.to_string();
+    let _ = std::thread::Builder::new().name(n.clone()).spawn(move || {
+        if std::panic::catch_unwind(AssertUnwindSafe(f)).is_err() {
+            tracing::error!("thread '{n}' panicked");
+        }
+    });
+}
+
+fn start_macro(shared: &Arc<Shared>) {
+    match shared.control.state() {
+        RunState::Running => return,
+        RunState::Paused => {
+            shared.control.set_state(RunState::Running);
+            shared.info("Resumed");
+            return;
+        }
+        RunState::Stopped => {}
+    }
+    let cfg = shared.config.load_full();
+    for w in cfg.validate() {
+        shared.warn(w);
+    }
+    shared.stats.lock().session = Default::default();
+    {
+        let mut st = shared.state.write();
+        st.started_at = Some(Instant::now());
+        st.last_disconnect = None;
+    }
+    shared.control.set_state(RunState::Running);
+    shared.info("Macro started");
+    if cfg.webhook.status_messages {
+        shared.send_status("Macro started", &format!("{} {}", crate::APP_NAME, crate::APP_VERSION), STATUS_GREEN, None);
+    }
+    if !process::roblox_running() && cfg.general.launch_roblox_on_start && cfg.relaunch.enabled {
+        shared.queue_task(TaskKind::Relaunch { reason: "Roblox is not running".into() }, false);
+    }
+}
+
+fn toggle_pause(shared: &Arc<Shared>) {
+    match shared.control.state() {
+        RunState::Running => {
+            shared.control.set_state(RunState::Paused);
+            input::release_all();
+            shared.info("Paused");
+            if shared.config.load().webhook.status_messages {
+                shared.send_status("Macro paused", "", STATUS_YELLOW, None);
+            }
+        }
+        RunState::Paused => {
+            shared.control.set_state(RunState::Running);
+            shared.info("Resumed");
+        }
+        RunState::Stopped => {}
+    }
+}
+
+fn stop_macro(shared: &Arc<Shared>) {
+    let was = shared.control.state();
+    shared.control.set_state(RunState::Stopped);
+    shared.control.bump_epoch();
+    input::release_all();
+    // Uptime is accumulated once per minute by the supervisor; just clear the session start.
+    shared.state.write().started_at = None;
+    shared.stats.lock().save();
+    if was != RunState::Stopped {
+        shared.info("Macro stopped");
+        if shared.config.load().webhook.status_messages {
+            shared.send_status("Macro stopped", "", STATUS_RED, None);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Log thread
+
+fn sync_state(shared: &Shared, interp: &LogInterpreter) {
+    let mut st = shared.state.write();
+    st.session = interp.session();
+    st.biome = interp.current_biome().map(|(b, t)| (b.to_string(), t));
+    match interp.aura_state() {
+        Some(a) => {
+            st.aura = a;
+            st.aura_known = true;
+        }
+        None => {
+            st.aura = None;
+            st.aura_known = false;
+        }
+    }
+    st.job_id = interp.job_id().map(str::to_string);
+}
+
+fn log_thread(shared: Arc<Shared>, tx: Sender<(GameEvent, Option<Vec<u8>>)>) {
+    let mut tailer = LogTailer::new(logs_dir());
+    let mut interp = LogInterpreter::new(shared.config.load().auras.seed_window_s);
+    // Check the process on the first iteration so the GUI does not show "not running" at startup.
+    let mut last_proc_check = Instant::now() - Duration::from_secs(60);
+    loop {
+        let cfg = shared.config.load_full();
+        interp.set_seed_window(cfg.auras.seed_window_s);
+        let batch = tailer.poll();
+        if let Some(p) = &batch.new_file {
+            shared.info(format!(
+                "Reading Roblox log: {}",
+                p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+            ));
+            shared.state.write().log_file = Some(p.clone());
+        }
+        let ids = &cfg.merchants.asset_ids;
+        if !batch.backlog.is_empty() {
+            for line in &batch.backlog {
+                if let Some(fact) = parse_line(line, ids) {
+                    let at = line_timestamp(line).unwrap_or_else(Utc::now);
+                    let _ = interp.feed(fact, at);
+                }
+            }
+            sync_state(&shared, &interp);
+            shared.repaint();
+        }
+        let mut changed = false;
+        for line in &batch.lines {
+            let Some(fact) = parse_line(line, ids) else { continue };
+            let at = line_timestamp(line).unwrap_or_else(Utc::now);
+            let events = interp.feed(fact, at);
+            if !events.is_empty() {
+                sync_state(&shared, &interp);
+                changed = true;
+            }
+            for ev in events {
+                let _ = tx.send((ev, None));
+            }
+        }
+        if last_proc_check.elapsed() > Duration::from_secs(5) {
+            last_proc_check = Instant::now();
+            let pid = process::newest_roblox().map(|h| h.pid);
+            shared.state.write().roblox_pid = pid;
+            if pid.is_none() && interp.session() != SessionState::Unknown {
+                for ev in interp.reset(Utc::now()) {
+                    let _ = tx.send((ev, None));
+                }
+                sync_state(&shared, &interp);
+                changed = true;
+            }
+        }
+        if changed {
+            shared.repaint();
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Dispatcher thread
+
+fn dispatcher_thread(shared: Arc<Shared>, rx: Receiver<(GameEvent, Option<Vec<u8>>)>) {
+    while let Ok((ev, png)) = rx.recv() {
+        dispatch(&shared, ev, png);
+    }
+}
+
+fn link_for(cfg: &Config, include: bool) -> Option<String> {
+    if !include {
+        return None;
+    }
+    links::webhook_link(&cfg.general.private_server_link)
+}
+
+fn in_list(list: &[String], biome: &str) -> bool {
+    list.iter().any(|b| biomes::same_biome(b, biome))
+}
+
+fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
+    let cfg = shared.config.load_full();
+    let running = shared.control.state() == RunState::Running;
+    match ev {
+        GameEvent::BiomeStarted { biome, at, at_join } => {
+            shared.info(if at_join {
+                format!("Biome present at join: {biome}")
+            } else {
+                format!("Biome started: {biome}")
+            });
+            if !at_join {
+                let mut st = shared.stats.lock();
+                st.record(Stat::Biome(&biome));
+                st.add_history("biome", format!("{biome} started"));
+            }
+            if !running {
+                return;
+            }
+            let rare = cfg.biomes.is_rare(&biome);
+            if cfg.biomes.enabled && (!at_join || cfg.biomes.announce_present_at_join) {
+                let rule = cfg.biomes.rule_for(&biome);
+                if rare || rule.notify_start {
+                    let ping = if rare && cfg.biomes.rare_ping_everyone { Ping::Everyone } else { rule.ping.clone() };
+                    let link = link_for(&cfg, cfg.biomes.include_link);
+                    let shot =
+                        if rare && cfg.webhook.screenshot_rare_biomes { shared.client_screenshot() } else { None };
+                    let payload = messages::biome_started(&biome, at, link.as_deref(), &ping, rare);
+                    shared.webhook_send(payload, shot);
+                }
+            }
+            let (in_limbo, quests) = {
+                let st = shared.state.read();
+                (st.in_limbo, st.active_quests.clone())
+            };
+            if cfg.general.idle_activity == IdleActivity::Limbo && in_limbo && in_list(&cfg.limbo.exit_biomes, &biome) {
+                shared.queue_task(TaskKind::LimboExit { biome: biome.clone() }, false);
+            } else if cfg.items.biome_rules.iter().any(|r| r.enabled && biomes::same_biome(&r.biome, &biome)) {
+                shared.queue_task(TaskKind::BiomeItems { biome: biome.clone() }, false);
+            }
+            if quests
+                .iter()
+                .any(|q| q.type_id == "resonance" && q.biome.as_deref().is_some_and(|b| biomes::same_biome(b, &biome)))
+            {
+                shared.queue_task(TaskKind::Resonance { biome: biome.clone() }, false);
+            }
+            if cfg.auto_roll.enabled && !cfg.auto_roll.off_in_biomes.is_empty() {
+                shared.queue_task(TaskKind::AutoRollCheck, false);
+            }
+        }
+        GameEvent::BiomeEnded { biome, started, at } => {
+            let dur = (at - started).num_seconds().max(0) as u64;
+            shared.info(format!("Biome ended: {biome} ({})", fmt_duration(dur)));
+            if !running {
+                return;
+            }
+            if cfg.biomes.enabled && cfg.biomes.rule_for(&biome).notify_end {
+                shared.webhook_send(messages::biome_ended(&biome, started, at), None);
+            }
+            let in_limbo = shared.state.read().in_limbo;
+            if cfg.general.idle_activity == IdleActivity::Limbo && !in_limbo && in_list(&cfg.limbo.exit_biomes, &biome)
+            {
+                let when = Instant::now() + Duration::from_secs(cfg.limbo.reenter_delay_s as u64);
+                shared.queue_task_at(TaskKind::LimboEnter, false, Some(when));
+            }
+            if cfg.auto_roll.enabled && !cfg.auto_roll.off_in_biomes.is_empty() {
+                shared.queue_task(TaskKind::AutoRollCheck, false);
+            }
+        }
+        GameEvent::AuraChanged { to, seeding, .. } => {
+            let Some(id) = to else { return };
+            if seeding || !running || !cfg.auras.enabled {
+                return;
+            }
+            if listener::secs_since_user_input() < cfg.auras.ignore_after_user_input_s as f64 {
+                shared.info(format!("Equipped '{id}' right after your input; treated as a manual equip"));
+                return;
+            }
+            let db = auras::db();
+            let info = db.lookup(&id);
+            let display = info.map(|i| i.name.clone()).unwrap_or_else(|| auras::pretty_id(&id));
+            let biome = shared.state.read().biome.as_ref().map(|(b, _)| b.clone());
+            let rarity = info.and_then(|i| db.effective_rarity(i, biome.as_deref()));
+            if let Some(r) = rarity
+                && r < cfg.auras.min_rarity_notify
+            {
+                shared.info(format!("Aura {display} ({}) is below the notify threshold", crate::util::fmt_rarity(r)));
+                return;
+            }
+            shared.info(format!(
+                "Aura rolled: {display}{}",
+                rarity.map(|r| format!(" ({})", crate::util::fmt_rarity(r))).unwrap_or_default()
+            ));
+            {
+                let mut st = shared.stats.lock();
+                st.record(Stat::Aura(&display));
+                st.add_history("aura", format!("{display} rolled"));
+            }
+            let ping = if rarity.is_some_and(|r| r >= cfg.auras.min_rarity_ping) {
+                cfg.auras.ping.clone()
+            } else {
+                Ping::None
+            };
+            let shot = if cfg.auras.screenshot { shared.client_screenshot() } else { None };
+            let payload = messages::aura(&display, rarity, biome.as_deref(), Utc::now(), &ping, shot.is_some());
+            shared.webhook_send(payload, shot);
+        }
+        GameEvent::Session { state, .. } => {
+            shared.info(format!("Roblox: {}", state.label()));
+            let mut st = shared.state.write();
+            match state {
+                SessionState::InGame => {
+                    st.last_disconnect = None;
+                    st.menu_since = None;
+                }
+                SessionState::Menu => st.menu_since = Some(Instant::now()),
+                _ => st.menu_since = None,
+            }
+        }
+        GameEvent::Joining { job_id, .. } => {
+            shared.info(format!("Joining server {job_id}"));
+            shared.state.write().in_limbo = false;
+        }
+        GameEvent::Disconnect { strength, line, .. } => {
+            if strength == DisconnectStrength::Strong {
+                shared.warn(format!("Disconnect: {line}"));
+                shared.stats.lock().record(Stat::Disconnect);
+            }
+            let mut st = shared.state.write();
+            if st.last_disconnect.is_none() {
+                st.last_disconnect = Some((Instant::now(), strength, line));
+            }
+        }
+        GameEvent::RejoinFailed { line, .. } => {
+            shared.warn(format!("Rejoin failed: {line}"));
+            shared.state.write().last_disconnect = Some((Instant::now(), DisconnectStrength::Strong, line));
+        }
+        GameEvent::Merchant { merchant, at, source } => {
+            {
+                let mut seen = shared.merchant_seen.lock();
+                if seen.get(&merchant).is_some_and(|t| t.elapsed() < Duration::from_secs(cfg.merchants.dedupe_s as u64))
+                {
+                    return;
+                }
+                seen.insert(merchant.clone(), Instant::now());
+            }
+            shared.info(format!("Merchant: {merchant} ({source:?})"));
+            {
+                let mut st = shared.stats.lock();
+                st.record(Stat::Merchant(&merchant));
+                st.add_history("merchant", format!("{merchant} arrived"));
+            }
+            shared.state.write().last_merchant = Some((merchant.clone(), Local::now()));
+            if !running || !cfg.merchants.enabled {
+                return;
+            }
+            let source_ok = match cfg.merchants.source {
+                CfgMerchantSource::Both => true,
+                CfgMerchantSource::Logs => source == MerchantSource::Logs,
+                CfgMerchantSource::ChatOcr => source == MerchantSource::ChatOcr,
+            };
+            let rule = cfg.merchants.rules.get(&merchant).cloned().unwrap_or_default();
+            if source_ok && rule.notify {
+                let via_ocr = source == MerchantSource::ChatOcr;
+                let shot = if via_ocr {
+                    png
+                } else if rule.screenshot {
+                    shared.client_screenshot()
+                } else {
+                    None
+                };
+                let link = link_for(&cfg, cfg.merchants.include_link);
+                let payload = messages::merchant(&merchant, at, link.as_deref(), &rule.ping, shot.is_some());
+                shared.webhook_send(payload, shot);
+            }
+        }
+        GameEvent::UnmatchedAsset { asset_id, line, .. } => {
+            let mut st = shared.state.write();
+            st.unmatched_assets.push_front(format!("{asset_id}: {line}"));
+            st.unmatched_assets.truncate(30);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Supervisor thread
+
+fn handle_pick(shared: &Arc<Shared>, x: i32, y: i32) {
+    let Some(mut pick) = shared.state.write().pick.take() else { return };
+    let Some(w) = window::find_roblox_window() else {
+        shared.notice("Roblox window not found.");
+        return;
+    };
+    let Some(client) = w.client_rect() else { return };
+    if !client.contains(x, y) {
+        shared.notice("That point is outside the Roblox window; try again.");
+        shared.state.write().pick = Some(pick);
+        return;
+    }
+    let key = pick.key.clone();
+    match pick.kind {
+        CalKind::Point => {
+            let _ = shared.modify_config(|c| c.calibration.set_point_screen(&key, x, y, client));
+            shared.notice(format!("Saved '{key}'."));
+        }
+        CalKind::Region => match pick.first {
+            None => {
+                pick.first = Some((x, y));
+                let hk = shared.config.load().hotkeys.pick.clone();
+                shared.state.write().pick = Some(pick);
+                shared.notice(format!("Now hover the BOTTOM-RIGHT corner and press {hk}."));
+            }
+            Some((x0, y0)) => {
+                let r = Rect::new(x0.min(x), y0.min(y), (x - x0).abs().max(1), (y - y0).abs().max(1));
+                let _ = shared.modify_config(|c| c.calibration.set_region_screen(&key, r, client));
+                shared.notice(format!("Saved region '{key}' ({}x{}).", r.w, r.h));
+            }
+        },
+    }
+}
+
+fn supervisor_thread(shared: Arc<Shared>) {
+    let mut last_watchdog = Instant::now();
+    let mut last_ocr = Instant::now();
+    let mut last_save = Instant::now();
+    let mut last_stats_hook = Instant::now();
+    let mut last_slow = Instant::now() - Duration::from_secs(120);
+    let mut menu_press_for: Option<Instant> = None;
+    let mut roblox_seen = false;
+    loop {
+        while let Ok(ev) = shared.listener.events.try_recv() {
+            match ev {
+                ListenerEvent::Start => start_macro(&shared),
+                ListenerEvent::Pause => toggle_pause(&shared),
+                ListenerEvent::Stop => stop_macro(&shared),
+                ListenerEvent::Pick { x, y } => handle_pick(&shared, x, y),
+                ListenerEvent::RecordStop => shared.record_stop.store(true, Ordering::SeqCst),
+            }
+        }
+        let cfg = shared.config.load_full();
+        let running = shared.control.state() == RunState::Running;
+
+        // First-run preset: apply as soon as a Roblox window exists.
+        if let Some(name) = cfg.calibration.pending_preset.clone()
+            && let (Some(w), Some(preset)) = (window::find_roblox_window(), calibration::preset(&name))
+            && let (Some(client), Some(mon)) = (w.client_rect(), w.monitor_rect())
+        {
+            let mut n = 0;
+            if shared.modify_config(|c| n = c.calibration.apply_preset(preset, (mon.x, mon.y), client)).is_ok() {
+                shared.info(format!(
+                    "Applied default calibration preset '{name}' ({n} entries). Verify with the Test buttons."
+                ));
+            }
+        }
+
+        if last_watchdog.elapsed() >= Duration::from_secs(1) {
+            last_watchdog = Instant::now();
+            if process::roblox_running() {
+                roblox_seen = true;
+            }
+            if running && cfg.relaunch.enabled {
+                watchdog(&shared, &cfg, &mut menu_press_for, roblox_seen);
+            }
+        }
+
+        if running
+            && cfg.merchants.enabled
+            && cfg.merchants.source != CfgMerchantSource::Logs
+            && last_ocr.elapsed() >= Duration::from_secs(cfg.merchants.ocr_interval_s.max(3) as u64)
+        {
+            last_ocr = Instant::now();
+            let ok = {
+                let st = shared.state.read();
+                st.session == SessionState::InGame && !st.relaunching
+            };
+            if ok
+                && shared.ocr.status().is_ok()
+                && let Some(client) =
+                    window::find_roblox_window().and_then(|w| w.is_foreground().then(|| w.client_rect()).flatten())
+                && let Some(hit) = merchant_ocr::check(&cfg, client, &shared.ocr)
+            {
+                let png = hit.crop.to_png();
+                let _ = shared.event_tx.send((
+                    GameEvent::Merchant { merchant: hit.merchant, at: Utc::now(), source: MerchantSource::ChatOcr },
+                    Some(png),
+                ));
+            }
+        }
+
+        if last_save.elapsed() >= Duration::from_secs(60) {
+            last_save = Instant::now();
+            if running {
+                shared.stats.lock().record(Stat::Uptime(60));
+            }
+            shared.stats.lock().save();
+        }
+
+        if running
+            && cfg.webhook.stats_every_min > 0
+            && last_stats_hook.elapsed() >= Duration::from_secs(cfg.webhook.stats_every_min as u64 * 60)
+        {
+            last_stats_hook = Instant::now();
+            let s = shared.stats.lock().session.clone();
+            let desc = format!(
+                "Biomes: {}\nMerchants: {}\nAuras: {}\nFish: {}\nItems used: {}\nRelaunches: {}",
+                s.biomes.values().sum::<u64>(),
+                s.merchants.values().sum::<u64>(),
+                s.auras,
+                s.fish_caught,
+                s.items_used.values().sum::<u64>(),
+                s.relaunches
+            );
+            shared.send_status("Session stats", &desc, STATUS_GREY, None);
+        }
+
+        if last_slow.elapsed() >= Duration::from_secs(60) {
+            last_slow = Instant::now();
+            let warnings = fflags::check_running_client().unwrap_or_default();
+            let ocr = shared.ocr.status();
+            let mut st = shared.state.write();
+            st.fflag_warnings = warnings;
+            st.ocr_ok = Some(ocr);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn watchdog(shared: &Arc<Shared>, cfg: &Config, menu_press_for: &mut Option<Instant>, roblox_seen: bool) {
+    let (relaunching, session, last_disc, menu_since) = {
+        let st = shared.state.read();
+        (st.relaunching, st.session, st.last_disconnect.clone(), st.menu_since)
+    };
+    let relaunch_prio = (TaskKind::Relaunch { reason: String::new() }).priority();
+    if relaunching || shared.control.pending() >= relaunch_prio {
+        return;
+    }
+    if !process::roblox_running() {
+        if roblox_seen || cfg.general.launch_roblox_on_start {
+            force_relaunch(shared, "Roblox closed");
+        }
+        return;
+    }
+    if let Some((t, strength, line)) = last_disc {
+        if t.elapsed() >= Duration::from_secs(cfg.relaunch.recovery_window_s as u64) && session != SessionState::InGame
+        {
+            let why = match strength {
+                DisconnectStrength::Strong => format!("disconnected ({line})"),
+                DisconnectStrength::Suspicion => format!("no rejoin after '{line}'"),
+            };
+            shared.state.write().last_disconnect = None;
+            force_relaunch(shared, &why);
+            return;
+        }
+        if session == SessionState::InGame && t.elapsed() > Duration::from_secs(5) {
+            shared.state.write().last_disconnect = None;
+        }
+    }
+    if session == SessionState::Menu
+        && let Some(since) = menu_since
+    {
+        let stuck = since.elapsed() >= Duration::from_secs(cfg.relaunch.menu_stuck_s as u64);
+        if stuck && *menu_press_for != Some(since) {
+            *menu_press_for = Some(since);
+            shared.info("Stuck in the main menu; pressing Start");
+            shared.queue_task(TaskKind::PressStart, false);
+        }
+    }
+}
+
+fn force_relaunch(shared: &Arc<Shared>, reason: &str) {
+    shared.warn(format!("Relaunching: {reason}"));
+    shared.queue_task(TaskKind::Relaunch { reason: reason.to_string() }, false);
+    // Abort whatever the actor is doing (it cannot work without a game).
+    shared.control.bump_epoch();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Actor thread
+
+struct Scheduler {
+    due: HashMap<String, Instant>,
+    started: bool,
+}
+
+impl Scheduler {
+    fn new() -> Self {
+        Self { due: HashMap::new(), started: false }
+    }
+
+    fn reset(&mut self) {
+        self.due.clear();
+        self.started = false;
+    }
+
+    fn start(&mut self, cfg: &Config) {
+        let now = Instant::now();
+        self.due.insert("dailies".into(), now + Duration::from_secs(60));
+        self.due.insert("season_pass".into(), now + Duration::from_secs(120));
+        self.due.insert("quest_board".into(), now + Duration::from_secs(180));
+        self.due.insert("crafting".into(), now + Duration::from_secs(240));
+        self.due.insert("auto_roll".into(), now + Duration::from_secs(10));
+        for i in 0..cfg.items.interval_rules.len() {
+            self.due.insert(format!("item{i}"), now + Duration::from_secs(5 + 3 * i as u64));
+        }
+        self.started = true;
+    }
+
+    fn due_tasks(&mut self, cfg: &Config) -> Vec<TaskKind> {
+        if !self.started {
+            self.start(cfg);
+        }
+        let now = Instant::now();
+        let mut out = Vec::new();
+        let mut check =
+            |key: String, enabled: bool, every_min: f32, kind: TaskKind, due: &mut HashMap<String, Instant>| {
+                if !enabled {
+                    return;
+                }
+                let entry = due.entry(key).or_insert(now + Duration::from_secs(5));
+                if now >= *entry {
+                    *entry = now + Duration::from_secs_f32((every_min.max(0.5)) * 60.0);
+                    out.push(kind);
+                }
+            };
+        check("dailies".into(), cfg.dailies.enabled, cfg.dailies.every_min, TaskKind::Dailies, &mut self.due);
+        check(
+            "season_pass".into(),
+            cfg.season_pass.enabled,
+            cfg.season_pass.every_min,
+            TaskKind::SeasonPass,
+            &mut self.due,
+        );
+        check(
+            "quest_board".into(),
+            cfg.quest_board.enabled,
+            cfg.quest_board.every_min,
+            TaskKind::QuestBoard,
+            &mut self.due,
+        );
+        check("crafting".into(), cfg.crafting.enabled, cfg.crafting.every_min, TaskKind::Crafting, &mut self.due);
+        check(
+            "auto_roll".into(),
+            cfg.auto_roll.enabled,
+            cfg.auto_roll.check_every_min,
+            TaskKind::AutoRollCheck,
+            &mut self.due,
+        );
+        for (i, r) in cfg.items.interval_rules.iter().enumerate() {
+            check(
+                format!("item{i}"),
+                r.enabled && !r.item.trim().is_empty(),
+                r.every_min,
+                TaskKind::IntervalItem { index: i },
+                &mut self.due,
+            );
+        }
+        out
+    }
+
+    fn retry_soon(&mut self, kind: &TaskKind) {
+        let key = match kind {
+            TaskKind::Dailies => "dailies".to_string(),
+            TaskKind::SeasonPass => "season_pass".into(),
+            TaskKind::QuestBoard => "quest_board".into(),
+            TaskKind::Crafting => "crafting".into(),
+            TaskKind::AutoRollCheck => "auto_roll".into(),
+            TaskKind::IntervalItem { index } => format!("item{index}"),
+            _ => return,
+        };
+        self.due.insert(key, Instant::now() + Duration::from_secs(30));
+    }
+}
+
+fn pop_task(queue: &mut Vec<QueuedTask>, manual_only: bool) -> Option<QueuedTask> {
+    let now = Instant::now();
+    let idx = queue
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.not_before.is_none_or(|nb| nb <= now) && (!manual_only || t.manual))
+        .max_by(|a, b| a.1.cmp(b.1))
+        .map(|(i, _)| i)?;
+    Some(queue.remove(idx))
+}
+
+fn recompute_pending(shared: &Shared, queue: &[QueuedTask]) {
+    let now = Instant::now();
+    let p = queue.iter().filter(|t| t.not_before.is_none_or(|nb| nb <= now)).map(QueuedTask::prio).max().unwrap_or(0);
+    shared.control.set_pending(p);
+}
+
+fn execute(shared: &Arc<Shared>, task: &QueuedTask) -> (bool, Option<Abort>) {
+    let label = task.kind.label();
+    {
+        let mut st = shared.state.write();
+        st.current_task = Some(label.clone());
+        st.detail.clear();
+    }
+    shared.repaint();
+    let mut ctx = Ctx::new(shared.clone(), task.prio(), task.kind.preemptible(), task.manual);
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| tasks::run(&mut ctx, &task.kind)));
+    input::release_all();
+    let moved = ctx.moved || task.kind.moves_character();
+    let abort = match result {
+        Ok(Ok(())) => {
+            shared.info(format!("{label}: done"));
+            None
+        }
+        Ok(Err(e)) => {
+            match &e {
+                Abort::Stopped => shared.info(format!("{label}: stopped")),
+                Abort::Preempted => shared.info(format!("{label}: paused for a higher-priority task")),
+                Abort::Failed(m) => {
+                    shared.warn(format!("{label} failed: {m}"));
+                    if task.manual {
+                        shared.notice(format!("{label} failed: {m}"));
+                    }
+                }
+            }
+            Some(e)
+        }
+        Err(_) => {
+            shared.error(format!("{label}: internal error (panic)"));
+            Some(Abort::Failed("panic".into()))
+        }
+    };
+    {
+        let mut st = shared.state.write();
+        st.current_task = None;
+        st.detail.clear();
+    }
+    shared.repaint();
+    (moved, abort)
+}
+
+fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
+    let mut queue: Vec<QueuedTask> = Vec::new();
+    let mut sched = Scheduler::new();
+    let mut fishing_state = FishingState::default();
+    let mut idle_dirty = true;
+    let mut fish_fail_streak = 0u32;
+    loop {
+        while let Ok(t) = rx.try_recv() {
+            if !queue.iter().any(|q| q.kind == t.kind) {
+                queue.push(t);
+            }
+        }
+        recompute_pending(&shared, &queue);
+        let cfg = shared.config.load_full();
+        match shared.control.state() {
+            RunState::Stopped => {
+                sched.reset();
+                fishing_state = FishingState::default();
+                idle_dirty = true;
+                queue.retain(|t| t.manual);
+                if let Some(t) = pop_task(&mut queue, true) {
+                    let _ = execute(&shared, &t);
+                    continue;
+                }
+                shared.control.sleep(Duration::from_millis(300));
+                continue;
+            }
+            RunState::Paused => {
+                shared.control.sleep(Duration::from_millis(300));
+                continue;
+            }
+            RunState::Running => {}
+        }
+        for kind in sched.due_tasks(&cfg) {
+            if !queue.iter().any(|q| q.kind == kind) {
+                let seq = 0;
+                queue.push(QueuedTask { kind, manual: false, not_before: None, seq });
+            }
+        }
+        if let Some(t) = pop_task(&mut queue, false) {
+            recompute_pending(&shared, &queue);
+            let (moved, abort) = execute(&shared, &t);
+            if moved {
+                idle_dirty = true;
+            }
+            if let Some(Abort::Preempted) = abort {
+                sched.retry_soon(&t.kind);
+            }
+            continue;
+        }
+        idle_step(&shared, &cfg, &mut fishing_state, &mut idle_dirty, &mut fish_fail_streak);
+    }
+}
+
+fn idle_step(
+    shared: &Arc<Shared>,
+    cfg: &Config,
+    fishing_state: &mut FishingState,
+    idle_dirty: &mut bool,
+    fails: &mut u32,
+) {
+    let (session, in_limbo, relaunching, fishing_quest, biome) = {
+        let st = shared.state.read();
+        (
+            st.session,
+            st.in_limbo,
+            st.relaunching,
+            st.active_quests.iter().any(|q| q.type_id == "fishing"),
+            st.biome.as_ref().map(|(b, _)| b.clone()),
+        )
+    };
+    if session != SessionState::InGame || relaunching {
+        shared.control.sleep(Duration::from_millis(500));
+        return;
+    }
+    let mut idle = cfg.general.idle_activity;
+    if idle == IdleActivity::None && fishing_quest && cfg.calibration.is_set("fishing_bar_region") {
+        idle = IdleActivity::Fishing;
+    }
+    match idle {
+        IdleActivity::Fishing => {
+            shared.state.write().current_task = Some("Fishing".into());
+            let mut ctx = Ctx::new(shared.clone(), 10, true, false);
+            let result = (|| {
+                if *idle_dirty || !fishing_state.ready {
+                    fishing::setup(&mut ctx, fishing_state)?;
+                    *idle_dirty = false;
+                }
+                fishing::cycle(&mut ctx, fishing_state)?;
+                if cfg.fishing.sell_enabled && fishing_state.casts_since_sell >= cfg.fishing.casts_before_sell.max(1) {
+                    fishing::sell_trip(&mut ctx, fishing_state)?;
+                }
+                Ok(())
+            })();
+            input::release_all();
+            shared.state.write().current_task = None;
+            match result {
+                Ok(()) => *fails = 0,
+                Err(Abort::Failed(m)) => {
+                    *fails += 1;
+                    shared.warn(format!("Fishing: {m}"));
+                    fishing_state.ready = false;
+                    let backoff = (3 * (*fails).min(10)) as u64;
+                    shared.control.sleep(Duration::from_secs(backoff));
+                }
+                Err(_) => {
+                    fishing_state.ready = false;
+                }
+            }
+        }
+        IdleActivity::Limbo => {
+            let blocked = biome.as_deref().is_some_and(|b| in_list(&cfg.limbo.exit_biomes, b));
+            if !in_limbo && !blocked {
+                shared.queue_task(TaskKind::LimboEnter, false);
+                return;
+            }
+            anti_afk_tick(shared, cfg);
+        }
+        IdleActivity::None => anti_afk_tick(shared, cfg),
+    }
+}
+
+fn anti_afk_tick(shared: &Arc<Shared>, cfg: &Config) {
+    if cfg.general.anti_afk.enabled {
+        let last = shared.last_macro_input_ms.load(Ordering::Relaxed);
+        let since = crate::util::unix_now_ms().saturating_sub(last) / 1000;
+        if last == 0 || since >= cfg.general.anti_afk.interval_s.max(30) as u64 {
+            // Count from now even if the press fails, so we do not spin.
+            shared.last_macro_input_ms.store(crate::util::unix_now_ms(), Ordering::Relaxed);
+            shared.queue_task(TaskKind::AntiAfk, false);
+            return;
+        }
+    }
+    shared.control.sleep(Duration::from_millis(500));
+}
+
+/// Elevated helper entry point: `--hosts apply|remove`. Returns the process exit code.
+pub fn run_hosts_helper(action: &str) -> i32 {
+    let enable = match action {
+        "apply" => true,
+        "remove" => false,
+        _ => return 2,
+    };
+    match hosts::set_block(enable) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e:#}");
+            1
+        }
+    }
+}

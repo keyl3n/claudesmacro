@@ -1,0 +1,152 @@
+//! Stella's cauldron crafting (EndSol `_potion_prep_sequence` / `_potion_simple_session`).
+
+use crate::config::AutoAddState;
+use crate::tracking::stats::Stat;
+
+use super::ctx::{Ctx, Step, fail};
+use super::{paths, ui};
+
+/// Auto Add button state from its median color: OFF ~(7,7,5), ON ~(22,66,17) green,
+/// ON+CRAFT ~(18,66,54) turquoise.
+pub fn classify_auto(rgb: [u8; 3]) -> Option<AutoAddState> {
+    let (r, g, b) = (rgb[0] as i32, rgb[1] as i32, rgb[2] as i32);
+    let mx = r.max(g).max(b);
+    let mn = r.min(g).min(b);
+    if mx < 50 && mx - mn < 20 {
+        return Some(AutoAddState::Off);
+    }
+    if g > r + 15 && g - b > 20 {
+        return Some(AutoAddState::On);
+    }
+    if g > r + 15 && g - b <= 20 && b >= 25 {
+        return Some(AutoAddState::OnCraft);
+    }
+    None
+}
+
+fn auto_state(ctx: &mut Ctx) -> Option<AutoAddState> {
+    let r = ctx.region("potion_auto_state_region").ok()?;
+    let f = ctx.grab(r)?;
+    classify_auto(f.median_rgb())
+}
+
+fn order(s: AutoAddState) -> i32 {
+    match s {
+        AutoAddState::Off => 0,
+        AutoAddState::On => 1,
+        AutoAddState::OnCraft => 2,
+    }
+}
+
+/// Cycle the Auto button (off -> on -> on+craft) to `target`, verifying every click.
+fn ensure_auto(ctx: &mut Ctx, target: AutoAddState) -> Step {
+    if !ctx.has_key("potion_auto_state_region") || !ctx.has_key("potion_auto_add_button") {
+        return Ok(());
+    }
+    let Some(mut state) = auto_state(ctx) else {
+        ctx.warn("Cauldron Auto button state unreadable; leaving it alone");
+        return Ok(());
+    };
+    let clicks = (order(target) - order(state)).rem_euclid(3);
+    for _ in 0..clicks {
+        ctx.click_key("potion_auto_add_button")?;
+        ctx.sleep_ms(600)?;
+        if ctx.has_key("potion_add_cancel_button") {
+            ctx.click_key("potion_add_cancel_button")?;
+            ctx.sleep_ms(400)?;
+        }
+        match auto_state(ctx) {
+            Some(s) if s != state => state = s,
+            _ => {
+                ctx.warn("Cauldron Auto button did not change as expected; stopping Auto management");
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn run(ctx: &mut Ctx) -> Step {
+    let jobs: Vec<_> =
+        ctx.cfg.crafting.jobs.iter().filter(|j| j.enabled && !j.potion.trim().is_empty()).cloned().collect();
+    if jobs.is_empty() {
+        return Ok(());
+    }
+    for k in
+        ["potion_search_bar", "potion_first_potion_slot_pos", "potion_add_everything_button", "potion_craft_button"]
+    {
+        if !ctx.has_key(k) {
+            return fail(format!("crafting needs '{k}' calibrated"));
+        }
+    }
+    if !paths::exists(ctx.cfg.paths.slots.get("stella_cauldron").map(String::as_str).unwrap_or("stella_cauldron")) {
+        return fail("record the 'stella_cauldron' path first (Paths tab)");
+    }
+    ctx.require_in_game()?;
+    ui::prelude(ctx)?;
+    paths::play_named(ctx, "stella_cauldron")?;
+    ctx.status("Opening Stella's cauldron");
+    for _ in 0..4 {
+        ctx.tap("f", 60)?;
+        ctx.sleep_ms(450)?;
+    }
+    let (add_wait, craft_wait) = (
+        (ctx.cfg.crafting.add_wait_s.max(0.3) * 1000.0) as u64,
+        (ctx.cfg.crafting.craft_wait_s.max(1.0) * 1000.0) as u64,
+    );
+    for job in jobs {
+        ctx.status(format!("Crafting {}", job.potion));
+        if ctx.has_key("potion_items_tab") {
+            ctx.click_key("potion_items_tab")?;
+            ctx.sleep_ms(300)?;
+            ctx.click_key("potion_items_tab")?;
+            ctx.sleep_ms(300)?;
+        }
+        ctx.click_key("potion_search_bar")?;
+        ctx.sleep_ms(400)?;
+        ctx.ctrl_a()?;
+        ctx.tap("backspace", 40)?;
+        ctx.type_text(&job.potion)?;
+        ctx.tap("enter", 40)?;
+        ctx.sleep_ms(1500)?;
+        for _ in 0..2 {
+            ctx.click_key("potion_first_potion_slot_pos")?;
+            ctx.sleep_ms(300)?;
+        }
+        ensure_auto(ctx, ctx.cfg.crafting.auto_state)?;
+        if ctx.has_key("potion_recipe_button") {
+            ctx.click_key("potion_recipe_button")?;
+            ctx.sleep_ms(2000)?;
+        }
+        for _ in 0..job.cycles.max(1) {
+            ctx.click_key("potion_add_everything_button")?;
+            ctx.sleep_ms(add_wait)?;
+            if ctx.has_key("potion_add_cancel_button") {
+                ctx.click_key("potion_add_cancel_button")?;
+                ctx.sleep_ms(add_wait)?;
+            }
+            ctx.click_key("potion_craft_button")?;
+            ctx.sleep_ms(craft_wait)?;
+        }
+        ctx.log(format!("Crafted {} ({} cycles)", job.potion, job.cycles.max(1)));
+    }
+    if ctx.has_key("potion_close_button") {
+        ctx.click_key("potion_close_button")?;
+        ctx.sleep_ms(400)?;
+    }
+    ctx.stat(Stat::CraftSession);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_colors() {
+        assert_eq!(classify_auto([7, 7, 5]), Some(AutoAddState::Off));
+        assert_eq!(classify_auto([22, 66, 17]), Some(AutoAddState::On));
+        assert_eq!(classify_auto([18, 66, 54]), Some(AutoAddState::OnCraft));
+        assert_eq!(classify_auto([200, 30, 30]), None);
+    }
+}

@@ -1,0 +1,21 @@
+//! In-game automation: the action context, shared UI flows, paths, and one module per feature.
+//! Only the engine's actor thread runs these (it is the only thread that sends input).
+
+pub mod auto_roll;
+pub mod control;
+pub mod crafting;
+pub mod ctx;
+pub mod dailies;
+pub mod fishing;
+pub mod items;
+pub mod limbo;
+pub mod merchant_ocr;
+pub mod paths;
+pub mod quest_board;
+pub mod relaunch;
+pub mod tasks;
+pub mod ui;
+
+pub use control::{Control, RunState};
+pub use ctx::{Abort, Ctx, Step};
+pub use tasks::TaskKind;

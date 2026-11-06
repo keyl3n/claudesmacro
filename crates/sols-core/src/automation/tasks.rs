@@ -1,0 +1,198 @@
+//! Task kinds, priorities and dispatch.
+
+use std::time::Instant;
+
+use super::ctx::{Ctx, Step, fail};
+use super::{auto_roll, crafting, dailies, items, limbo, paths, quest_board, relaunch, ui};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TaskKind {
+    Relaunch {
+        reason: String,
+    },
+    /// Client alive but sitting in the main menu.
+    PressStart,
+    LimboExit {
+        biome: String,
+    },
+    LimboEnter,
+    BiomeItems {
+        biome: String,
+    },
+    IntervalItem {
+        index: usize,
+    },
+    UnequipAura,
+    Dailies,
+    SeasonPass,
+    QuestBoard,
+    Resonance {
+        biome: String,
+    },
+    Crafting,
+    AutoRollCheck,
+    AntiAfk,
+    UseItem {
+        item: String,
+        amount: u32,
+    },
+    PlayPath {
+        name: String,
+    },
+    RecordPath {
+        name: String,
+    },
+    TestPoint {
+        key: String,
+    },
+    OcrTest {
+        key: String,
+    },
+    ResetCharacter,
+}
+
+impl TaskKind {
+    pub fn priority(&self) -> u8 {
+        match self {
+            TaskKind::Relaunch { .. } => 100,
+            TaskKind::PressStart => 95,
+            TaskKind::LimboExit { .. } | TaskKind::LimboEnter => 90,
+            TaskKind::BiomeItems { .. } => 80,
+            TaskKind::Resonance { .. } => 75,
+            TaskKind::UnequipAura => 70,
+            TaskKind::IntervalItem { .. } => 60,
+            TaskKind::AutoRollCheck => 55,
+            TaskKind::RecordPath { .. }
+            | TaskKind::PlayPath { .. }
+            | TaskKind::TestPoint { .. }
+            | TaskKind::OcrTest { .. }
+            | TaskKind::UseItem { .. }
+            | TaskKind::ResetCharacter => 50,
+            TaskKind::Dailies | TaskKind::SeasonPass | TaskKind::QuestBoard | TaskKind::Crafting => 40,
+            TaskKind::AntiAfk => 20,
+        }
+    }
+
+    /// May yield to a higher-priority task at a checkpoint.
+    pub fn preemptible(&self) -> bool {
+        matches!(
+            self,
+            TaskKind::Dailies
+                | TaskKind::SeasonPass
+                | TaskKind::QuestBoard
+                | TaskKind::Crafting
+                | TaskKind::IntervalItem { .. }
+                | TaskKind::AntiAfk
+        )
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            TaskKind::Relaunch { reason } => format!("Relaunch ({reason})"),
+            TaskKind::PressStart => "Press Start".into(),
+            TaskKind::LimboExit { biome } => format!("Leave Limbo ({biome})"),
+            TaskKind::LimboEnter => "Enter Limbo".into(),
+            TaskKind::BiomeItems { biome } => format!("Use items for {biome}"),
+            TaskKind::IntervalItem { index } => format!("Interval item #{}", index + 1),
+            TaskKind::UnequipAura => "Unequip aura".into(),
+            TaskKind::Dailies => "Claim daily quests".into(),
+            TaskKind::SeasonPass => "Claim season pass".into(),
+            TaskKind::QuestBoard => "Quest board".into(),
+            TaskKind::Resonance { biome } => format!("Resonance offering ({biome})"),
+            TaskKind::Crafting => "Stella crafting".into(),
+            TaskKind::AutoRollCheck => "Auto Roll check".into(),
+            TaskKind::AntiAfk => "Anti-AFK".into(),
+            TaskKind::UseItem { item, amount } => format!("Use {amount}x {item}"),
+            TaskKind::PlayPath { name } => format!("Play path {name}"),
+            TaskKind::RecordPath { name } => format!("Record path {name}"),
+            TaskKind::TestPoint { key } => format!("Test point {key}"),
+            TaskKind::OcrTest { key } => format!("OCR test {key}"),
+            TaskKind::ResetCharacter => "Reset character".into(),
+        }
+    }
+
+    /// Whether the character ends up somewhere else afterwards.
+    pub fn moves_character(&self) -> bool {
+        matches!(
+            self,
+            TaskKind::Relaunch { .. }
+                | TaskKind::LimboExit { .. }
+                | TaskKind::LimboEnter
+                | TaskKind::QuestBoard
+                | TaskKind::Resonance { .. }
+                | TaskKind::Crafting
+                | TaskKind::PlayPath { .. }
+                | TaskKind::RecordPath { .. }
+                | TaskKind::ResetCharacter
+        )
+    }
+}
+
+/// A queued task (ordered by priority, then FIFO).
+#[derive(Debug)]
+pub struct QueuedTask {
+    pub kind: TaskKind,
+    pub manual: bool,
+    pub not_before: Option<Instant>,
+    pub seq: u64,
+}
+
+impl QueuedTask {
+    pub fn prio(&self) -> u8 {
+        self.kind.priority()
+    }
+}
+
+impl PartialEq for QueuedTask {
+    fn eq(&self, other: &Self) -> bool {
+        self.seq == other.seq
+    }
+}
+impl Eq for QueuedTask {}
+impl PartialOrd for QueuedTask {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for QueuedTask {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.prio().cmp(&other.prio()).then(other.seq.cmp(&self.seq))
+    }
+}
+
+/// Execute a task.
+pub fn run(ctx: &mut Ctx, kind: &TaskKind) -> Step {
+    match kind {
+        TaskKind::Relaunch { reason } => relaunch::relaunch(ctx, reason),
+        TaskKind::PressStart => relaunch::press_start_in_place(ctx),
+        TaskKind::LimboExit { biome } => limbo::exit(ctx, biome),
+        TaskKind::LimboEnter => limbo::enter(ctx),
+        TaskKind::BiomeItems { biome } => items::biome_items(ctx, biome),
+        TaskKind::IntervalItem { index } => items::interval_item(ctx, *index),
+        TaskKind::UnequipAura => ui::unequip_aura(ctx),
+        TaskKind::Dailies => dailies::claim_dailies(ctx),
+        TaskKind::SeasonPass => dailies::claim_season_pass(ctx),
+        TaskKind::QuestBoard => quest_board::run(ctx),
+        TaskKind::Resonance { biome } => quest_board::resonance(ctx, biome),
+        TaskKind::Crafting => crafting::run(ctx),
+        TaskKind::AutoRollCheck => auto_roll::check(ctx),
+        TaskKind::AntiAfk => ui::anti_afk(ctx),
+        TaskKind::UseItem { item, amount } => {
+            ctx.require_in_game()?;
+            if ui::use_item(ctx, item, *amount)? {
+                Ok(())
+            } else {
+                fail(format!("{item} was not found in the inventory"))
+            }
+        }
+        TaskKind::PlayPath { name } => {
+            ctx.require_in_game()?;
+            ui::prelude(ctx)?;
+            paths::play_named(ctx, name)
+        }
+        TaskKind::RecordPath { name } => paths::record(ctx, name),
+        TaskKind::TestPoint { key } => ui::test_point(ctx, key),
+        TaskKind::OcrTest { key } => ui::ocr_test(ctx, key),
+        TaskKind::ResetCharacter => ui::reset_character(ctx),
+    }
+}

@@ -1,0 +1,90 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![allow(non_snake_case)]
+
+//! ClaudesMacro GUI entry point.
+//!
+//! Startup order matters: DPI awareness first; the elevated `--hosts` helper exits before the
+//! single-instance mutex, logging and the window are created.
+
+mod app;
+mod tabs;
+mod theme;
+mod widgets;
+
+use std::sync::Arc;
+
+use sols_core::engine::Engine;
+use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
+use windows::core::w;
+
+fn init_logging() -> Option<tracing_appender::non_blocking::WorkerGuard> {
+    let dir = sols_core::util::data_subdir("logs");
+    let appender = tracing_appender::rolling::Builder::new()
+        .rotation(tracing_appender::rolling::Rotation::DAILY)
+        .filename_prefix("macro")
+        .filename_suffix("log")
+        .max_log_files(14)
+        .build(dir)
+        .ok()?;
+    let (writer, guard) = tracing_appender::non_blocking(appender);
+    tracing_subscriber::fmt()
+        .with_writer(writer)
+        .with_ansi(false)
+        .with_env_filter(tracing_subscriber::EnvFilter::new("info,reqwest=warn,eframe=warn,egui_glow=warn"))
+        .init();
+    Some(guard)
+}
+
+fn main() {
+    sols_core::platform::dpi::set_per_monitor_v2();
+
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 3 && args[1] == "--hosts" {
+        std::process::exit(sols_core::engine::run_hosts_helper(&args[2]));
+    }
+
+    let Some(_instance) = sols_core::platform::single_instance::acquire("Local\\ClaudesMacro") else {
+        unsafe {
+            MessageBoxW(None, w!("ClaudesMacro is already running."), w!("ClaudesMacro"), MB_OK | MB_ICONINFORMATION);
+        }
+        return;
+    };
+    let _log_guard = init_logging();
+    std::panic::set_hook(Box::new(|info| {
+        tracing::error!("panic: {info}");
+    }));
+
+    let engine = match Engine::start() {
+        Ok(e) => e,
+        Err(e) => {
+            tracing::error!("engine failed to start: {e:#}");
+            return;
+        }
+    };
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("ClaudesMacro")
+            .with_inner_size([1040.0, 720.0])
+            .with_min_inner_size([780.0, 500.0])
+            .with_drag_and_drop(false)
+            // No custom icon (eframe would otherwise show its logo).
+            .with_icon(Arc::new(egui::IconData::default())),
+        ..Default::default()
+    };
+    let engine_for_app = engine.clone();
+    let result = eframe::run_native(
+        "ClaudesMacro",
+        options,
+        Box::new(move |cc| {
+            theme::apply(&cc.egui_ctx);
+            let ctx = cc.egui_ctx.clone();
+            engine_for_app.set_repaint(Arc::new(move || ctx.request_repaint()));
+            Ok(Box::new(app::App::new(engine_for_app)))
+        }),
+    );
+    if let Err(e) = result {
+        tracing::error!("GUI error: {e}");
+    }
+    engine.shutdown();
+}
