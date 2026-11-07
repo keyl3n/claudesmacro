@@ -256,11 +256,7 @@ pub fn canonical_name(ocr: &str) -> Option<&'static str> {
             second = s;
         }
     }
-    if best_score >= 0.999 || (best_score >= MIN_SCORE && best_score - second >= MIN_MARGIN) {
-        best
-    } else {
-        None
-    }
+    if best_score >= 0.999 || (best_score >= MIN_SCORE && best_score - second >= MIN_MARGIN) { best } else { None }
 }
 
 /// Roman-numeral tier from a quest name ("Delivery IV" -> "IV").

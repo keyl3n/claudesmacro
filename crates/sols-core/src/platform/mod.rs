@@ -10,4 +10,5 @@ pub mod keys;
 pub mod listener;
 pub mod ocr;
 pub mod single_instance;
+pub mod timing;
 pub mod window;

@@ -5,7 +5,7 @@
 //! top-left corner. Applying a preset adds the origin of the monitor that currently holds the
 //! Roblox window and converts to client-normalized values using the live client rectangle.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -310,6 +310,11 @@ pub struct Calibration {
     pub reference_client: Option<(i32, i32)>,
     pub points: BTreeMap<String, NPoint>,
     pub regions: BTreeMap<String, NRegion>,
+    /// Keys of `preset` this calibration has already been given (applied or topped up). A later
+    /// version that adds keys to the preset fills in only the keys missing here, so it never
+    /// overwrites a key the user moved and never brings back one the user cleared.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub preset_keys: BTreeSet<String>,
 }
 
 fn clamp01(v: f64) -> f64 {
@@ -373,27 +378,61 @@ impl Calibration {
         self.regions.remove(key);
     }
 
+    /// Set one preset value (`[x, y]` point or `[x, y, w, h]` region, monitor-relative).
+    fn set_from_preset(&mut self, key: &str, v: &[i32], monitor_origin: (i32, i32), client: Rect) -> bool {
+        match v.len() {
+            2 => self.set_point_screen(key, monitor_origin.0 + v[0], monitor_origin.1 + v[1], client),
+            4 => self.set_region_screen(
+                key,
+                Rect::new(monitor_origin.0 + v[0], monitor_origin.1 + v[1], v[2], v[3]),
+                client,
+            ),
+            _ => return false,
+        }
+        self.is_set(key)
+    }
+
     /// Apply a monitor-relative preset. `monitor_origin` is the top-left of the monitor holding the
     /// Roblox window; `client` is the live client rectangle. Returns how many keys were set.
     pub fn apply_preset(&mut self, preset: &Preset, monitor_origin: (i32, i32), client: Rect) -> usize {
         let mut n = 0;
         for (key, v) in preset.values {
-            match v.len() {
-                2 => {
-                    self.set_point_screen(key, monitor_origin.0 + v[0], monitor_origin.1 + v[1], client);
-                    n += 1;
-                }
-                4 => {
-                    let r = Rect::new(monitor_origin.0 + v[0], monitor_origin.1 + v[1], v[2], v[3]);
-                    self.set_region_screen(key, r, client);
-                    n += 1;
-                }
-                _ => {}
+            if self.set_from_preset(key, v, monitor_origin, client) {
+                n += 1;
             }
         }
         self.preset = preset.name.to_string();
         self.pending_preset = None;
+        self.preset_keys = preset.values.iter().map(|(k, _)| k.to_string()).collect();
         n
+    }
+
+    /// The applied preset, if it has keys this calibration hasn't been given yet (keys a newer
+    /// version added to it). Nothing to do while a full preset apply is still pending.
+    pub fn preset_with_new_keys(&self) -> Option<&'static Preset> {
+        if self.pending_preset.is_some() {
+            return None;
+        }
+        let preset = preset(&self.preset)?;
+        preset.values.iter().any(|(k, _)| !self.preset_keys.contains(*k)).then_some(preset)
+    }
+
+    /// Fill in the keys `preset` has gained since it was applied, leaving every key that is already
+    /// calibrated as it is. Returns the keys that were added.
+    pub fn top_up_preset(&mut self, preset: &Preset, monitor_origin: (i32, i32), client: Rect) -> Vec<&'static str> {
+        let mut added = Vec::new();
+        if !client.is_valid() {
+            return added;
+        }
+        for (key, v) in preset.values {
+            if !self.preset_keys.insert(key.to_string()) || self.is_set(key) {
+                continue;
+            }
+            if self.set_from_preset(key, v, monitor_origin, client) {
+                added.push(*key);
+            }
+        }
+        added
     }
 
     /// Human-readable value for the GUI ("x 0.4417, y 0.7612").
@@ -426,6 +465,43 @@ mod tests {
         // Moving the window keeps relative positions.
         let moved = Rect::new(0, 31, 1920, 1009);
         assert_eq!(cal.point("inventory_menu", moved), Some((33, 501)));
+    }
+
+    /// A calibration made before a version added keys to its preset gets only the new keys; keys
+    /// the user moved stay where they are, and a key cleared after the top-up stays cleared.
+    #[test]
+    fn top_up_adds_only_new_preset_keys() {
+        let client = Rect::new(1920, 31, 1920, 1009);
+        let mut cal = Calibration::default();
+        cal.apply_preset(&PRESET_WINDOWED_1080, (1920, 0), client);
+        // Simulate a config saved by an older version: no new keys, no record of preset keys.
+        for k in ["daily_quest1_ocr_region", "npc_dialogue_box"] {
+            cal.clear(k);
+        }
+        cal.preset_keys.clear();
+        cal.set_point_screen("inventory_menu", 1920 + 40, 510, client);
+        let moved = cal.points["inventory_menu"];
+        assert!(cal.preset_with_new_keys().is_some());
+
+        let mut added = cal.top_up_preset(&PRESET_WINDOWED_1080, (1920, 0), client);
+        added.sort();
+        assert_eq!(added, ["daily_quest1_ocr_region", "npc_dialogue_box"]);
+        assert_eq!(cal.region("daily_quest1_ocr_region", client), Some(Rect::new(1920 + 795, 498, 575, 52)));
+        assert_eq!(cal.points["inventory_menu"], moved);
+        assert!(cal.preset_with_new_keys().is_none());
+
+        cal.clear("npc_dialogue_box");
+        assert!(cal.preset_with_new_keys().is_none());
+        assert!(cal.top_up_preset(&PRESET_WINDOWED_1080, (1920, 0), client).is_empty());
+        assert!(!cal.is_set("npc_dialogue_box"));
+    }
+
+    #[test]
+    fn nothing_to_top_up_before_the_first_apply_or_without_a_preset() {
+        let mut cal = Calibration { pending_preset: Some(DEFAULT_PRESET.into()), ..Default::default() };
+        assert!(cal.preset_with_new_keys().is_none());
+        cal.pending_preset = None;
+        assert!(cal.preset_with_new_keys().is_none());
     }
 
     #[test]

@@ -96,7 +96,9 @@ pub fn talk_pick_last(ctx: &mut Ctx, who: &str) -> Step<usize> {
         ctx.sleep_ms(1000)?;
     }
     if picked == 0 {
-        return fail(format!("{who}'s dialogue options never showed up (check the path ends at {who} and the dialogue calibration)"));
+        return fail(format!(
+            "{who}'s dialogue options never showed up (check the path ends at {who} and the dialogue calibration)"
+        ));
     }
     Ok(picked)
 }

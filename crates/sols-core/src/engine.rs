@@ -1003,6 +1003,7 @@ fn supervisor_thread(shared: Arc<Shared>) {
             if process::roblox_running() {
                 roblox_seen = true;
             }
+            top_up_calibration(&shared, &cfg);
             if running && cfg.relaunch.enabled {
                 watchdog(&shared, &cfg, &mut menu_press_for, roblox_seen);
             }
@@ -1068,6 +1069,29 @@ fn supervisor_thread(shared: Arc<Shared>) {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// Fill in calibration keys that a newer version added to the preset the user applied (e.g. the
+/// v0.4.0 daily quest and NPC dialogue entries). Without this, everyone who calibrated before an
+/// update silently lacks the new keys and the features that need them never run. Keys that are
+/// already calibrated, or that the user cleared, are left alone.
+fn top_up_calibration(shared: &Arc<Shared>, cfg: &Config) {
+    let Some(preset) = cfg.calibration.preset_with_new_keys() else { return };
+    let Some(w) = window::find_roblox_window() else { return };
+    let (Some(client), Some(mon)) = (w.client_rect(), w.monitor_rect()) else { return };
+    let mut added = Vec::new();
+    if shared.modify_config(|c| added = c.calibration.top_up_preset(preset, (mon.x, mon.y), client)).is_err()
+        || added.is_empty()
+    {
+        return;
+    }
+    let names: Vec<&str> = added.iter().map(|k| calibration::key_info(k).map_or(*k, |i| i.label)).collect();
+    shared.info(format!(
+        "Added {} calibration entries that are new in preset '{}': {}. Verify them with the Test buttons.",
+        added.len(),
+        preset.name,
+        names.join(", ")
+    ));
 }
 
 fn watchdog(shared: &Arc<Shared>, cfg: &Config, menu_press_for: &mut Option<Instant>, roblox_seen: bool) {

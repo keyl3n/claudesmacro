@@ -321,7 +321,10 @@ pub fn quests(app: &mut App, ui: &mut Ui, st: &SharedState) {
             if ui.button("Run now").clicked() {
                 app.engine.run_now(TaskKind::QuestBoard);
             }
-            if ui.button("Close board").on_hover_text("Click the Quest Board's close button (if it got stuck open)").clicked()
+            if ui
+                .button("Close board")
+                .on_hover_text("Click the Quest Board's close button (if it got stuck open)")
+                .clicked()
             {
                 app.engine.run_now(TaskKind::CloseQuestBoard);
             }

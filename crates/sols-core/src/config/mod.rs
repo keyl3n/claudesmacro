@@ -690,8 +690,7 @@ impl Config {
 
     /// Defaults for a brand-new install.
     pub fn first_run() -> Config {
-        let mut cfg =
-            Config { season_pass: IntervalTask::every(60.0), ..Default::default() };
+        let mut cfg = Config { season_pass: IntervalTask::every(60.0), ..Default::default() };
         cfg.calibration.pending_preset = Some(calibration::DEFAULT_PRESET.to_string());
         cfg.normalize();
         cfg

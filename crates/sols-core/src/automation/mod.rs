@@ -4,9 +4,9 @@
 pub mod auto_roll;
 pub mod control;
 pub mod crafting;
-pub mod dialogue;
 pub mod ctx;
 pub mod dailies;
+pub mod dialogue;
 pub mod fishing;
 pub mod items;
 pub mod limbo;

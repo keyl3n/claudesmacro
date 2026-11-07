@@ -80,6 +80,26 @@ pub fn key_up(vk: u16) {
     HELD_KEYS.lock().retain(|k| *k != vk);
 }
 
+/// Press/release several keys in one `SendInput` call, in order, so Roblox sees them in the same
+/// frame (`(vk, down)` pairs). Recorded walks use this for keys that change at the same moment.
+pub fn key_events(events: &[(u16, bool)]) {
+    if events.is_empty() {
+        return;
+    }
+    let inputs: Vec<INPUT> = events.iter().map(|&(vk, down)| key_input(vk, !down)).collect();
+    send(&inputs);
+    let mut held = HELD_KEYS.lock();
+    for &(vk, down) in events {
+        if down {
+            if !held.contains(&vk) {
+                held.push(vk);
+            }
+        } else {
+            held.retain(|k| *k != vk);
+        }
+    }
+}
+
 /// Press and release a key, holding it for `hold`.
 pub fn tap(vk: u16, hold: Duration) {
     key_down(vk);

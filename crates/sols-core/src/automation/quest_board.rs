@@ -27,10 +27,8 @@ fn active_path() -> std::path::PathBuf {
 
 /// Accepted quests saved by an earlier run (so the 3-quest cap and the 24h timer survive restarts).
 pub fn load_active() -> Vec<ActiveQuest> {
-    let mut list: Vec<ActiveQuest> = std::fs::read_to_string(active_path())
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default();
+    let mut list: Vec<ActiveQuest> =
+        std::fs::read_to_string(active_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let now = unix_now();
     for q in &mut list {
         if q.accepted_at <= 0 {
@@ -155,10 +153,7 @@ fn handler_ready(ctx: &Ctx, h: QuestHandler, name: &str) -> bool {
         QuestHandler::Passive => true,
         QuestHandler::Fishing => ctx.has_key("fishing_click_position") && ctx.has_key("fishing_bar_region"),
         QuestHandler::Resonance => path_ready(ctx, "grail") && ctx.has_key("grail_offer_button"),
-        QuestHandler::Delivery => {
-            let npc = delivery_npc(name);
-            npc.is_some_and(|n| path_ready(ctx, n)) && dialogue_ready(ctx)
-        }
+        QuestHandler::Delivery => delivery_blocker(ctx, name).is_none(),
         QuestHandler::Never => false,
     }
 }
@@ -383,8 +378,7 @@ fn work_board(ctx: &mut Ctx, summary: &mut Vec<String>) -> Step {
         let now = unix_now();
         let mut st = ctx.shared.state.write();
         let before = st.active_quests.len();
-        st.active_quests
-            .retain(|q| now - q.accepted_at < QUEST_EXPIRE_S || seen.iter().any(|n| same_quest(q, n)));
+        st.active_quests.retain(|q| now - q.accepted_at < QUEST_EXPIRE_S || seen.iter().any(|n| same_quest(q, n)));
         let removed = before - st.active_quests.len();
         if removed > 0 {
             save_active(&st.active_quests);
@@ -420,19 +414,38 @@ pub fn delivery(ctx: &mut Ctx, quest: &str) -> Step {
     Ok(())
 }
 
+/// Why an accepted Delivery quest can't be handed in, if it can't.
+fn delivery_blocker(ctx: &Ctx, quest: &str) -> Option<String> {
+    let Some(npc) = delivery_npc(quest) else {
+        return Some("its NPC is a merchant the macro can't walk to".into());
+    };
+    if !path_ready(ctx, npc) {
+        return Some(format!("record the '{npc}' path first (Paths tab)"));
+    }
+    if !dialogue_ready(ctx) {
+        return Some(
+            "calibrate 'NPC dialogue box' and 'NPC dialogue option buttons' (Calibration tab, Quest Helpers)".into(),
+        );
+    }
+    None
+}
+
 /// Accepted Delivery quests get a hand-in trip after each board visit (until claimed or expired).
 fn queue_deliveries(ctx: &Ctx) {
-    let pending: Vec<String> = ctx
+    let accepted: Vec<String> = ctx
         .shared
         .state
         .read()
         .active_quests
         .iter()
-        .filter(|q| q.type_id == "delivery" && handler_ready(ctx, QuestHandler::Delivery, &q.name))
+        .filter(|q| q.type_id == "delivery")
         .map(|q| q.name.clone())
         .collect();
-    for quest in pending {
-        ctx.shared.queue_task(super::tasks::TaskKind::Delivery { quest }, false);
+    for quest in accepted {
+        match delivery_blocker(ctx, &quest) {
+            None => ctx.shared.queue_task(super::tasks::TaskKind::Delivery { quest }, false),
+            Some(why) => ctx.log(format!("'{quest}' is accepted but can't be handed in: {why}")),
+        }
     }
 }
 

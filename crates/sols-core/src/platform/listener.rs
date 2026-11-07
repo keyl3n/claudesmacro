@@ -4,16 +4,23 @@
 //! - Hooks track the time of the last *physical* input (injected events are ignored) and, while a
 //!   path is being recorded, forward physical key events. Hook procs only touch atomics/channels:
 //!   Windows silently removes slow low-level hooks.
+//! - Recorded keys are timestamped with the high-resolution clock inside the hook. The hook's own
+//!   `time` field is the system tick, which only moves every 15.6 ms; that was enough to make long
+//!   recorded walks drift. The thread runs at high priority so the hook is called (and the time
+//!   taken) right when the key changes.
 
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::time::Instant;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use parking_lot::Mutex;
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{
+    GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, LLMHF_INJECTED,
@@ -43,8 +50,8 @@ pub enum ListenerEvent {
 pub struct RawKey {
     pub vk: u16,
     pub down: bool,
-    /// Milliseconds (system tick from the hook).
-    pub time_ms: u32,
+    /// When the hook saw the key (high-resolution clock).
+    pub at: Instant,
 }
 
 static LAST_PHYSICAL_MS: AtomicU64 = AtomicU64::new(0);
@@ -76,10 +83,11 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             if !injected {
                 LAST_PHYSICAL_MS.store(crate::util::unix_now_ms(), Ordering::Relaxed);
                 if RECORDING.load(Ordering::Relaxed) {
+                    let at = Instant::now();
                     let msg = wparam.0 as u32;
                     let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
                     if let Some(tx) = KEY_TX.get() {
-                        let _ = tx.try_send(RawKey { vk: kb.vkCode as u16, down, time_ms: kb.time });
+                        let _ = tx.try_send(RawKey { vk: kb.vkCode as u16, down, at });
                     }
                 }
             }
@@ -145,6 +153,7 @@ impl Listener {
                 let mut msg = MSG::default();
                 let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
                 tid.store(GetCurrentThreadId(), Ordering::SeqCst);
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
                 register_all(&hk.lock(), &errs);
                 let module = GetModuleHandleW(PCWSTR::null()).ok().map(|m| HINSTANCE(m.0));
                 let kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0).ok();

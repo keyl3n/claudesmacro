@@ -15,7 +15,9 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
         ui,
         "A path is a recording of the keys you press while walking from spawn. Recording starts with the same \
          reset + camera alignment the macro uses before every walk, so stand still until the status says RECORDING, \
-         then walk and press the stop hotkey. Defaults for the fishing paths come from FishSol (VIP speed).",
+         then walk and press the stop hotkey. The equipped aura is saved with the recording, and a walk warns in the \
+         log when a different aura is equipped (movement auras change walk speed). Defaults for the fishing paths \
+         come from FishSol (VIP speed).",
     );
     ui.horizontal(|ui| {
         ui.label("Playback speed multiplier");
@@ -91,8 +93,14 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
     let mut delete = None;
     for name in &saved {
         ui.horizontal(|ui| {
-            let info =
-                paths::load(name).map(|p| format!("{} events, {:.1}s, {}", p.events.len(), p.duration_s(), p.created));
+            let info = paths::load(name).map(|p| {
+                let aura = match p.recorded_aura.as_deref() {
+                    Some(paths::NO_AURA) => ", no aura".to_string(),
+                    Some(a) => format!(", aura \"{a}\""),
+                    None => String::new(),
+                };
+                format!("{} events, {:.1}s, {}{aura}", p.events.len(), p.duration_s(), p.created)
+            });
             ui.label(format!("{name}  ({})", info.unwrap_or_default()));
             if ui.small_button("Delete").clicked() {
                 delete = Some(name.clone());

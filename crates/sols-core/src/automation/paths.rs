@@ -1,6 +1,12 @@
 //! Walking paths: JSON timelines of key presses, recorded with the low-level keyboard hook and
 //! replayed on the wall clock (EndSol `_replay_walk_path`). Compatible with EndSol/Noteab files
 //! (`{"events":[{"t","type":"key_down|key_up|mouse_*","key"|"button","x","y"}]}`).
+//!
+//! A walk is open loop: nothing checks where the character is, so every key has to change at the
+//! moment it changed while recording. Recording timestamps keys to the microsecond in the hook;
+//! playback runs at time-critical priority, spins the last 2 ms before each key and sends keys
+//! that change together in one `SendInput`. The equipped aura is saved too, since movement auras
+//! change walk speed and a walk only retraces its recording with the same one.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -9,7 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::platform::{input, keys};
+use crate::platform::{input, keys, timing};
 
 use super::ctx::{Abort, Ctx, Step, fail};
 use super::ui;
@@ -22,6 +28,12 @@ const BUNDLED: &[(&str, &str)] = &[
 
 /// Keys a path may press (others in a recording are ignored on playback).
 const ALLOWED: &[&str] = &["w", "a", "s", "d", "space", "e", "f", "shift"];
+
+/// `recorded_aura` when no aura was equipped (the game's own wording in its presence).
+pub const NO_AURA: &str = "_None_";
+
+/// Playback sleeps until this long before each key, then spins.
+const SPIN: Duration = Duration::from_millis(2);
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct PathEvent {
@@ -50,6 +62,9 @@ pub struct PathFile {
     /// path was recorded; playback applies the same turn so the keys walk the same way.
     #[serde(skip_serializing_if = "is_zero")]
     pub camera_turn_px: i32,
+    /// Aura equipped while recording ([`NO_AURA`] for none); absent when unknown (older files).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recorded_aura: Option<String>,
     pub events: Vec<PathEvent>,
 }
 
@@ -152,47 +167,93 @@ pub fn play(ctx: &mut Ctx, path: &PathFile) -> Step {
         })
         .collect();
     events.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal));
-    if events.is_empty() {
+    let steps = batches(&events);
+    if steps.is_empty() {
         return fail(format!("path '{}' has no key events", path.name));
+    }
+    if let Some(msg) = aura_mismatch(&path.name, path.recorded_aura.as_deref(), current_aura(ctx).as_deref()) {
+        ctx.warn(msg);
     }
     ui::turn_camera(ctx, path.camera_turn_px)?;
     ctx.status(format!("Walking path '{}' ({:.1}s)", path.name, path.duration_s() * mult));
     ctx.focus()?;
     let pauses_before = ctx.shared.control.pause_count();
-    let base = events[0].t;
-    let start = Instant::now();
+    let base = steps[0].0;
     let mut held: HashSet<u16> = HashSet::new();
+    let priority = timing::TimeCritical::enter();
+    let start = Instant::now();
     let result = ctx.critical(|ctx| {
-        for ev in &events {
-            let due = start + Duration::from_secs_f64(((ev.t - base) * mult).max(0.0));
+        for (t, step) in &steps {
+            let due = start + Duration::from_secs_f64(((t - base) * mult).max(0.0));
             loop {
                 ctx.checkpoint()?;
                 if ctx.shared.control.pause_count() != pauses_before {
                     return Err(Abort::Failed("paused during a walk; position unknown".into()));
                 }
                 let now = Instant::now();
-                if now >= due {
+                if now + SPIN >= due {
                     break;
                 }
-                std::thread::sleep((due - now).min(Duration::from_millis(15)));
+                std::thread::sleep((due - now - SPIN).min(Duration::from_millis(15)));
             }
-            let Some(vk) = ev.key.as_deref().and_then(keys::vk_from_name) else { continue };
-            if ev.kind == "key_down" {
-                if held.insert(vk) {
-                    input::key_down(vk);
+            timing::spin_until(due);
+            let mut send = Vec::with_capacity(step.len());
+            for &(vk, down) in step {
+                if !down {
+                    held.remove(&vk);
+                    send.push((vk, false));
+                } else if held.insert(vk) {
+                    send.push((vk, true));
                 }
-            } else {
-                input::key_up(vk);
-                held.remove(&vk);
             }
+            input::key_events(&send);
         }
         Ok(())
     });
+    drop(priority);
     for vk in held {
         input::key_up(vk);
     }
     ctx.moved = true;
     result
+}
+
+/// Playable key events grouped by time: keys that change at the same moment go out together.
+fn batches(events: &[&PathEvent]) -> Vec<(f64, Vec<(u16, bool)>)> {
+    let mut out: Vec<(f64, Vec<(u16, bool)>)> = Vec::new();
+    for ev in events {
+        let Some(vk) = ev.key.as_deref().and_then(keys::vk_from_name) else { continue };
+        let key = (vk, ev.kind == "key_down");
+        match out.last_mut() {
+            Some((t, step)) if *t == ev.t => step.push(key),
+            _ => out.push((ev.t, vec![key])),
+        }
+    }
+    out
+}
+
+/// The equipped aura from the game's presence ([`NO_AURA`] for none), if known.
+fn current_aura(ctx: &Ctx) -> Option<String> {
+    let st = ctx.shared.state.read();
+    st.aura_known.then(|| st.aura.clone().unwrap_or_else(|| NO_AURA.to_string()))
+}
+
+fn aura_label(aura: &str) -> String {
+    if aura == NO_AURA { "no aura".into() } else { format!("\"{aura}\"") }
+}
+
+/// Warning when the aura differs from the one the walk was recorded with (both must be known).
+fn aura_mismatch(path: &str, recorded: Option<&str>, now: Option<&str>) -> Option<String> {
+    let (recorded, now) = (recorded?, now?);
+    (recorded != now).then(|| {
+        format!(
+            "Path '{path}' was recorded with {} equipped, but {} is equipped now. Auras that change walk \
+             speed make the walk end up somewhere else. Check that Run now > Unequip aura really unequips, \
+             or record the path again.",
+            aura_label(recorded),
+            aura_label(now)
+        )
+    })
 }
 
 /// Record a path: prelude (so recordings start from the same spot/camera) and the optional camera
@@ -202,6 +263,7 @@ pub fn record(ctx: &mut Ctx, name: &str, camera_turn_px: i32) -> Step {
     ctx.require_in_game()?;
     ui::prelude(ctx)?;
     ui::turn_camera(ctx, camera_turn_px)?;
+    let recorded_aura = current_aura(ctx);
     let shared = ctx.shared.clone();
     shared.record_stop.store(false, Ordering::SeqCst);
     shared.listener.set_recording(true);
@@ -209,7 +271,7 @@ pub fn record(ctx: &mut Ctx, name: &str, camera_turn_px: i32) -> Step {
     ctx.status(format!("RECORDING '{name}': walk now, press {} to finish", ctx.cfg.hotkeys.record_stop));
     shared.notice(format!("Recording '{name}': walk the route in Roblox, then press {}.", ctx.cfg.hotkeys.record_stop));
     let mut events: Vec<PathEvent> = Vec::new();
-    let mut first_ms: Option<u32> = None;
+    let mut first: Option<Instant> = None;
     let mut down: HashSet<u16> = HashSet::new();
     let outcome = loop {
         if let Err(e) = ctx.checkpoint() {
@@ -227,9 +289,9 @@ pub fn record(ctx: &mut Ctx, name: &str, camera_turn_px: i32) -> Step {
             if !k.down {
                 down.remove(&k.vk);
             }
-            let t0 = *first_ms.get_or_insert(k.time_ms);
+            let t0 = *first.get_or_insert(k.at);
             events.push(PathEvent {
-                t: k.time_ms.wrapping_sub(t0) as f64 / 1000.0,
+                t: k.at.saturating_duration_since(t0).as_micros() as f64 / 1e6,
                 kind: if k.down { "key_down".into() } else { "key_up".into() },
                 key: Some(name),
                 button: None,
@@ -262,6 +324,7 @@ pub fn record(ctx: &mut Ctx, name: &str, camera_turn_px: i32) -> Step {
         created: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
         note: String::new(),
         camera_turn_px,
+        recorded_aura,
         events,
     };
     save(&p).map_err(|e| Abort::Failed(e.to_string()))?;
@@ -297,6 +360,42 @@ mod tests {
         let turned = PathFile { camera_turn_px: 360, ..Default::default() };
         let back: PathFile = serde_json::from_str(&serde_json::to_string(&turned).unwrap()).unwrap();
         assert_eq!(back.camera_turn_px, 360);
+    }
+
+    fn key(t: f64, kind: &str, k: &str) -> PathEvent {
+        PathEvent { t, kind: kind.into(), key: Some(k.into()), button: None, x: None, y: None }
+    }
+
+    #[test]
+    fn simultaneous_keys_go_out_together_in_order() {
+        let evs =
+            [key(0.0, "key_down", "w"), key(1.25, "key_up", "w"), key(1.25, "key_down", "a"), key(2.0, "key_up", "a")];
+        let refs: Vec<&PathEvent> = evs.iter().collect();
+        let (w, a) = (keys::vk_from_name("w").unwrap(), keys::vk_from_name("a").unwrap());
+        let b = batches(&refs);
+        assert_eq!(b.len(), 3);
+        assert_eq!(b[1], (1.25, vec![(w, false), (a, true)]));
+        assert_eq!(b[2], (2.0, vec![(a, false)]));
+    }
+
+    #[test]
+    fn aura_mismatch_needs_both_sides_known() {
+        assert_eq!(aura_mismatch("stella", None, Some("Memory")), None);
+        assert_eq!(aura_mismatch("stella", Some(NO_AURA), None), None);
+        assert_eq!(aura_mismatch("stella", Some(NO_AURA), Some(NO_AURA)), None);
+        assert_eq!(aura_mismatch("stella", Some("Memory"), Some("Memory")), None);
+        let msg = aura_mismatch("stella", Some(NO_AURA), Some("Memory")).unwrap();
+        assert!(msg.contains("'stella' was recorded with no aura equipped, but \"Memory\" is equipped now"), "{msg}");
+    }
+
+    #[test]
+    fn recorded_aura_round_trip() {
+        let old: PathFile = serde_json::from_str(r#"{"events":[]}"#).unwrap();
+        assert_eq!(old.recorded_aura, None);
+        assert!(!serde_json::to_string(&old).unwrap().contains("recorded_aura"));
+        let p = PathFile { recorded_aura: Some(NO_AURA.into()), ..Default::default() };
+        let back: PathFile = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back.recorded_aura.as_deref(), Some(NO_AURA));
     }
 
     #[test]

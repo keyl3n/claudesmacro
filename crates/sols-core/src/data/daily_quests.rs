@@ -5,6 +5,7 @@
 //! Roll <aura>, Craft <potion>, Complete obby N times, Use/Collect N <potion>, Catch N fish,
 //! and the bonus "Complete all daily quests").
 
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -122,8 +123,13 @@ pub const DAILY_TYPES: &[DailyType] = &[
     },
 ];
 
-pub const UNKNOWN: DailyType =
-    DailyType { id: "unknown", label: "Unrecognized quest", patterns: &[], default_action: DailyAction::Skip, doable: false };
+pub const UNKNOWN: DailyType = DailyType {
+    id: "unknown",
+    label: "Unrecognized quest",
+    patterns: &[],
+    default_action: DailyAction::Skip,
+    doable: false,
+};
 
 fn compiled() -> &'static Vec<Vec<Regex>> {
     static C: OnceLock<Vec<Vec<Regex>>> = OnceLock::new();
@@ -188,6 +194,113 @@ pub fn is_complete(text: &str) -> bool {
 /// "Use 5 Speed Potion 2/5" count as the same quest.
 pub fn quest_key(text: &str) -> String {
     squash(&progress_re().replace_all(text, " "))
+}
+
+/// Words daily quests are made of. With the potion and biome names they make up the vocabulary
+/// [`fix_font`] checks repaired words against.
+const QUEST_WORDS: &[&str] = &[
+    "all", "and", "aura", "auras", "biome", "catch", "collect", "complete", "craft", "daily", "during", "fish", "for",
+    "good", "in", "job", "lucky", "minutes", "obby", "parkour", "play", "potion", "potions", "quest", "quests", "roll",
+    "speed", "times", "today", "use",
+];
+
+fn letters(word: &str) -> String {
+    word.chars().filter(|c| c.is_alphabetic()).flat_map(char::to_lowercase).collect()
+}
+
+fn vocabulary() -> &'static HashSet<String> {
+    static V: OnceLock<HashSet<String>> = OnceLock::new();
+    V.get_or_init(|| {
+        let biomes =
+            crate::data::biomes::BIOMES.iter().flat_map(|b| std::iter::once(b.name).chain(b.aliases.iter().copied()));
+        QUEST_WORDS
+            .iter()
+            .copied()
+            .chain(crate::data::recipes::STELLA_CRAFTABLES.iter().copied())
+            .chain(biomes)
+            .flat_map(str::split_whitespace)
+            .map(letters)
+            .filter(|w| !w.is_empty())
+            .collect()
+    })
+}
+
+/// `word` with the a's the quest font turned into o's put back, if exactly that makes it a
+/// known word ("Croft" -> "Craft", "Hoste" -> "Haste"). Case and punctuation are kept.
+fn fix_word(word: &str) -> Option<String> {
+    let core = letters(word);
+    let vocab = vocabulary();
+    if core.chars().count() < 2 || vocab.contains(&core) {
+        return None;
+    }
+    let os: Vec<usize> = core.chars().enumerate().filter(|(_, c)| *c == 'o').map(|(i, _)| i).collect();
+    if os.is_empty() || os.len() > 8 {
+        return None;
+    }
+    let mut found: Option<u32> = None;
+    for mask in 1u32..(1 << os.len()) {
+        let cand: String = core
+            .chars()
+            .enumerate()
+            .map(|(i, c)| match os.iter().position(|&o| o == i) {
+                Some(bit) if mask & (1 << bit) != 0 => 'a',
+                _ => c,
+            })
+            .collect();
+        if vocab.contains(&cand) {
+            if found.is_some() {
+                return None; // ambiguous: leave it as read
+            }
+            found = Some(mask);
+        }
+    }
+    let mask = found?;
+    let mut letter = 0;
+    Some(
+        word.chars()
+            .map(|c| {
+                if !c.is_alphabetic() {
+                    return c;
+                }
+                let i = letter;
+                letter += 1;
+                match os.iter().position(|&o| o == i) {
+                    Some(bit) if mask & (1 << bit) != 0 => {
+                        if c.is_uppercase() {
+                            'A'
+                        } else {
+                            'a'
+                        }
+                    }
+                    _ => c,
+                }
+            })
+            .collect(),
+    )
+}
+
+/// The game's quest font draws a lowercase "a" like an "o", so OCR reads "Craft Haste Potion I"
+/// as "Croft Hoste Potion I" and "Play in Windy Biome" as "Ploy in Windy Biome". Put the a's
+/// back in words that only make sense with them; everything else stays as read.
+pub fn fix_font(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            line.split_whitespace().map(|w| fix_word(w).unwrap_or_else(|| w.to_string())).collect::<Vec<_>>().join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        )
+}
+
+/// Split the OCR of one quest row into its title (first line, font-fixed, without progress
+/// numbers) and its progress ("0/5" under the title) when that could be read. The progress text
+/// is tiny and often comes out as junk ("07Æ"), so it never becomes part of the title.
+pub fn split_row(raw: &str) -> (String, Option<(u32, u32)>) {
+    let mut lines = raw.lines().map(str::trim).filter(|l| !l.is_empty());
+    let title = lines.next().map(|l| quest_key(&fix_font(l))).unwrap_or_default();
+    (title, progress(raw))
 }
 
 /// "Lucky Potions" / "lucky potion" -> "Lucky Potion".
@@ -264,6 +377,47 @@ pub fn work_for(text: &str) -> DailyWork {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn puts_back_the_as_the_font_draws_as_os() {
+        // Real OCR of the user's Daily Quests window (2026-11-07).
+        assert_eq!(fix_font("Croft Hoste Potion I"), "Craft Haste Potion I");
+        assert_eq!(fix_font("Ploy in Windy Biome"), "Play in Windy Biome");
+        assert_eq!(fix_font("use 5 Speed Potion"), "use 5 Speed Potion");
+        assert_eq!(fix_font("Roiny Biome, Sond Storm"), "Rainy Biome, Sand Storm");
+        assert_eq!(fix_font("Croft Dork Light Lontern"), "Craft Dark Light Lantern");
+        // Real o's and unknown words stay as they are.
+        assert_eq!(fix_font("Godly Potion (Poseidon) to on 07Æ"), "Godly Potion (Poseidon) to on 07Æ");
+        assert_eq!(classify(&fix_font("Croft Hoste Potion I")).id, "craft");
+        assert_eq!(work_for(&fix_font("Croft Hoste Potion I")), DailyWork::Craft { potion: "Haste Potion I".into() });
+    }
+
+    #[test]
+    fn row_title_and_progress_are_kept_apart() {
+        assert_eq!(split_row("Croft Hoste Potion I"), ("Craft Haste Potion I".into(), None));
+        assert_eq!(
+            split_row(
+                "use 5 Speed Potion
+07Æ"
+            ),
+            ("use 5 Speed Potion".into(), None)
+        );
+        assert_eq!(
+            split_row(
+                "use 5 Speed Potion
+2/5"
+            ),
+            ("use 5 Speed Potion".into(), Some((2, 5)))
+        );
+        assert_eq!(split_row("Use 5 Speed Potion 5/5"), ("Use 5 Speed Potion".into(), Some((5, 5))));
+        assert_eq!(
+            split_row(
+                "  
+"
+            ),
+            (String::new(), None)
+        );
+    }
 
     #[test]
     fn classifies_known_quests() {

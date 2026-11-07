@@ -254,19 +254,65 @@ fn try_reroll(ctx: &mut Ctx, st: &mut DayState, slot: usize) -> Step<bool> {
 // ---------------------------------------------------------------------------------------------
 // Claim + read + reroll
 
-fn read_quest(ctx: &mut Ctx, slot: usize) -> Option<String> {
+/// One daily quest row as read off the screen.
+#[derive(Clone, Debug, PartialEq)]
+struct Row {
+    /// The quest's title, which also identifies it for the day ("Use 5 Speed Potion").
+    title: String,
+    /// The "0/5" under the title, when it could be read (it is tiny and often misread).
+    progress: Option<(u32, u32)>,
+    /// Finished: the progress says so, or the progress bar is full.
+    complete: bool,
+}
+
+impl Row {
+    fn shown(&self) -> String {
+        match (self.progress, self.complete) {
+            (Some((cur, total)), _) => format!("{} {cur}/{total}", self.title),
+            (None, true) => format!("{} (finished)", self.title),
+            (None, false) => self.title.clone(),
+        }
+    }
+}
+
+/// Is the quest's progress bar full? A finished quest has a solid white bar under its title that
+/// reaches the right end of the row; an unfinished one is dark there. The preset's text regions
+/// include the bar (a region drawn around the title alone just never sees one).
+fn bar_full(f: &Frame) -> bool {
+    let (w, h) = (f.width(), f.height());
+    if w < 20 || h < 4 {
+        return false;
+    }
+    let (x0, x1) = (w * 3 / 100, w * 97 / 100);
+    (h / 2..h).any(|ly| {
+        let white = (x0..x1).filter(|&lx| f.local(lx, ly).is_some_and(|p| p.iter().all(|&c| c >= 200))).count();
+        white as i32 * 100 >= (x1 - x0) * 90
+    })
+}
+
+/// A quest row from its OCR text and the captured region.
+fn row_from(raw: &str, frame: &Frame) -> Option<Row> {
+    let (title, progress) = daily_quests::split_row(raw);
+    if title.is_empty() {
+        return None;
+    }
+    let complete = progress.is_some_and(|(cur, total)| cur >= total) || bar_full(frame);
+    Some(Row { title, progress, complete })
+}
+
+fn read_quest(ctx: &mut Ctx, slot: usize) -> Option<Row> {
     if !ctx.has_key(OCR_KEYS[slot]) {
         return None;
     }
-    let t = ctx.ocr_key(OCR_KEYS[slot], OcrOptions::default()).unwrap_or_default();
-    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
-    (!t.is_empty()).then_some(t)
+    let rect = ctx.region(OCR_KEYS[slot]).ok()?;
+    let frame = ctx.grab(rect)?;
+    let raw = ctx.shared.ocr.read(&frame, OcrOptions::default()).unwrap_or_default();
+    row_from(&raw, &frame)
 }
 
 /// Should this quest be rerolled (setting is Reroll and it isn't finished)?
-fn wants_reroll(ctx: &Ctx, text: &str) -> bool {
-    !daily_quests::is_complete(text)
-        && ctx.cfg.dailies.action_for(daily_quests::classify(text).id) == DailyAction::Reroll
+fn wants_reroll(ctx: &Ctx, row: &Row) -> bool {
+    !row.complete && ctx.cfg.dailies.action_for(daily_quests::classify(&row.title).id) == DailyAction::Reroll
 }
 
 pub fn claim_dailies(ctx: &mut Ctx) -> Step {
@@ -282,26 +328,31 @@ pub fn claim_dailies(ctx: &mut Ctx) -> Step {
     }
     let read = ctx.cfg.dailies.do_quests && ctx.shared.ocr.status().is_ok();
     let mut st = load();
-    let mut texts: Vec<Option<String>> = Vec::new();
+    let mut rows: Vec<Option<Row>> = Vec::new();
     for (slot, button) in QUEST_KEYS.iter().enumerate() {
         guard(ctx)?;
         ctx.click_key(button)?;
         ctx.sleep_ms(500)?;
         ctx.click_key("claim_quest_button")?;
         ctx.sleep_ms(700)?;
-        let mut text = if read { read_quest(ctx, slot) } else { None };
+        let mut row = if read { read_quest(ctx, slot) } else { None };
         // Reroll unwanted quests while free rerolls last (a reroll can land on another unwanted one).
         for _ in 0..3 {
-            let Some(old) = text.clone().filter(|t| wants_reroll(ctx, t)) else { break };
+            let Some(old) = row.clone().filter(|r| wants_reroll(ctx, r)) else { break };
             if !try_reroll(ctx, &mut st, slot)? {
                 break;
             }
             ctx.sleep_ms(800)?;
-            text = read_quest(ctx, slot);
-            let new = text.clone().unwrap_or_default();
-            ctx.log(format!("Daily quest {}: rerolled '{old}' -> '{new}' (free reroll {} used today)", slot + 1, st.rerolls_used));
+            row = read_quest(ctx, slot);
+            let new = row.as_ref().map(Row::shown).unwrap_or_default();
+            ctx.log(format!(
+                "Daily quest {}: rerolled '{}' -> '{new}' (free reroll {} used today)",
+                slot + 1,
+                old.shown(),
+                st.rerolls_used
+            ));
         }
-        texts.push(text);
+        rows.push(row);
     }
     guard(ctx)?;
     ctx.click_key("quest_menu")?;
@@ -309,14 +360,14 @@ pub fn claim_dailies(ctx: &mut Ctx) -> Step {
     ctx.stat(Stat::DailiesRun);
     ctx.log("Daily quest claim pass done");
     if ctx.cfg.dailies.do_quests {
-        plan(ctx, &texts, &mut st);
+        plan(ctx, &rows, &mut st);
     }
     Ok(())
 }
 
 /// Decide what to do with each quest that was read, and queue the work.
-fn plan(ctx: &mut Ctx, texts: &[Option<String>], st: &mut DayState) {
-    if texts.iter().all(Option::is_none) {
+fn plan(ctx: &mut Ctx, rows: &[Option<Row>], st: &mut DayState) {
+    if rows.iter().all(Option::is_none) {
         if !OCR_KEYS.iter().any(|k| ctx.has_key(k)) {
             ctx.log("Daily quests: calibrate the 'Daily quest N text (OCR)' regions so the macro can do the quests");
         }
@@ -324,15 +375,16 @@ fn plan(ctx: &mut Ctx, texts: &[Option<String>], st: &mut DayState) {
     }
     let now = unix_now();
     let mut views = Vec::new();
-    for (slot, text) in texts.iter().enumerate() {
-        let Some(text) = text else {
+    for (slot, row) in rows.iter().enumerate() {
+        let Some(row) = row else {
             views.push(DailyQuestView { text: format!("(quest {} not read)", slot + 1), plan: String::new() });
             continue;
         };
-        let key = daily_quests::quest_key(text);
-        let t = daily_quests::classify(text);
-        let work = daily_quests::work_for(text);
-        if daily_quests::is_complete(text) && !st.done.contains(&key) {
+        let key = row.title.clone();
+        let text = row.shown();
+        let t = daily_quests::classify(&key);
+        let work = daily_quests::work_for(&key);
+        if row.complete && !st.done.contains(&key) {
             st.done.push(key.clone());
         }
         let plan = match ctx.cfg.dailies.action_for(t.id) {
@@ -355,7 +407,7 @@ fn plan(ctx: &mut Ctx, texts: &[Option<String>], st: &mut DayState) {
             },
         };
         ctx.log(format!("Daily quest {}: '{text}' ({}) -> {plan}", slot + 1, t.label));
-        views.push(DailyQuestView { text: text.clone(), plan });
+        views.push(DailyQuestView { text, plan });
     }
     save(st);
     ctx.shared.state.write().daily_quests = views;
@@ -516,13 +568,50 @@ mod tests {
 
     #[test]
     fn finds_the_buy_button_only_when_shown() {
-        let f = frame(600, 200, |x, y| {
-            if (100..516).contains(&x) && (80..120).contains(&y) { BUY_BLUE } else { [25, 26, 31] }
-        });
+        let f =
+            frame(
+                600,
+                200,
+                |x, y| {
+                    if (100..516).contains(&x) && (80..120).contains(&y) { BUY_BLUE } else { [25, 26, 31] }
+                },
+            );
         assert_eq!(find_buy_button(&f), Some(Rect::new(200, 130, 416, 40)));
         // Scattered blue (a potion icon, the sky) is not a prompt.
         let g = frame(600, 200, |x, y| if (x + y) % 7 == 0 { BUY_BLUE } else { [25, 26, 31] });
         assert_eq!(find_buy_button(&g), None);
+    }
+
+    /// Reads the 3 quests of a 1920x1080 windowed screenshot of the Daily Quests window at the
+    /// preset's OCR regions and prints what the macro would do about each:
+    /// `DAILY_QUEST_SHOT=path cargo test -p sols-core daily_quest_window -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn daily_quest_window_screenshot() {
+        use crate::config::calibration::PRESET_WINDOWED_1080;
+        use crate::platform::ocr::OcrService;
+        let Ok(path) = std::env::var("DAILY_QUEST_SHOT") else { return };
+        let img = image::open(path).unwrap().to_rgb8();
+        let ocr = OcrService::start();
+        while ocr.status() == Err("OCR is starting".to_string()) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let mut unknown = Vec::new();
+        for key in OCR_KEYS {
+            let v = PRESET_WINDOWED_1080.values.iter().find(|(k, _)| *k == key).unwrap().1;
+            let f = frame(v[2], v[3], |x, y| img.get_pixel((v[0] + x) as u32, (v[1] + y) as u32).0);
+            let raw = ocr.read(&f, OcrOptions::default()).unwrap();
+            let row = row_from(&raw, &f).unwrap();
+            let work = daily_quests::work_for(&row.title);
+            println!("{key}: OCR {:?} -> {row:?}: {}", raw.lines().collect::<Vec<_>>(), describe(&work));
+            if daily_quests::classify(&row.title).id == "unknown" {
+                unknown.push(format!("{key}: '{}'", row.title));
+            }
+        }
+        // Let the OCR thread release its WinRT engine before the test process exits.
+        drop(ocr);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(unknown.is_empty(), "not recognized: {unknown:?}");
     }
 
     /// `DAILY_SHOTS="with_prompt.png;without.png" cargo test -- --ignored`
