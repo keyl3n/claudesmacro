@@ -417,7 +417,7 @@ mod tests {
         assert_eq!(get("general.vip").kind, Kind::Bool);
         assert_eq!(get("general.vip").full_label(), "General > I own VIP");
         assert_eq!(get("general.click_delay_ms").kind, Kind::Integer);
-        assert_eq!(get("fishing.reel_seconds").kind, Kind::Number);
+        assert_eq!(get("fishing.reel_max_s").kind, Kind::Number);
         assert_eq!(get("webhook.urls").kind, Kind::List);
         assert_eq!(get("biomes.rare_biomes").kind, Kind::List);
         assert_eq!(get("biomes.per_biome.Windy.ping").kind, Kind::Ping);
@@ -451,8 +451,8 @@ mod tests {
         assert!(!new.general.vip);
         let (_, new) = set(&c, "auras.min_rarity_ping", "1,000,000").unwrap();
         assert_eq!(new.auras.min_rarity_ping, 1_000_000);
-        let (_, new) = set(&c, "fishing.reel_seconds", "7.5").unwrap();
-        assert_eq!(new.fishing.reel_seconds, 7.5);
+        let (_, new) = set(&c, "fishing.reel_max_s", "7.5").unwrap();
+        assert_eq!(new.fishing.reel_max_s, 7.5);
         let (_, new) = set(&c, "limbo.exit_biomes", "Glitched, Dreamspace").unwrap();
         assert_eq!(new.limbo.exit_biomes, vec!["Glitched", "Dreamspace"]);
         let (_, new) = set(&c, "limbo.exit_biomes", "none").unwrap();

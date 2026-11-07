@@ -12,7 +12,8 @@ A single-account macro for the Roblox game **Sol's RNG**, written in Rust: `sols
   and Rin are covered, each with its own ping.
 - **Aura roll detection**: detected from the game's auto-equip in the Roblox log. Rarities come from the wiki,
   and a ping threshold can be set.
-- **Auto-fishing** with selling at Captain Flarg (a port of FishSol v2.1 with EndSol's refinements).
+- **Auto-fishing** with selling at Captain Flarg. Before each cast it checks that the Fishing dialog is on
+  screen, then plays the reel minigame by keeping the bar's tip on the moving target zone.
 - **Limbo mode**: idles in Limbo via the Portable Crack, resets to Sol's Island when a chosen biome starts, and
   goes back afterwards.
 - **Item rules**: use set amounts of items when a biome starts, or every N minutes (with optional biome limits).
@@ -49,7 +50,8 @@ Windows).
 5. **In-game settings**:
    - Set *Auto Equip Rarity* low enough that the auras you want reported get equipped. Aura detection reads the
      equip from the log.
-   - For fishing, disable in-game notifications. White popups confuse the bite check.
+   - For fishing, the `fishing_spot` walk has to end where the game shows the Fishing dialog (with its Fish
+     button). If it doesn't, the log says so and saves a screenshot in `data/logs`.
 6. **Calibration** page: press **Test** on the groups you'll use. It moves the cursor to each point (and traces
    each region). If a point is off, press **Pick**, hover the spot in Roblox, and press **F6**. For a region,
    press F6 on its top-left corner, then on its bottom-right corner. These groups have no preset and must be
@@ -65,7 +67,8 @@ Windows).
    `jake` for quest helpers.
    - When you press Record, the macro first resets your character and aligns the camera (the same prelude it
      uses before every walk). When the status shows **RECORDING**, walk the route and press **F8** to finish.
-   - The fishing paths ship with FishSol's VIP defaults. Re-record them if they don't fit your spot.
+   - The fishing paths ship with FishSol's VIP defaults, which may not fit your server. Re-record them if the
+     log says the Fishing dialog isn't on screen after the walk.
 
 ## Hotkeys
 

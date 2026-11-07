@@ -366,17 +366,16 @@ pub struct FishingConfig {
     pub casts_before_sell: u32,
     pub sells_per_visit: u32,
     pub sell_all: bool,
-    /// FishSol "advanced detection" (bar-width threshold) instead of the plain color search.
-    pub advanced_detection: bool,
-    /// Pixels at 1920 px client width.
-    pub advanced_threshold: u32,
-    pub bar_tolerance: u8,
-    pub reel_seconds: f32,
-    /// Seconds without a bite before closing popups and recasting.
+    /// Shortest time between two clicks while reeling. Each click pushes the bar's tip right, so
+    /// clicking faster than the game shows the result overshoots the target zone.
+    pub reel_click_gap_ms: u32,
+    /// Stop reeling after this long even if the minigame still seems open (it normally closes by
+    /// itself after about 7 s).
+    pub reel_max_s: f32,
+    /// Seconds without a bite before reeling in and casting again.
     pub bite_timeout_s: u32,
     /// Seconds without a bite before resetting and walking back.
     pub pathing_failsafe_s: u32,
-    pub click_burst: u32,
 }
 
 impl Default for FishingConfig {
@@ -387,13 +386,10 @@ impl Default for FishingConfig {
             casts_before_sell: 15,
             sells_per_visit: 15,
             sell_all: true,
-            advanced_detection: false,
-            advanced_threshold: 25,
-            bar_tolerance: 12,
-            reel_seconds: 9.0,
+            reel_click_gap_ms: 70,
+            reel_max_s: 20.0,
             bite_timeout_s: 31,
             pathing_failsafe_s: 61,
-            click_burst: 2,
         }
     }
 }

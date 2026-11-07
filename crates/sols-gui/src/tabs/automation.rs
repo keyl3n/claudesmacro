@@ -202,8 +202,9 @@ pub fn fishing(app: &mut App, ui: &mut Ui) {
     section_title(ui, "Fishing");
     help(
         ui,
-        "Select Fishing as the idle activity on the General page. Disable in-game notifications (white popups confuse \
-         the bite detection). Calibrate the Fishing points first, and record or check the fishing paths.",
+        "Select Fishing as the idle activity on the General page. Calibrate the Fishing points first, and record or \
+         check the fishing paths: the 'fishing_spot' walk has to end where the Fishing dialog with its Fish button \
+         shows up. The macro checks for that dialog before every cast and says so in the log when it's missing.",
     );
     ui.checkbox(&mut c.walk_to_spot, "Walk to the spot with the 'fishing_spot' path (otherwise fish where I stand)");
     ui.checkbox(&mut c.sell_enabled, "Sell fish at Captain Flarg");
@@ -215,26 +216,20 @@ pub fn fishing(app: &mut App, ui: &mut Ui) {
         ui.label("sells per visit");
     });
     ui.checkbox(&mut c.sell_all, "Use Sell All");
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut c.advanced_detection, "Advanced detection: click when the bar is narrower than");
-        ui.add(egui::DragValue::new(&mut c.advanced_threshold).range(0..=60));
-        ui.label("px");
-    });
     egui::Grid::new("fishing_timing").num_columns(2).show(ui, |ui| {
-        ui.label("Bar color tolerance");
-        ui.add(egui::DragValue::new(&mut c.bar_tolerance).range(1..=60));
+        ui.label("Time between reel clicks (ms)")
+            .on_hover_text("Shortest gap between two clicks. The macro also waits until the screen shows a click lifting the tip before it clicks again.");
+        ui.add(egui::DragValue::new(&mut c.reel_click_gap_ms).range(20..=500));
         ui.end_row();
-        ui.label("Reel time (s)");
-        ui.add(egui::DragValue::new(&mut c.reel_seconds).range(2.0..=20.0).speed(0.1));
+        ui.label("Stop reeling after (s)")
+            .on_hover_text("Safety limit; reeling normally stops when the minigame closes.");
+        ui.add(egui::DragValue::new(&mut c.reel_max_s).range(5.0..=60.0).speed(0.1));
         ui.end_row();
         ui.label("Recast if no bite after (s)");
         ui.add(egui::DragValue::new(&mut c.bite_timeout_s).range(5..=300));
         ui.end_row();
         ui.label("Walk back to the spot if no bite after (s)");
         ui.add(egui::DragValue::new(&mut c.pathing_failsafe_s).range(10..=600));
-        ui.end_row();
-        ui.label("Clicks per burst");
-        ui.add(egui::DragValue::new(&mut c.click_burst).range(1..=5));
         ui.end_row();
     });
 }

@@ -98,9 +98,8 @@ pub const KEYS: &[CalKey] = &[
     p!("potion_close_button", "Cauldron close button", "Crafting"),
     // Fishing
     p!("fishing_click_position", "Fish / cast button", "Fishing"),
-    p!("fishing_detect_pixel", "Bite indicator pixel", "Fishing"),
-    p!("fishing_midbar_sample_pos", "Reel bar color sample", "Fishing"),
-    r!("fishing_bar_region", "Reel bar region", "Fishing"),
+    p!("fishing_detect_pixel", "Reel icon (diamond right of \"Click / Touch Screen to Reel\")", "Fishing"),
+    r!("fishing_bar_region", "Reel bar (the bar with the moving zone)", "Fishing"),
     p!("fishing_park_pos", "Mouse park point while reeling", "Fishing"),
     p!("fishing_close_button_pos", "Catch result close button", "Fishing"),
     p!("fishing_flarg_dialogue_box", "Captain Flarg dialogue box", "Fishing"),
@@ -183,10 +182,9 @@ pub const PRESET_WINDOWED_1080: Preset = Preset {
         ("potion_first_potion_slot_pos", &[1622, 359]),
         ("potion_recipe_button", &[200, 792]),
         ("potion_auto_add_button", &[406, 789]),
-        ("fishing_bar_region", &[759, 723, 407, 28]),
-        ("fishing_detect_pixel", &[1175, 803]),
+        ("fishing_bar_region", &[759, 735, 404, 20]),
+        ("fishing_detect_pixel", &[1177, 809]),
         ("fishing_click_position", &[846, 800]),
-        ("fishing_midbar_sample_pos", &[948, 732]),
         ("fishing_close_button_pos", &[1108, 337]),
         ("fishing_flarg_dialogue_box", &[795, 809]),
         ("fishing_shop_open_button", &[685, 901]),
@@ -239,10 +237,9 @@ pub const PRESET_FULLSCREEN_1080: Preset = Preset {
         ("potion_first_potion_slot_pos", &[1624, 353]),
         ("potion_recipe_button", &[212, 822]),
         ("potion_auto_add_button", &[430, 821]),
-        ("fishing_bar_region", &[758, 757, 407, 27]),
-        ("fishing_detect_pixel", &[1175, 836]),
+        ("fishing_bar_region", &[759, 762, 404, 20]),
+        ("fishing_detect_pixel", &[1177, 836]),
         ("fishing_click_position", &[850, 835]),
-        ("fishing_midbar_sample_pos", &[944, 765]),
         ("fishing_close_button_pos", &[1112, 342]),
         ("fishing_flarg_dialogue_box", &[764, 824]),
         ("fishing_shop_open_button", &[629, 942]),
@@ -461,7 +458,7 @@ mod tests {
         // Point lands where the preset says, on the second monitor.
         assert_eq!(cal.point("inventory_menu", client), Some((1920 + 33, 501)));
         let r = cal.region("fishing_bar_region", client).unwrap();
-        assert_eq!((r.x, r.y, r.w, r.h), (1920 + 759, 723, 407, 28));
+        assert_eq!((r.x, r.y, r.w, r.h), (1920 + 759, 735, 404, 20));
         // Moving the window keeps relative positions.
         let moved = Rect::new(0, 31, 1920, 1009);
         assert_eq!(cal.point("inventory_menu", moved), Some((33, 501)));

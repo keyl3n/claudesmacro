@@ -57,7 +57,7 @@ pub struct LogLine {
 }
 
 /// A quest the macro accepted on the Quest Board (saved to `data/quests.json`).
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActiveQuest {
     pub name: String,
     pub type_id: String,

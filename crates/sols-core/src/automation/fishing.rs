@@ -1,17 +1,24 @@
-//! Auto-fishing (FishSol v2.1 + EndSol `fishing.py` refinements) and selling at Captain Flarg.
+//! Auto-fishing and selling at Captain Flarg.
 //!
-//! Cycle: click the Fish button -> wait for the bite indicator (pixel turns white) -> hook ->
-//! sample the reel bar color -> for ~9 s click whenever that color is missing from a 3 px band of
-//! the bar (normal mode) or the colored run is narrower than a threshold (advanced mode) ->
-//! close the catch popup. A catch only counts if the bar was actually seen.
+//! One cast: check that the fishing dialog offers **Fish** (otherwise the walk didn't end at the
+//! water) -> click it and check that it turned into **Exit** -> wait for the reel minigame (its
+//! icon and the bar) -> click whenever the bar's tip is below the middle of the target zone, until
+//! the minigame closes -> close the result window ("Fishing Failed" / the catch), which otherwise
+//! stays open and hides the Fishing dialog. A catch counts when the progress bar reached its red
+//! line. What each of these looks like on screen is described in
+//! [`super::fishing_vision`].
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use crate::config::FishingConfig;
 use crate::config::calibration::Rect;
-use crate::platform::{capture, input};
+use crate::platform::capture::{self, Frame};
+use crate::platform::input;
 use crate::tracking::stats::Stat;
 
 use super::ctx::{Abort, Ctx, Step, fail};
+use super::fishing_vision::{self as vision, Dialog};
 use super::{paths, ui};
 
 #[derive(Default)]
@@ -19,114 +26,463 @@ pub struct FishingState {
     pub casts_since_sell: u32,
     pub ready: bool,
     pub consecutive_misses: u32,
+    /// When a diagnostic screenshot was last saved, per reason (one per reason per 30 min).
+    shots: HashMap<&'static str, Instant>,
 }
 
-/// Walk to the fishing spot (if configured); otherwise fish where the character stands.
+/// Calibrated screen positions for one cast.
+struct Spots {
+    cast: (i32, i32),
+    icon: (i32, i32),
+    bar: Rect,
+    park: (i32, i32),
+    /// The result window's X.
+    close: Option<(i32, i32)>,
+}
+
+impl Spots {
+    fn read(ctx: &mut Ctx) -> Step<Self> {
+        let cast = ctx.point("fishing_click_position")?;
+        let icon = ctx.point("fishing_detect_pixel")?;
+        let bar = ctx.region("fishing_bar_region")?;
+        let park = ctx.point_opt("fishing_park_pos").unwrap_or((bar.x + bar.w / 2, bar.y + bar.h + 120));
+        let close = ctx.point_opt("fishing_close_button_pos");
+        Ok(Self { cast, icon, bar, park, close })
+    }
+}
+
+/// Save a screenshot of Roblox into `data/logs` so a failure can be looked at later. Returns a
+/// note for the log line ("" when nothing was saved).
+fn save_shot(ctx: &mut Ctx, st: &mut FishingState, why: &'static str) -> String {
+    if st.shots.get(why).is_some_and(|t| t.elapsed() < Duration::from_secs(30 * 60)) {
+        return String::new();
+    }
+    let Some(png) = ctx.screenshot_png() else { return String::new() };
+    st.shots.insert(why, Instant::now());
+    let name = format!("fishing-{}-{why}.png", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+    let path = crate::util::data_subdir("logs").join(name);
+    match std::fs::write(&path, png) {
+        Ok(()) => format!(" Screenshot: {}", path.display()),
+        Err(_) => String::new(),
+    }
+}
+
+fn dialog(cast: (i32, i32)) -> Dialog {
+    capture::grab(vision::button_rect(cast)).map_or(Dialog::Hidden, |f| vision::button_state(&f, cast))
+}
+
+/// Poll the fishing dialog until `done` or `ms` pass; returns the last state seen.
+fn wait_dialog(ctx: &mut Ctx, cast: (i32, i32), ms: u64, done: impl Fn(Dialog) -> bool) -> Step<Dialog> {
+    let end = Instant::now() + Duration::from_millis(ms);
+    loop {
+        let d = dialog(cast);
+        if done(d) || Instant::now() >= end {
+            return Ok(d);
+        }
+        ctx.sleep_ms(100)?;
+    }
+}
+
+/// Where the result window's X is, if the window is open.
+fn result_x(close: Option<(i32, i32)>) -> Option<(i32, i32)> {
+    let close = close?;
+    capture::grab(vision::close_rect(close)).and_then(|f| vision::result_close(&f, close))
+}
+
+/// Close the fishing result window ("Fishing Failed" / the catch) if it is open. It stays open
+/// until its X is clicked, even through a character reset, and hides the Fishing dialog meanwhile.
+/// Returns whether one was closed.
+fn close_result(ctx: &mut Ctx, close: Option<(i32, i32)>) -> Step<bool> {
+    let Some((x, y)) = result_x(close) else { return Ok(false) };
+    for _ in 0..3 {
+        ctx.click_xy(x, y)?;
+        let end = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < end {
+            if result_x(close).is_none() {
+                return Ok(true);
+            }
+            ctx.sleep_ms(100)?;
+        }
+    }
+    fail("the fishing result window didn't close when its X was clicked three times")
+}
+
+/// The Fishing dialog, after closing a result window left open in front of it (e.g. by a cast that
+/// was given up). Waits up to `ms` for the dialog.
+fn find_dialog(ctx: &mut Ctx, cast: (i32, i32), close: Option<(i32, i32)>, ms: u64) -> Step<Dialog> {
+    let d = wait_dialog(ctx, cast, ms, |d| d != Dialog::Hidden)?;
+    if d == Dialog::Hidden && close_result(ctx, close)? {
+        ctx.log("Fishing: closed a fishing result window that was left open");
+        return wait_dialog(ctx, cast, 3000, |d| d != Dialog::Hidden);
+    }
+    Ok(d)
+}
+
+fn not_at_water(ctx: &Ctx, cast: (i32, i32), shot: &str) -> String {
+    let fix = if ctx.cfg.fishing.walk_to_spot {
+        "The walk didn't end at the water: record the 'fishing_spot' path again on the Paths page so it ends \
+         where the Fishing dialog shows up (the default walk comes from FishSol and may not fit)"
+    } else {
+        "Stand at the water before starting (or turn on walking to the spot)"
+    };
+    format!(
+        "the Fishing dialog with its Fish button isn't on screen at {},{}. {fix}, or check 'Fish / cast button' \
+         on the Calibration page.{shot}",
+        cast.0, cast.1
+    )
+}
+
+/// Walk to the fishing spot (if configured) and check that the Fishing dialog is there.
 pub fn setup(ctx: &mut Ctx, st: &mut FishingState) -> Step {
     ctx.require_in_game()?;
+    let close = ctx.point_opt("fishing_close_button_pos");
     if ctx.cfg.fishing.walk_to_spot {
+        // A result window left open survives the reset and would hide the dialog at the water.
+        if close_result(ctx, close)? {
+            ctx.log("Fishing: closed a fishing result window that was left open");
+        }
         ui::prelude(ctx)?;
         paths::play_named(ctx, "fishing_spot")?;
         ctx.sleep_ms(500)?;
+    } else {
+        ctx.focus()?;
     }
-    st.ready = true;
-    Ok(())
-}
-
-fn is_white(p: [u8; 3]) -> bool {
-    p.iter().all(|c| *c >= 250)
-}
-
-/// One cast + reel. Returns whether a fish was caught.
-pub fn cycle(ctx: &mut Ctx, st: &mut FishingState) -> Step<bool> {
-    let cfg = ctx.cfg.fishing.clone();
     let cast = ctx.point("fishing_click_position")?;
-    let detect = ctx.point("fishing_detect_pixel")?;
-    let mid = ctx.point("fishing_midbar_sample_pos")?;
-    let bar = ctx.region("fishing_bar_region")?;
-    let close = ctx.point("fishing_close_button_pos")?;
-    let park = ctx.point_opt("fishing_park_pos").unwrap_or((bar.x + bar.w / 2, bar.y + bar.h + 90));
-    ctx.require_in_game()?;
-    ctx.status(format!("Fishing: casting ({} since last sell)", st.casts_since_sell));
-    ctx.click_xy(cast.0, cast.1)?;
+    match find_dialog(ctx, cast, close, 3000)? {
+        Dialog::Hidden => {
+            st.ready = false;
+            let shot = save_shot(ctx, st, "no-dialog");
+            fail(not_at_water(ctx, cast, &shot))
+        }
+        d => {
+            ctx.log(format!("Fishing: at the water ({})", d.label()));
+            st.ready = true;
+            Ok(())
+        }
+    }
+}
 
-    // Wait for a bite.
+/// Click Fish and check that the button turned into Exit (the line is out).
+fn cast_line(ctx: &mut Ctx, cast: (i32, i32)) -> Step {
+    for attempt in 0..2 {
+        ctx.click_xy(cast.0, cast.1)?;
+        if wait_dialog(ctx, cast, 2500, |d| d != Dialog::Fish)? != Dialog::Fish {
+            return Ok(());
+        }
+        if attempt == 0 {
+            ctx.warn("Fishing: the Fish button didn't react to the click; clicking it again");
+        }
+    }
+    fail("clicking the Fish button did nothing twice; check 'Fish / cast button' on the Calibration page")
+}
+
+/// Wait until the reel minigame is open (its icon and its bar are both on screen).
+fn wait_bite(ctx: &mut Ctx, st: &mut FishingState, cfg: &FishingConfig, at: &Spots) -> Step<Duration> {
     let start = Instant::now();
-    let mut recast_done = false;
+    let rect = vision::reel_rect(at.icon, at.bar);
+    let mut recast = false;
+    let mut next_dialog_check = Instant::now();
+    let mut hidden_since: Option<Instant> = None;
+    let mut icon_without_bar: Option<Instant> = None;
     loop {
         ctx.checkpoint()?;
-        if capture::pixel(detect.0, detect.1).is_some_and(is_white) {
-            break;
+        if let Some(f) = capture::grab(rect)
+            && vision::reel_icon(&f, at.icon).is_some()
+        {
+            if vision::locate_bar(&f, at.bar).is_some() {
+                return Ok(start.elapsed());
+            }
+            // The icon also passes through while the box animates; only a lasting one counts.
+            if icon_without_bar.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(2) {
+                st.ready = false;
+                let shot = save_shot(ctx, st, "no-reel-bar");
+                return fail(format!(
+                    "the reel minigame opened but its bar wasn't found near 'Reel bar' (Calibration page, \
+                     Fishing group).{shot}"
+                ));
+            }
+        } else {
+            icon_without_bar = None;
         }
-        let el = start.elapsed().as_secs();
-        if el >= cfg.pathing_failsafe_s as u64 {
+        let waited = start.elapsed();
+        if waited >= Duration::from_secs(cfg.pathing_failsafe_s.max(10) as u64) {
             st.ready = false;
             st.consecutive_misses += 1;
-            return fail(format!("no bite for {el}s; resetting the fishing position"));
+            return fail(format!("no bite for {}s; walking back to the fishing spot", waited.as_secs()));
         }
-        if el >= cfg.bite_timeout_s as u64 && !recast_done {
-            ctx.warn("Fishing failsafe: no bite; closing popups and recasting");
-            ctx.click_xy(close.0, close.1)?;
-            ctx.sleep_ms(300)?;
-            ctx.click_xy(cast.0, cast.1)?;
-            recast_done = true;
-        }
-        std::thread::sleep(Duration::from_millis(4));
-    }
-
-    // Reel (not preemptible; Stop/Pause still apply).
-    let saw = ctx.critical(|ctx| {
-        ctx.status("Fishing: reeling");
-        input::click(cast.0, cast.1, Duration::from_millis(30));
-        std::thread::sleep(Duration::from_millis(180));
-        input::move_to(park.0, park.1);
-        std::thread::sleep(Duration::from_millis(50));
-        let color = capture::pixel(mid.0, mid.1).unwrap_or([255, 255, 255]);
-        let band = Rect::new(bar.x, bar.y + bar.h / 2 - 1, bar.w, 3);
-        let tol = cfg.bar_tolerance;
-        let threshold =
-            (cfg.advanced_threshold as f64 * ctx.client().map(|c| c.w).unwrap_or(1920) as f64 / 1920.0) as i32;
-        let reel_until = Instant::now() + Duration::from_secs_f32(cfg.reel_seconds.clamp(2.0, 20.0));
-        let mut saw = false;
-        while Instant::now() < reel_until {
-            ctx.checkpoint()?;
-            let Some(f) = capture::grab(band) else { continue };
-            let present = if cfg.advanced_detection {
-                match f.longest_run_on_row(1, color, tol.max(10)) {
-                    Some((_, w)) => {
-                        saw = true;
-                        w >= threshold
-                    }
-                    None => false,
+        if Instant::now() >= next_dialog_check {
+            next_dialog_check = Instant::now() + Duration::from_millis(400);
+            match dialog(at.cast) {
+                Dialog::Exit => hidden_since = None,
+                Dialog::Fish => {
+                    // The line came back without a minigame (cancelled or the fish left early).
+                    hidden_since = None;
+                    cast_line(ctx, at.cast)?;
                 }
-            } else {
-                let found = f.find_color(color, tol).is_some();
-                saw |= found;
-                found
-            };
-            if !present {
-                for _ in 0..cfg.click_burst.max(1) {
-                    input::click_here(Duration::from_millis(12));
+                Dialog::Hidden => {
+                    if hidden_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(4) {
+                        st.ready = false;
+                        let shot = save_shot(ctx, st, "dialog-gone");
+                        return fail(format!(
+                            "the Fishing dialog disappeared while waiting for a bite and no reel minigame was found: \
+                             the character moved away from the water, or 'Reel icon' / 'Reel bar' (Calibration page, \
+                             Fishing group) are far from where the minigame shows them.{shot}"
+                        ));
+                    }
                 }
             }
-            std::thread::sleep(Duration::from_millis(4));
         }
-        Ok(saw)
-    })?;
-
-    ctx.sleep_ms(1000)?;
-    for _ in 0..2 {
-        ctx.click_xy(close.0, close.1)?;
-        ctx.sleep_ms(500)?;
+        if !recast && waited >= Duration::from_secs(cfg.bite_timeout_s.max(5) as u64) {
+            recast = true;
+            ctx.warn(format!("Fishing: no bite after {}s; reeling in and casting again", waited.as_secs()));
+            if dialog(at.cast) == Dialog::Exit {
+                ctx.click_xy(at.cast.0, at.cast.1)?; // Exit
+                wait_dialog(ctx, at.cast, 3000, |d| d == Dialog::Fish)?;
+            }
+            if dialog(at.cast) == Dialog::Fish {
+                cast_line(ctx, at.cast)?;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(15));
     }
-    if saw {
+}
+
+#[derive(Default)]
+struct Reel {
+    /// Frames where the bar was read.
+    frames: u32,
+    /// Frames where the tip was inside the target zone.
+    in_zone: u32,
+    clicks: u32,
+    /// Clicks after which a frame showed the tip rise, and clicks it never visibly moved.
+    lifted: u32,
+    unseen: u32,
+    /// Highest catch progress seen and the last one (1.0 = the red line).
+    best: f32,
+    last: f32,
+    /// Captures kept for a recording (every ~100 ms) with what was read from each.
+    kept: Vec<(Frame, String)>,
+}
+
+impl Reel {
+    /// The fish is caught when the progress is at the red line as the minigame ends.
+    fn caught(&self) -> bool {
+        self.last >= 0.97
+    }
+}
+
+/// When to click while reeling. Measured: a click lifts the tip about 40 px at once and it sinks
+/// about 120 px/s. Clicking whenever the tip drops into the lower 30% of the zone lifts it into the
+/// upper part, from where it sinks back through the zone. After a click, the next one waits for a
+/// frame that shows the lift (or 150 ms): a frame captured before the game drew the click would
+/// otherwise cause a second click and throw the tip past the zone.
+struct ReelControl {
+    min_gap: Duration,
+    last_click: Option<Instant>,
+    /// Tip position when the last click went out, until a frame shows it rise.
+    waiting_from: Option<i32>,
+    /// Clicks that a frame showed lifting the tip / that never showed.
+    lifted: u32,
+    unseen: u32,
+}
+
+impl ReelControl {
+    fn new(min_gap: Duration) -> Self {
+        Self { min_gap, last_click: None, waiting_from: None, lifted: 0, unseen: 0 }
+    }
+
+    /// Whether to click now, given the latest reading.
+    fn update(&mut self, now: Instant, tip: i32, zone: (i32, i32)) -> bool {
+        if let (Some(t), Some(from)) = (self.last_click, self.waiting_from) {
+            if tip >= from + 15 {
+                self.lifted += 1;
+                self.waiting_from = None;
+            } else if now.saturating_duration_since(t) >= Duration::from_millis(150) {
+                self.unseen += 1;
+                self.waiting_from = None;
+            }
+        }
+        let (zl, zr) = zone;
+        let trigger = zl + (zr - zl) * 3 / 10;
+        let gap_ok = self.last_click.is_none_or(|t| now.saturating_duration_since(t) >= self.min_gap);
+        if tip < trigger && self.waiting_from.is_none() && gap_ok {
+            self.last_click = Some(now);
+            self.waiting_from = Some(tip);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Keep the tip on the target zone until the minigame closes (see [`ReelControl`]). With `record`,
+/// keeps a capture every ~100 ms for [`save_reel`].
+fn reel(ctx: &mut Ctx, cfg: &FishingConfig, at: &Spots, record: bool) -> Step<Reel> {
+    ctx.status("Fishing: reeling");
+    input::move_to(at.park.0, at.park.1); // the clicks below go wherever the mouse is
+    std::thread::sleep(Duration::from_millis(30));
+    let rect = vision::reel_rect(at.icon, at.bar);
+    let deadline = Instant::now() + Duration::from_secs_f32(cfg.reel_max_s.clamp(5.0, 60.0));
+    let mut control = ReelControl::new(Duration::from_millis(cfg.reel_click_gap_ms.clamp(20, 500) as u64));
+    let mut geom = None;
+    let mut gone_since: Option<Instant> = None;
+    let mut out = Reel::default();
+    let start = Instant::now();
+    let mut next_keep = start;
+    while Instant::now() < deadline {
+        ctx.checkpoint()?;
+        let Some(f) = capture::grab(rect) else {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        };
+        if vision::reel_icon(&f, at.icon).is_none() {
+            // Closed (caught or got away); allow a few odd frames before believing it.
+            if gone_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(250) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        gone_since = None;
+        // The box slides into place over the first ~0.4 s: find it on every frame.
+        geom = vision::locate_bar(&f, at.bar).or(geom);
+        let Some(g) = geom else {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        };
+        let r = vision::read_bar(&f, &g);
+        out.frames += 1;
+        if let Some(p) = r.progress {
+            out.best = out.best.max(p);
+            out.last = p;
+        }
+        let mut clicked = false;
+        if let (Some(tip), Some(zone)) = (r.tip, r.zone) {
+            if (zone.0..=zone.1).contains(&tip) {
+                out.in_zone += 1;
+            }
+            if control.update(Instant::now(), tip, zone) {
+                input::click_here(Duration::from_millis(12));
+                out.clicks += 1;
+                clicked = true;
+            }
+        }
+        if record && out.kept.len() < 150 && (clicked || Instant::now() >= next_keep) {
+            next_keep = Instant::now() + Duration::from_millis(100);
+            let line = format!(
+                "t={}ms bar={g:?} tip={:?} zone={:?} progress={:?}{}",
+                start.elapsed().as_millis(),
+                r.tip,
+                r.zone,
+                r.progress,
+                if clicked { " CLICK" } else { "" }
+            );
+            out.kept.push((f, line));
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    out.lifted = control.lifted;
+    out.unseen = control.unseen;
+    Ok(out)
+}
+
+/// Save the captures of a reel into `data/logs/fishing-reel-<time>/` (PNG per capture plus
+/// `readings.txt`). Returns a note for the log line.
+fn save_reel(reel: &Reel) -> String {
+    if reel.kept.is_empty() {
+        return String::new();
+    }
+    let dir =
+        crate::util::data_subdir("logs").join(format!("fishing-reel-{}", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+    if std::fs::create_dir_all(&dir).is_err() {
+        return String::new();
+    }
+    let mut lines = Vec::new();
+    for (i, (frame, line)) in reel.kept.iter().enumerate() {
+        let name = format!("f{i:03}.png");
+        let _ = std::fs::write(dir.join(&name), frame.to_png());
+        lines.push(format!("{name} {line} capture={:?}", frame.rect));
+    }
+    let _ = std::fs::write(dir.join("readings.txt"), lines.join("\n"));
+    format!(" Reel saved: {}", dir.display())
+}
+
+/// One cast and reel. Returns whether a fish was caught.
+pub fn cycle(ctx: &mut Ctx, st: &mut FishingState) -> Step<bool> {
+    let cfg = ctx.cfg.fishing.clone();
+    let at = Spots::read(ctx)?;
+    ctx.require_in_game()?;
+
+    // Look before clicking.
+    match find_dialog(ctx, at.cast, at.close, 4000)? {
+        Dialog::Hidden => {
+            st.ready = false;
+            let shot = save_shot(ctx, st, "no-dialog");
+            return fail(not_at_water(ctx, at.cast, &shot));
+        }
+        Dialog::Exit => {} // the line is already out
+        Dialog::Fish => {
+            ctx.status(format!("Fishing: casting ({} caught since the last sell)", st.casts_since_sell));
+            cast_line(ctx, at.cast)?;
+        }
+    }
+
+    ctx.status("Fishing: waiting for a bite");
+    let waited = wait_bite(ctx, st, &cfg, &at)?;
+    // Record the reel when a recording may be saved (one per 30 min), in case the fish gets away.
+    let record = st.shots.get("reel").is_none_or(|t| t.elapsed() >= Duration::from_secs(30 * 60));
+    let reel = ctx.critical(|ctx| reel(ctx, &cfg, &at, record))?;
+
+    let caught = reel.caught();
+    let zone_pct = (reel.in_zone * 100).checked_div(reel.frames).unwrap_or(0);
+    let saved = if caught || !record {
+        String::new()
+    } else {
+        st.shots.insert("reel", Instant::now());
+        save_reel(&reel)
+    };
+    ctx.log(format!(
+        "Fishing: {} (bite after {}s; progress {:.0}% at the end, best {:.0}%, tip on the zone {zone_pct}% of the \
+         time, {} clicks, {} of them seen lifting the tip).{saved}",
+        if caught { "caught a fish" } else { "the fish got away" },
+        waited.as_secs(),
+        (reel.last * 100.0).min(100.0),
+        (reel.best * 100.0).min(100.0),
+        reel.clicks,
+        reel.lifted,
+    ));
+    if reel.clicks >= 4 && reel.lifted == 0 {
+        ctx.warn(format!(
+            "Fishing: none of the {} reel clicks moved the bar. The clicks go to 'Mouse park point while reeling' \
+             ({},{}); move that point to an empty spot in the game world (Calibration page, Fishing group).",
+            reel.clicks, at.park.0, at.park.1
+        ));
+    }
+    if caught {
         st.casts_since_sell += 1;
         st.consecutive_misses = 0;
         ctx.stat(Stat::FishCaught(1));
     } else {
-        ctx.log("Fishing: no reel bar seen this cast (not counted)");
+        st.consecutive_misses += 1;
     }
-    Ok(saw)
+
+    // The result window opens a moment after the minigame and stays until its X is clicked.
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut closed = false;
+    while !closed && Instant::now() < end && dialog(at.cast) != Dialog::Fish {
+        closed = close_result(ctx, at.close)?;
+        if !closed {
+            ctx.sleep_ms(100)?;
+        }
+    }
+    if wait_dialog(ctx, at.cast, 2500, |d| d == Dialog::Fish)? != Dialog::Fish
+        && let Some((x, y)) = at.close
+    {
+        // Something still covers the dialog: click where the X is calibrated, as a last resort.
+        ctx.click_xy(x, y)?;
+        wait_dialog(ctx, at.cast, 2500, |d| d == Dialog::Fish)?;
+    }
+    Ok(caught)
 }
 
 /// Reset, walk to Captain Flarg, sell, walk back.
@@ -194,4 +550,101 @@ pub fn sell_trip(ctx: &mut Ctx, st: &mut FishingState) -> Step {
     ctx.sleep_ms(500)?;
     ctx.moved = false;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Plays the reel minigame as measured against [`ReelControl`] reading frames that are a game
+    /// frame late, and returns the share of game frames with the tip inside the zone. Measured on
+    /// recordings: the tip sinks 120 px/s and a click lifts it `lift` px once the game draws it; the
+    /// zone is 64 px wide, sits nearly still about 3/4 of the time and moves in bursts of up to
+    /// ~365 px/s. A person reeling by hand kept the tip on the zone 84% of the time and caught both fish.
+    fn simulate(lift: f64, seed: u64) -> f64 {
+        let (left, right) = (759.0, 1162.0);
+        let t0 = Instant::now();
+        let mut control = ReelControl::new(Duration::from_millis(70));
+        let mut rng = seed;
+        let mut rand = move || {
+            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (rng >> 33) as f64 / (1u64 << 31) as f64
+        };
+        let (mut tip, mut zone, mut target): (f64, f64, f64) = (959.0, 927.0, 927.0);
+        let mut rest = 0.5;
+        let mut shown = (tip, zone); // what the last drawn frame shows
+        let mut seen = shown; // what a capture sees (one game frame late)
+        let mut clicks: Vec<f64> = Vec::new(); // when clicks reach the game
+        let (mut inside, mut frames) = (0, 0);
+        let step = 0.002; // controller loop every 2 ms
+        let mut next_draw = 0.0;
+        let mut t = 0.0;
+        while t < 6.5 {
+            if t >= next_draw {
+                // One game frame (60 fps).
+                let dt = 1.0 / 60.0;
+                tip -= 120.0 * dt;
+                for _ in clicks.iter().filter(|&&c| c <= t) {
+                    tip += lift;
+                }
+                clicks.retain(|&c| c > t);
+                tip = tip.clamp(left, right);
+                // Rest, then ease towards a spot up to 160 px away (at most 350 px/s).
+                if (zone - target).abs() < 1.0 {
+                    rest -= dt;
+                    if rest <= 0.0 {
+                        target = (zone + (rand() - 0.5) * 320.0).clamp(left, right - 64.0);
+                        rest = 0.3 + rand() * 0.8;
+                    }
+                }
+                zone += ((target - zone) * 6.0 * dt).clamp(-350.0 * dt, 350.0 * dt);
+                frames += 1;
+                if tip >= zone && tip <= zone + 64.0 {
+                    inside += 1;
+                }
+                seen = shown;
+                shown = (tip, zone);
+                next_draw += dt;
+            }
+            let now = t0 + Duration::from_secs_f64(t);
+            if control.update(now, seen.0 as i32, (seen.1 as i32, seen.1 as i32 + 64)) {
+                clicks.push(t + 0.010); // input reaches the game 10 ms later
+            }
+            t += step;
+        }
+        inside as f64 / frames as f64
+    }
+
+    #[test]
+    fn reel_control_keeps_the_tip_on_the_zone() {
+        for seed in 1..=5 {
+            let share = simulate(40.0, seed);
+            assert!(share >= 0.85, "seed {seed}: tip on the zone {:.0}% of the time", share * 100.0);
+        }
+        // A weaker or stronger rod (or a misjudged lift) still mostly works.
+        for lift in [28.0, 52.0] {
+            let share = simulate(lift, 7);
+            assert!(share >= 0.7, "lift {lift}: tip on the zone {:.0}% of the time", share * 100.0);
+        }
+    }
+
+    #[test]
+    fn reel_control_waits_for_a_click_to_show() {
+        let t0 = Instant::now();
+        let ms = |v: u64| t0 + Duration::from_millis(v);
+        let mut c = ReelControl::new(Duration::from_millis(20));
+        assert!(c.update(ms(0), 900, (950, 1014)));
+        // The next frames still show the old position: no second click.
+        assert!(!c.update(ms(30), 898, (950, 1014)));
+        assert!(!c.update(ms(60), 896, (950, 1014)));
+        // The lift shows: click again while still below the zone.
+        assert!(c.update(ms(80), 935, (950, 1014)));
+        // In the zone's upper part: no click.
+        assert!(!c.update(ms(200), 990, (950, 1014)));
+        // Never shown (click lost): try again after 150 ms.
+        let mut c = ReelControl::new(Duration::from_millis(20));
+        assert!(c.update(ms(0), 900, (950, 1014)));
+        assert!(!c.update(ms(140), 885, (950, 1014)));
+        assert!(c.update(ms(160), 883, (950, 1014)));
+    }
 }

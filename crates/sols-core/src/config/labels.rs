@@ -40,6 +40,8 @@ const LABELS: &[(&str, &str)] = &[
     ("jobs", "Craft"),
     ("pick", "Calibration pick"),
     ("record_stop", "Stop path recording"),
+    ("reel_click_gap_ms", "Time between reel clicks (ms)"),
+    ("reel_max_s", "Stop reeling after (s)"),
 ];
 
 /// `every_min` -> "Every (min)", `unequip_before_paths` -> "Unequip before paths". Keys that are

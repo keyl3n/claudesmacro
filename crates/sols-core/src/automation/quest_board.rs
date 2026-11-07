@@ -3,7 +3,9 @@
 //! fishing / resonance handlers can complete them. Quests that can't be done yet (missing setup,
 //! tier filter, unreadable name) are left on the board for a later visit, never dismissed.
 //! At most [`MAX_ACTIVE`] quests are held at once; accepted ones still unfinished after
-//! [`QUEST_EXPIRE_S`] (24h) are dismissed on the next visit.
+//! [`QUEST_EXPIRE_S`] (24h) are dismissed on the next visit. A slot only counts as an accepted
+//! quest when it shows a Claim button, and after a visit that read every slot, tracked quests the
+//! board no longer shows as accepted (claimed or dismissed by hand) stop being tracked.
 
 use crate::config::calibration::Rect;
 use crate::data::quests::{self, QuestAction, QuestHandler};
@@ -136,11 +138,27 @@ fn same_quest(q: &ActiveQuest, name: &str) -> bool {
     q.name.eq_ignore_ascii_case(name) || fuzzy::contains_fuzzy(&q.name, name, 0.85)
 }
 
-/// Stop tracking a quest (claimed or dismissed).
+/// Stop tracking a quest (claimed or dismissed). Removes one entry: the board can show the same
+/// quest name more than once.
 fn forget(ctx: &Ctx, name: &str) {
     let mut st = ctx.shared.state.write();
-    st.active_quests.retain(|q| !same_quest(q, name));
+    if let Some(i) = st.active_quests.iter().position(|q| same_quest(q, name)) {
+        st.active_quests.remove(i);
+    }
     save_active(&st.active_quests);
+}
+
+/// Take the tracked quest that a board slot showing `name` with a Claim button is.
+fn take_match(unmatched: &mut Vec<ActiveQuest>, name: &str) -> Option<ActiveQuest> {
+    let i = unmatched.iter().position(|q| same_quest(q, name))?;
+    Some(unmatched.remove(i))
+}
+
+/// Tracked quests to stop tracking after a visit, from those no board slot showed as accepted.
+/// When every slot was read, they're no longer accepted (claimed or dismissed by hand). When a
+/// slot couldn't be read the quest may be in it, so only the expired ones go.
+fn gone_quests(unmatched: Vec<ActiveQuest>, all_read: bool, now: i64) -> Vec<ActiveQuest> {
+    unmatched.into_iter().filter(|q| all_read || now - q.accepted_at >= QUEST_EXPIRE_S).collect()
 }
 
 fn path_ready(ctx: &Ctx, slot: &str) -> bool {
@@ -267,26 +285,41 @@ pub fn run(ctx: &mut Ctx) -> Step {
     Ok(())
 }
 
-/// Go through the 5 board slots: claim, expire, dismiss, accept or leave each quest.
+/// Go through the 5 board slots: claim, expire, dismiss, accept or leave each quest, then stop
+/// tracking the quests the board no longer shows as accepted.
 fn work_board(ctx: &mut Ctx, summary: &mut Vec<String>) -> Step {
     let mut left = Vec::new();
-    let mut seen = Vec::new();
+    // Tracked quests not matched to an accepted slot yet, and the ones confirmed on this visit.
+    let mut unmatched: Vec<ActiveQuest> = ctx.shared.state.read().active_quests.clone();
+    let mut held = 0usize;
+    // Every slot's quest name was read and recognized (so a tracked quest can't hide in a slot).
+    let mut all_read = true;
     for slot in 1..=5 {
         ctx.status(format!("Quest board: slot {slot}/5"));
         let (name, raw) = read_name(ctx)?;
         if name.is_empty() {
+            all_read = false;
             ctx.log(format!("Quest board slot {slot}: OCR read nothing (check the OCR region)"));
         } else {
+            if quests::classify(&name).id == quests::UNKNOWN.id {
+                all_read = false;
+            }
             let raw = raw.split_whitespace().collect::<Vec<_>>().join(" ");
             if raw != name {
                 ctx.log(format!("Quest board slot {slot}: OCR read '{raw}' -> '{name}'"));
             }
-            seen.push(name.clone());
-            let claim = claim_state(ctx);
+            let mut claim = claim_state(ctx);
+            // A tracked quest's name without a Claim button: read the button once more before
+            // treating the slot as a new quest (greyed Claim text is faint).
+            if claim == ClaimState::Absent && unmatched.iter().any(|q| same_quest(q, &name)) {
+                ctx.sleep_ms(300)?;
+                claim = claim_state(ctx);
+            }
             let mut claimed = false;
             if claim == ClaimState::Ready && ctx.has_key("quest_board_claim_button") {
                 if try_claim(ctx, &name)? {
                     claimed = true;
+                    take_match(&mut unmatched, &name);
                     ctx.stat(Stat::QuestClaimed);
                     forget(ctx, &name);
                     summary.push(format!("claimed '{name}'"));
@@ -297,28 +330,29 @@ fn work_board(ctx: &mut Ctx, summary: &mut Vec<String>) -> Step {
                 }
             }
             let now = unix_now();
-            let mut tracked = ctx.shared.state.read().active_quests.iter().find(|q| same_quest(q, &name)).cloned();
-            // A Claim button (greyed or not) means the quest is already accepted. If the macro
-            // isn't tracking it (accepted by hand, or tracking was lost), track it from now on
-            // instead of trying to accept it again.
-            if !claimed && tracked.is_none() && claim != ClaimState::Absent {
-                let qt = quests::classify(&name);
-                let q = ActiveQuest {
-                    name: name.clone(),
-                    type_id: qt.id.to_string(),
-                    biome: quests::quest_biome(&name),
-                    accepted_at: now,
-                };
-                ctx.log(format!("Quest board slot {slot}: '{name}' is already accepted -> tracking it"));
-                let mut st = ctx.shared.state.write();
-                st.active_quests.push(q.clone());
-                save_active(&st.active_quests);
-                drop(st);
-                tracked = Some(q);
-            }
             if claimed {
                 // done with this slot
-            } else if let Some(q) = tracked {
+            } else if claim != ClaimState::Absent {
+                // A Claim button (greyed or not) means this quest is accepted. If the macro isn't
+                // tracking it (accepted by hand, or tracking was lost), track it from now on
+                // instead of trying to accept it again.
+                let q = match take_match(&mut unmatched, &name) {
+                    Some(q) => q,
+                    None => {
+                        let qt = quests::classify(&name);
+                        let q = ActiveQuest {
+                            name: name.clone(),
+                            type_id: qt.id.to_string(),
+                            biome: quests::quest_biome(&name),
+                            accepted_at: now,
+                        };
+                        ctx.log(format!("Quest board slot {slot}: '{name}' is already accepted -> tracking it"));
+                        let mut st = ctx.shared.state.write();
+                        st.active_quests.push(q.clone());
+                        save_active(&st.active_quests);
+                        q
+                    }
+                };
                 let age = now - q.accepted_at;
                 if age >= QUEST_EXPIRE_S {
                     ctx.log(format!(
@@ -330,14 +364,18 @@ fn work_board(ctx: &mut Ctx, summary: &mut Vec<String>) -> Step {
                     forget(ctx, &name);
                     summary.push(format!("dismissed '{name}' (not completed within 24h)"));
                 } else {
+                    held += 1;
                     ctx.log(format!(
                         "Quest board slot {slot}: '{name}' in progress ({} left before it is dismissed)",
                         fmt_duration((QUEST_EXPIRE_S - age) as u64)
                     ));
                 }
             } else {
+                // Not accepted: a quest to decide on, even when a tracked quest has the same name
+                // (that one shows a Claim button in its own slot).
                 let (mut action, qt, mut why) = decide(ctx, &name);
-                if action == Decision::Accept && ctx.shared.state.read().active_quests.len() >= MAX_ACTIVE {
+                // Tracked quests not seen yet may still be in later slots, so they count too.
+                if action == Decision::Accept && held + unmatched.len() >= MAX_ACTIVE {
                     action = Decision::Leave;
                     why = format!("{}: already {MAX_ACTIVE} quests accepted -> leaving it for later", qt.label);
                 }
@@ -346,6 +384,7 @@ fn work_board(ctx: &mut Ctx, summary: &mut Vec<String>) -> Step {
                     Decision::Accept => {
                         ctx.click_key("quest_board_accept_button")?;
                         ctx.stat(Stat::QuestAccepted);
+                        held += 1;
                         let mut st = ctx.shared.state.write();
                         st.active_quests.push(ActiveQuest {
                             name: name.clone(),
@@ -372,19 +411,24 @@ fn work_board(ctx: &mut Ctx, summary: &mut Vec<String>) -> Step {
         ctx.click_key("quest_board_right_arrow")?;
         ctx.sleep_ms(700)?;
     }
-    // Expired quests that weren't on the board are gone already (claimed or dismissed by hand);
-    // stop tracking them so they don't hold one of the 3 slots forever.
-    {
-        let now = unix_now();
+    // Tracked quests the board didn't show as accepted were claimed or dismissed (by hand, or by
+    // a visit that was cut short): stop tracking them, so they don't hold one of the 3 slots or
+    // get more Delivery trips.
+    let gone = gone_quests(unmatched, all_read, unix_now());
+    if !gone.is_empty() {
         let mut st = ctx.shared.state.write();
-        let before = st.active_quests.len();
-        st.active_quests.retain(|q| now - q.accepted_at < QUEST_EXPIRE_S || seen.iter().any(|n| same_quest(q, n)));
-        let removed = before - st.active_quests.len();
-        if removed > 0 {
-            save_active(&st.active_quests);
-            drop(st);
-            ctx.log(format!("Quest board: stopped tracking {removed} expired quest(s) that were not on the board"));
+        for q in &gone {
+            if let Some(i) = st.active_quests.iter().position(|t| t == q) {
+                st.active_quests.remove(i);
+            }
         }
+        save_active(&st.active_quests);
+        drop(st);
+        let list = gone.iter().map(|q| format!("'{}'", q.name)).collect::<Vec<_>>().join(", ");
+        ctx.log(format!(
+            "Quest board: stopped tracking {list}: no longer accepted on the board (claimed or dismissed)"
+        ));
+        summary.push(format!("no longer accepted: {list}"));
     }
     if !left.is_empty() {
         let list = left.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(", ");
@@ -510,6 +554,35 @@ mod tests {
         assert!(same_quest(&q, "river angler"));
         assert!(same_quest(&q, "Rlver Angler"));
         assert!(!same_quest(&q, "Basic Hunt"));
+    }
+
+    fn quest(name: &str, accepted_at: i64) -> ActiveQuest {
+        ActiveQuest { name: name.into(), type_id: "delivery".into(), biome: None, accepted_at }
+    }
+
+    /// The board on 2026-11-07 23:59: "Delivery V" (handed in and claimed by hand) is gone, one
+    /// accepted "Delivery III" and three new ones with the same name are shown.
+    #[test]
+    fn quests_no_longer_on_the_board_stop_being_tracked() {
+        let now = 1_000_000;
+        let tracked = vec![quest("Delivery V", now - 3 * 3600), quest("Delivery III", now - 600)];
+        let mut unmatched = tracked.clone();
+        // Slot 1 has a Claim button: it is the tracked Delivery III. Slots 3-5 have none.
+        assert_eq!(take_match(&mut unmatched, "Delivery III"), Some(tracked[1].clone()));
+        let gone = gone_quests(unmatched.clone(), true, now);
+        assert_eq!(gone, vec![tracked[0].clone()]);
+        // A slot that couldn't be read may hold it: only expired quests go then.
+        assert!(gone_quests(unmatched.clone(), false, now).is_empty());
+        assert_eq!(gone_quests(unmatched, false, now + QUEST_EXPIRE_S), vec![tracked[0].clone()]);
+    }
+
+    #[test]
+    fn take_match_takes_one_quest_per_slot() {
+        let mut unmatched = vec![quest("Delivery III", 1), quest("Delivery III", 2), quest("Basic Hunt", 3)];
+        assert_eq!(take_match(&mut unmatched, "Delivery III").map(|q| q.accepted_at), Some(1));
+        assert_eq!(take_match(&mut unmatched, "delivery iii").map(|q| q.accepted_at), Some(2));
+        assert_eq!(take_match(&mut unmatched, "Delivery III"), None);
+        assert_eq!(unmatched.len(), 1);
     }
 
     #[test]

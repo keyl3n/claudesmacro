@@ -1,6 +1,6 @@
 //! Shared in-game UI flows (EndSol / FishSol sequences on top of calibrated points).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::config::calibration::{CalKind, key_info};
 use crate::platform::fuzzy;
@@ -101,7 +101,11 @@ pub fn prelude(ctx: &mut Ctx) -> Step {
     ctx.require_in_game()?;
     ctx.focus()?;
     if ctx.cfg.general.unequip_before_paths {
-        unequip_aura(ctx)?;
+        // A failed unequip shouldn't stop the walk (Stop/Pause still do).
+        match unequip_aura(ctx) {
+            Err(super::ctx::Abort::Failed(m)) => ctx.warn(format!("Could not unequip the aura: {m} (walking anyway)")),
+            other => other?,
+        }
     }
     reset_character(ctx)?;
     close_chat(ctx)?;
@@ -117,7 +121,7 @@ fn aura_is_none(ctx: &Ctx) -> Option<bool> {
 /// Zoom the camera out a little over the middle of the screen. In first person Roblox locks the
 /// cursor to the centre, so every click on a menu would land in the middle of the screen instead.
 /// Wheel-down only ever zooms out, so this can never put the camera into first person.
-fn leave_first_person(ctx: &mut Ctx) -> Step {
+pub(super) fn leave_first_person(ctx: &mut Ctx) -> Step {
     let c = ctx.client()?;
     let (cx, cy) = c.center();
     input::smooth_move_to(cx, cy, 4, Duration::from_millis(40));
@@ -125,48 +129,15 @@ fn leave_first_person(ctx: &mut Ctx) -> Step {
     ctx.sleep_ms(250)
 }
 
-/// Unequip the current aura (aura storage -> first slot -> Equip/Unequip), verified via the RPC.
+/// Unequip the current aura through the Aura Storage, checking its Equip/Unequip button (see
+/// [`super::aura_storage`]). Skipped when the game's status already says no aura is equipped.
+/// No mouse wheel inside the storage: when its list can't scroll any further Roblox hands the
+/// wheel to the camera, which zooms into first person and sends every click to the screen centre.
 pub fn unequip_aura(ctx: &mut Ctx) -> Step {
     if aura_is_none(ctx) == Some(true) {
         return Ok(());
     }
-    for key in ["aura_menu", "first_aura_slot_pos", "equip_aura_button", "aura_close_button"] {
-        if !ctx.has_key(key) {
-            return fail(format!("aura unequip needs '{key}' calibrated"));
-        }
-    }
-    ctx.require_in_game()?;
-    ctx.focus()?;
-    ctx.status("Unequipping aura");
-    for attempt in 0..2 {
-        leave_first_person(ctx)?;
-        ctx.click_key("aura_menu")?;
-        ctx.sleep_ms(800)?;
-        // No mouse wheel in here: the storage opens at the top (equipped aura first), and when the
-        // list cannot scroll any further Roblox hands the wheel to the camera, which zoomed into
-        // first person and then sent every following click (and the zoom-out) into the list.
-        let (sx, sy) = ctx.point("first_aura_slot_pos")?;
-        ctx.click_xy(sx, sy)?;
-        ctx.sleep_ms(400)?;
-        ctx.click_key("equip_aura_button")?;
-        ctx.sleep_ms(900)?;
-        ctx.click_key("aura_close_button")?;
-        ctx.shared.state.write().macro_unequip_at = Some(Instant::now());
-        // Verify with the RPC (Equipped _None_), up to 4 s.
-        let deadline = Instant::now() + Duration::from_secs(4);
-        while Instant::now() < deadline {
-            if aura_is_none(ctx) == Some(true) {
-                ctx.log("Aura unequipped");
-                return Ok(());
-            }
-            ctx.sleep_ms(250)?;
-        }
-        if attempt == 0 {
-            ctx.warn("Aura still equipped after unequip; retrying once");
-        }
-    }
-    ctx.warn("Could not verify the aura was unequipped (continuing)");
-    Ok(())
+    super::aura_storage::unequip(ctx)
 }
 
 /// Open the inventory, search `item`, verify the first slot by OCR, set `amount`, press Use.
