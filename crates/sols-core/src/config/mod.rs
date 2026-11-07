@@ -102,7 +102,11 @@ impl Default for GeneralConfig {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct WebhookConfig {
-    pub url: String,
+    /// Every message is sent to each of these webhooks.
+    pub urls: Vec<String>,
+    /// The single URL of configs before v0.3.1; moved into `urls` by [`Config::normalize`].
+    #[serde(rename = "url", skip_serializing_if = "String::is_empty")]
+    pub legacy_url: String,
     /// Macro started/stopped, disconnects, relaunches, task results.
     pub status_messages: bool,
     /// Attach a screenshot of Roblox when a rare biome starts.
@@ -113,7 +117,13 @@ pub struct WebhookConfig {
 
 impl Default for WebhookConfig {
     fn default() -> Self {
-        Self { url: String::new(), status_messages: true, screenshot_rare_biomes: false, stats_every_min: 0 }
+        Self {
+            urls: Vec::new(),
+            legacy_url: String::new(),
+            status_messages: true,
+            screenshot_rare_biomes: false,
+            stats_every_min: 0,
+        }
     }
 }
 
@@ -645,6 +655,11 @@ impl Config {
     /// Make sure every biome / merchant / quest type / path slot has an entry, so editing UIs never
     /// have to insert defaults (which would look like unsaved changes).
     pub fn normalize(&mut self) {
+        // Configs before v0.3.1 had one webhook URL.
+        let legacy = std::mem::take(&mut self.webhook.legacy_url);
+        if !legacy.trim().is_empty() && !self.webhook.urls.iter().any(|u| u.trim() == legacy.trim()) {
+            self.webhook.urls.insert(0, legacy.trim().to_string());
+        }
         // Drop settings for biomes that are no longer in the table (e.g. removed entries).
         self.biomes.per_biome.retain(|name, _| biomes::BIOMES.iter().any(|b| b.name == name.as_str()));
         for b in biomes::BIOMES {
@@ -674,14 +689,15 @@ impl Config {
     /// Problems that should be shown to the user (not fatal).
     pub fn validate(&self) -> Vec<String> {
         let mut out = Vec::new();
-        let url = self.webhook.url.trim();
-        if !url.is_empty()
-            && !(url.starts_with("https://discord.com/api/webhooks/")
-                || url.starts_with("https://discordapp.com/api/webhooks/")
-                || url.starts_with("https://ptb.discord.com/api/webhooks/")
-                || url.starts_with("https://canary.discord.com/api/webhooks/"))
-        {
-            out.push("Webhook URL does not look like a Discord webhook URL.".into());
+        for (i, url) in self.webhook.urls.iter().map(|u| u.trim()).enumerate() {
+            if !url.is_empty()
+                && !(url.starts_with("https://discord.com/api/webhooks/")
+                    || url.starts_with("https://discordapp.com/api/webhooks/")
+                    || url.starts_with("https://ptb.discord.com/api/webhooks/")
+                    || url.starts_with("https://canary.discord.com/api/webhooks/"))
+            {
+                out.push(format!("Webhook #{} does not look like a Discord webhook URL.", i + 1));
+            }
         }
         let link = self.general.private_server_link.trim();
         if !link.is_empty() && crate::roblox::links::parse_link(link).is_none() {
@@ -726,10 +742,23 @@ mod tests {
         let back: Config = serde_json::from_str(&json).unwrap();
         assert_eq!(cfg, back);
         // Old/partial configs load with defaults.
-        let partial: Config = serde_json::from_str(r#"{"webhook":{"url":"x"}}"#).unwrap();
-        assert_eq!(partial.webhook.url, "x");
+        let partial: Config = serde_json::from_str(r#"{"webhook":{"status_messages":true}}"#).unwrap();
+        assert!(partial.webhook.urls.is_empty());
         assert!(partial.webhook.status_messages);
         assert_eq!(partial.fishing.casts_before_sell, 15);
+    }
+
+    #[test]
+    fn single_webhook_url_migrates() {
+        let mut cfg: Config = serde_json::from_str(r#"{"webhook":{"url":" https://a "}}"#).unwrap();
+        cfg.normalize();
+        assert_eq!(cfg.webhook.urls, vec!["https://a"]);
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(!json.contains(r#""url":"#), "old field is not written back");
+        // Loading the migrated config again does not duplicate it.
+        let mut again: Config = serde_json::from_str(&json).unwrap();
+        again.normalize();
+        assert_eq!(again.webhook.urls, vec!["https://a"]);
     }
 
     #[test]

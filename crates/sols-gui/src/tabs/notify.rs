@@ -8,18 +8,36 @@ use crate::widgets::{biome_checklist, csv_editor, help, ping_editor, section_tit
 
 pub fn webhook(app: &mut App, ui: &mut Ui) {
     let c = &mut app.draft.webhook;
-    section_title(ui, "Discord webhook");
-    ui.label("Webhook URL");
-    ui.add(
-        egui::TextEdit::singleline(&mut c.url)
-            .desired_width(f32::INFINITY)
-            .hint_text("https://discord.com/api/webhooks/..."),
-    );
+    section_title(ui, "Discord webhooks");
+    help(ui, "Every message is sent to each webhook, so you can post to several channels or servers.");
+    let mut remove = None;
+    for (i, url) in c.urls.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label(format!("#{}", i + 1));
+            ui.add(
+                egui::TextEdit::singleline(url)
+                    .desired_width(ui.available_width() - 80.0)
+                    .hint_text("https://discord.com/api/webhooks/..."),
+            );
+            if ui.button("Remove").clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        c.urls.remove(i);
+    }
+    if c.urls.is_empty() {
+        ui.weak("No webhooks yet.");
+    }
     ui.horizontal(|ui| {
+        if ui.button("Add webhook").clicked() {
+            c.urls.push(String::new());
+        }
         if ui.button("Send test message").clicked() {
             app.engine.test_webhook();
         }
-        help(ui, "Uses the saved URL: press Save settings first.");
+        help(ui, "The test goes to every saved webhook: press Save settings first.");
     });
     ui.add_space(6.0);
     ui.checkbox(&mut c.status_messages, "Status messages (start/stop, disconnects, relaunches, task results)");

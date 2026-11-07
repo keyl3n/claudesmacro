@@ -1,3 +1,9 @@
+## v0.3.1
+- You can now set more than one webhook. On the **Webhook** page, **Add webhook** adds another URL and **Remove** deletes one. Every message (biomes, merchants, auras, status messages, stats) is sent to each webhook, so you can post to several channels or servers at once
+- **Send test message** now tests every saved webhook and says which ones failed
+- Your existing webhook URL is moved into the new list automatically the first time v0.3.1 loads your settings
+- In Discord, `/settings set` changes the whole list (comma-separated URLs). The URLs stay masked in Discord and in **Show changes**
+
 ## v0.3.0
 - Added an optional **Discord bot** for controlling the macro from Discord with slash commands (Notifications > **Discord bot**, off by default). The bot runs inside ClaudesMacro and connects out to Discord, so no ports need to be opened. Its replies are embeds in the same style as the webhook messages. Commands:
   - `/status`: what the macro is doing (Roblox state, biome, aura, current task, accepted quests, recent events), optionally with a screenshot

@@ -43,7 +43,8 @@ Windows).
    window automatically. This works on either monitor.
 2. **General** page: paste your **private server link** (a share link or a `privateServerLinkCode` link) and
    pick the **idle activity**: stay put, Fishing, or Limbo.
-3. **Webhook** page: paste the webhook URL, press **Save settings**, then **Send test message**.
+3. **Webhook** page: paste the webhook URL (**Add webhook** adds more; every message goes to each of them),
+   press **Save settings**, then **Send test message**.
 4. **Biomes / Merchants / Auras** pages: choose what gets posted and who gets pinged.
 5. **In-game settings**:
    - Set *Auto Equip Rarity* low enough that the auras you want reported get equipped. Aura detection reads the

@@ -182,6 +182,9 @@ fn walk(
             let path = keys.join(".");
             let show = |v: &Value| match v {
                 Value::String(s) if labels::is_secret(&path) => labels::mask_secret(s),
+                Value::Array(a) if labels::is_secret(&path) && !a.is_empty() => {
+                    a.iter().filter_map(Value::as_str).map(labels::mask_secret).collect::<Vec<_>>().join(", ")
+                }
                 v => fmt_value(v),
             };
             out.push(Change { label: join_labels(labels), old: old.map(show), new: new.map(show), path })

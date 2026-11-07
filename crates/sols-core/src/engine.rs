@@ -220,9 +220,10 @@ impl Shared {
     }
 
     fn webhook_send(&self, payload: serde_json::Value, png: Option<Vec<u8>>) {
-        let url = self.config.load().webhook.url.clone();
         let file = png.map(|bytes| Attachment { name: "screenshot.png".into(), bytes });
-        self.webhook.send(&url, payload, file);
+        for url in &self.config.load().webhook.urls {
+            self.webhook.send(url, payload.clone(), file.clone());
+        }
     }
 
     pub fn send_status(&self, title: &str, desc: &str, color: u32, png: Option<Vec<u8>>) {
@@ -408,16 +409,39 @@ impl Engine {
     pub fn test_webhook(&self) {
         let s = self.shared.clone();
         std::thread::spawn(move || {
-            let url = s.config.load().webhook.url.clone();
+            let urls: Vec<String> =
+                s.config.load().webhook.urls.iter().filter(|u| !u.trim().is_empty()).cloned().collect();
+            if urls.is_empty() {
+                s.notice("Webhook test failed: no webhook URL saved.");
+                return;
+            }
             let payload = messages::status(
                 "Webhook test",
                 &format!("{} is connected. Biome, merchant and aura messages will appear here.", crate::APP_NAME),
                 STATUS_GREEN,
                 false,
             );
-            match s.webhook.send_and_wait(&url, payload, None, Duration::from_secs(30)) {
-                Ok(()) => s.notice("Webhook test sent."),
-                Err(e) => s.notice(format!("Webhook test failed: {e}")),
+            // Queue them all at once (the webhook thread sends them in order), then collect the results.
+            let waits: Vec<_> = urls
+                .iter()
+                .map(|url| {
+                    let (s, url, payload) = (s.clone(), url.clone(), payload.clone());
+                    std::thread::spawn(move || s.webhook.send_and_wait(&url, payload, None, Duration::from_secs(60)))
+                })
+                .collect();
+            let failed: Vec<String> = waits
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, h)| match h.join() {
+                    Ok(Ok(())) => None,
+                    Ok(Err(e)) => Some(format!("#{}: {e}", i + 1)),
+                    Err(_) => Some(format!("#{}: internal error", i + 1)),
+                })
+                .collect();
+            match (failed.len(), urls.len()) {
+                (0, 1) => s.notice("Webhook test sent."),
+                (0, n) => s.notice(format!("Webhook test sent to all {n} webhooks.")),
+                (f, n) => s.notice(format!("Webhook test failed for {f} of {n}: {}", failed.join("; "))),
             }
         });
     }

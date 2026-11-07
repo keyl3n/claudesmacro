@@ -62,6 +62,7 @@ pub fn human(key: &str) -> String {
             "afk" => "AFK",
             "vip" => "VIP",
             "url" => "URL",
+            "urls" => "URLs",
             "id" => "ID",
             "ids" => "IDs",
             _ => w,
@@ -110,14 +111,14 @@ pub fn fmt_value(v: &Value) -> String {
 /// Settings that are never shown in full (dot-separated JSON path): anyone who has them can post
 /// as the webhook / log in as the bot.
 pub fn is_secret(path: &str) -> bool {
-    matches!(path, "bot.token" | "webhook.url")
+    matches!(path, "bot.token" | "webhook.urls")
 }
 
 /// A copy of the config with the secrets masked, for showing it on screen.
 pub fn masked(cfg: &crate::config::Config) -> crate::config::Config {
     let mut c = cfg.clone();
     c.bot.token = mask_secret(&c.bot.token);
-    c.webhook.url = mask_secret(&c.webhook.url);
+    c.webhook.urls = c.webhook.urls.iter().map(|u| mask_secret(u)).collect();
     c
 }
 
@@ -141,6 +142,7 @@ mod tests {
         assert_eq!(human("reenter_delay_s"), "Reenter delay (s)");
         assert_eq!(human("Glitched"), "Glitched");
         assert_eq!(human("asset_ids"), "Asset IDs");
+        assert_eq!(human("urls"), "URLs");
         assert_eq!(human("ignore_after_user_input_s"), "Ignore after user input (s)");
         assert_eq!(section_title("quest_board"), Some("Quests: Quest board"));
     }
@@ -150,7 +152,7 @@ mod tests {
         assert_eq!(mask_secret(""), "");
         assert_eq!(mask_secret("abcdefgh.wxyz"), "••••••••wxyz");
         assert!(is_secret("bot.token"));
-        assert!(is_secret("webhook.url"));
+        assert!(is_secret("webhook.urls"));
         assert!(!is_secret("general.private_server_link"));
     }
 }

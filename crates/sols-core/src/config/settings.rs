@@ -50,7 +50,14 @@ impl Setting {
     /// The value as shown to the user (secrets masked).
     pub fn display_value(&self) -> String {
         if labels::is_secret(&self.path) {
-            return self.value.as_str().map(labels::mask_secret).unwrap_or_default();
+            return match &self.value {
+                Value::String(s) => labels::mask_secret(s),
+                Value::Array(a) if a.is_empty() => "(empty list)".into(),
+                Value::Array(a) => {
+                    a.iter().filter_map(Value::as_str).map(labels::mask_secret).collect::<Vec<_>>().join(", ")
+                }
+                _ => String::new(),
+            };
         }
         display(&self.value, &self.kind)
     }
@@ -411,7 +418,7 @@ mod tests {
         assert_eq!(get("general.vip").full_label(), "General > I own VIP");
         assert_eq!(get("general.click_delay_ms").kind, Kind::Integer);
         assert_eq!(get("fishing.reel_seconds").kind, Kind::Number);
-        assert_eq!(get("webhook.url").kind, Kind::Text);
+        assert_eq!(get("webhook.urls").kind, Kind::List);
         assert_eq!(get("biomes.rare_biomes").kind, Kind::List);
         assert_eq!(get("biomes.per_biome.Windy.ping").kind, Kind::Ping);
         assert_eq!(get("biomes.per_biome.Windy.ping").label, "Per biome > Windy > Ping");
@@ -427,9 +434,9 @@ mod tests {
         assert!(!all.iter().any(|s| s.path.starts_with("bot.") || s.path.starts_with("calibration.")));
         assert_eq!(get("merchants.ocr_threshold").display_value(), "0.8");
         let mut c = cfg();
-        c.webhook.url = "https://discord.com/api/webhooks/1/secretpart".into();
-        let url = find(&c, "webhook.url").unwrap();
-        assert_eq!(url.display_value(), "••••••••part");
+        c.webhook.urls = vec!["https://discord.com/api/webhooks/1/secretpart".into(), "https://x/2/abcd".into()];
+        let url = find(&c, "webhook.urls").unwrap();
+        assert_eq!(url.display_value(), "••••••••part, ••••••••abcd");
         assert!(value_suggestions(&url, "").is_empty());
     }
 
