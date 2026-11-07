@@ -3,6 +3,7 @@
 - **Send test message** now tests every saved webhook and says which ones failed
 - Your existing webhook URL is moved into the new list automatically the first time v0.3.1 loads your settings
 - In Discord, `/settings set` changes the whole list (comma-separated URLs). The URLs stay masked in Discord and in **Show changes**
+- The build workflow now publishes a release automatically when a push to `main` adds a new `## vX.Y.Z` section to this changelog (a version like `0.4.0-beta.1` becomes a pre-release). It stops with an error if that version doesn't match the one in `Cargo.toml`, and skips versions that are already released. Running it by hand with a version number still works as before
 
 ## v0.3.0
 - Added an optional **Discord bot** for controlling the macro from Discord with slash commands (Notifications > **Discord bot**, off by default). The bot runs inside ClaudesMacro and connects out to Discord, so no ports need to be opened. Its replies are embeds in the same style as the webhook messages. Commands:

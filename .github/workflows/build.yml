@@ -14,7 +14,56 @@ on:
         type: boolean
 
 jobs:
+  # Decides whether this run publishes a release, and which version.
+  # - Manual run: the version typed in (empty = only build).
+  # - Push to main: the version of a "## vX.Y.Z" heading this push added to changelogs.md, unless that
+  #   release already exists. A version with a suffix (e.g. 0.4.0-beta.1) becomes a pre-release.
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BEFORE: ${{ github.event.before }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then
+            echo "version=$INPUT_VERSION" >> "$GITHUB_OUTPUT"
+            echo "prerelease=$INPUT_PRERELEASE" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ] || exit 0
+
+          # New branch / force push: compare with the parent commit instead.
+          if ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            BEFORE=$(git rev-parse -q --verify HEAD^) || exit 0
+          fi
+
+          v=$(git diff "$BEFORE" HEAD -- changelogs.md | sed -n 's/^+## v\([^[:space:]]*\).*/\1/p' | head -n1)
+          if [ -z "$v" ]; then
+            echo "No new changelog entry, only building."
+            exit 0
+          fi
+          if gh release view "v$v" >/dev/null 2>&1; then
+            echo "::notice::Release v$v already exists, only building."
+            exit 0
+          fi
+
+          echo "New changelog entry v$v, releasing."
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          case "$v" in *-*) echo "prerelease=true" ;; *) echo "prerelease=false" ;; esac >> "$GITHUB_OUTPUT"
+
   build:
+    needs: detect
     strategy:
       matrix:
         include:
@@ -29,9 +78,15 @@ jobs:
       - id: name
         shell: bash
         env:
-          INPUT_VERSION: ${{inputs.version}}
+          VERSION: ${{ needs.detect.outputs.version }}
+          EVENT: ${{ github.event_name }}
         run: |
-          v="${INPUT_VERSION:-$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "sols-gui") | .version')}"
+          cargo_v=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "sols-gui") | .version')
+          if [ "$EVENT" = push ] && [ -n "$VERSION" ] && [ "$VERSION" != "$cargo_v" ]; then
+            echo "::error::changelogs.md has a new '## v$VERSION' entry but Cargo.toml is at $cargo_v. Bump the version so they match."
+            exit 1
+          fi
+          v="${VERSION:-$cargo_v}"
           echo "out=ClaudesMacro-v$v-${{ matrix.target }}${{ matrix.ext }}" >> "$GITHUB_OUTPUT"
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p sols-gui
@@ -43,14 +98,14 @@ jobs:
           path: ${{ steps.name.outputs.out }}
 
   release:
-    if: github.event_name == 'workflow_dispatch' && inputs.version != ''
-    needs: build
+    if: needs.detect.outputs.version != ''
+    needs: [detect, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
-      TAG: v${{ inputs.version }}
+      TAG: v${{ needs.detect.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -81,5 +136,5 @@ jobs:
             --title "$TAG" \
             --notes-file notes.md \
             --target "${{ github.sha }}" \
-            ${{ inputs.prerelease && '--prerelease' || '' }} \
+            ${{ needs.detect.outputs.prerelease == 'true' && '--prerelease' || '' }} \
             artifacts/*
