@@ -157,10 +157,14 @@ fn handler_ready(ctx: &Ctx, h: QuestHandler, name: &str) -> bool {
         QuestHandler::Resonance => path_ready(ctx, "grail") && ctx.has_key("grail_offer_button"),
         QuestHandler::Delivery => {
             let npc = delivery_npc(name);
-            npc.is_some_and(|n| path_ready(ctx, n)) && ctx.has_key("npc_dialogue_option_1")
+            npc.is_some_and(|n| path_ready(ctx, n)) && dialogue_ready(ctx)
         }
         QuestHandler::Never => false,
     }
+}
+
+fn dialogue_ready(ctx: &Ctx) -> bool {
+    ctx.has_key("npc_dialogue_box") && ctx.has_key("npc_dialogue_options_region")
 }
 
 /// NPC path slot for a Delivery tier (I/IV: Lime, II: Stella, V: Jake; III is Mari — a merchant).
@@ -263,7 +267,9 @@ pub fn run(ctx: &mut Ctx) -> Step {
         ctx.webhook_status("Quest board", &summary.join("\n"), crate::discord::messages::STATUS_GREY, false);
     }
     visit?;
-    closed
+    closed?;
+    queue_deliveries(ctx);
+    Ok(())
 }
 
 /// Go through the 5 board slots: claim, expire, dismiss, accept or leave each quest.
@@ -392,6 +398,42 @@ fn work_board(ctx: &mut Ctx, summary: &mut Vec<String>) -> Step {
         summary.push(format!("left for later: {list}"));
     }
     Ok(())
+}
+
+/// Hand in an accepted "Delivery I-V" quest: walk to its NPC, press E to start the dialogue,
+/// then click the calibrated dialogue option(s). The quest board visit claims the reward later.
+pub fn delivery(ctx: &mut Ctx, quest: &str) -> Step {
+    let Some(npc) = delivery_npc(quest) else {
+        return fail(format!("'{quest}' has no NPC the macro can walk to"));
+    };
+    if !path_ready(ctx, npc) || !dialogue_ready(ctx) {
+        return fail(format!("delivery needs the '{npc}' path and the NPC dialogue calibration (Quest Helpers)"));
+    }
+    ctx.require_in_game()?;
+    ui::prelude(ctx)?;
+    paths::play_named(ctx, npc)?;
+    ctx.status(format!("Handing in {quest} ({npc})"));
+    ctx.tap("e", 80)?;
+    ctx.sleep_ms(800)?;
+    let picked = super::dialogue::talk_pick_last(ctx, npc)?;
+    ctx.log(format!("Talked to {npc} to hand in {quest} ({picked} option(s) picked)"));
+    Ok(())
+}
+
+/// Accepted Delivery quests get a hand-in trip after each board visit (until claimed or expired).
+fn queue_deliveries(ctx: &Ctx) {
+    let pending: Vec<String> = ctx
+        .shared
+        .state
+        .read()
+        .active_quests
+        .iter()
+        .filter(|q| q.type_id == "delivery" && handler_ready(ctx, QuestHandler::Delivery, &q.name))
+        .map(|q| q.name.clone())
+        .collect();
+    for quest in pending {
+        ctx.shared.queue_task(super::tasks::TaskKind::Delivery { quest }, false);
+    }
 }
 
 /// Offer the biome item at the Grail of Resonance for an accepted "Resonance of X" quest.

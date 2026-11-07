@@ -94,6 +94,8 @@ pub struct SharedState {
     pub recording: Option<String>,
     pub pick: Option<PickState>,
     pub active_quests: Vec<ActiveQuest>,
+    /// The 3 daily quests as last read, with what the macro does about each.
+    pub daily_quests: Vec<crate::automation::dailies::DailyQuestView>,
     /// The macro opened the Quest Board and has not confirmed it closed (e.g. stopped mid-visit).
     /// The next character reset clicks the board's close button first.
     pub quest_board_open: bool,
@@ -627,7 +629,7 @@ fn toggle_pause(shared: &Arc<Shared>) {
     }
 }
 
-fn stop_macro(shared: &Arc<Shared>) {
+pub(crate) fn stop_macro(shared: &Arc<Shared>) {
     let was = shared.control.state();
     shared.control.set_state(RunState::Stopped);
     shared.control.bump_epoch();

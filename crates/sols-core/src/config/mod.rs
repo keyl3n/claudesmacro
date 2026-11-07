@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 pub use calibration::Calibration;
 
-use crate::data::{biomes, merchants, quests};
+use crate::data::{biomes, daily_quests, merchants, quests};
 
 /// Who to mention in a Discord message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -419,6 +419,50 @@ impl Default for IntervalTask {
     }
 }
 
+/// Daily quests: claim on an interval, and work on / reroll the 3 quests.
+/// The first three fields match the older plain interval setting, so old configs still load.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct DailiesConfig {
+    pub enabled: bool,
+    pub every_min: f32,
+    /// Send a screenshot to the webhook after running.
+    pub screenshot: bool,
+    /// Read the quests and work on them (use potions, craft, fish), not only claim.
+    pub do_quests: bool,
+    /// Daily quest type id -> Do / Reroll / Skip.
+    pub actions: BTreeMap<String, daily_quests::DailyAction>,
+    /// Most rerolls the macro uses per day. The game's own count ("Reroll Quest (1/1)") decides
+    /// whether one is left; this only lets you keep some for yourself. Never paid with Robux.
+    pub free_rerolls: u32,
+}
+
+impl Default for DailiesConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            every_min: 30.0,
+            screenshot: false,
+            do_quests: true,
+            actions: daily_quests::DAILY_TYPES.iter().map(|t| (t.id.to_string(), t.default_action)).collect(),
+            free_rerolls: 3,
+        }
+    }
+}
+
+impl DailiesConfig {
+    pub fn action_for(&self, type_id: &str) -> daily_quests::DailyAction {
+        if type_id == "bonus" {
+            // The "complete all" bonus can't be rerolled and finishes by itself.
+            return daily_quests::DailyAction::Do;
+        }
+        if type_id == daily_quests::UNKNOWN.id {
+            return daily_quests::DailyAction::Skip;
+        }
+        self.actions.get(type_id).copied().unwrap_or(daily_quests::DailyAction::Skip)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct QuestBoardConfig {
@@ -572,6 +616,7 @@ pub const PATH_SLOTS: &[(&str, &str)] = &[
     ("lime", "Spawn -> Lime"),
     ("stella", "Spawn -> Stella"),
     ("jake", "Spawn -> Jake"),
+    ("obby", "Spawn -> through the obby to the finish (daily quest)"),
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -612,7 +657,7 @@ pub struct Config {
     pub items: ItemsConfig,
     pub limbo: LimboConfig,
     pub fishing: FishingConfig,
-    pub dailies: IntervalTask,
+    pub dailies: DailiesConfig,
     pub season_pass: IntervalTask,
     pub quest_board: QuestBoardConfig,
     pub crafting: CraftingConfig,
@@ -646,7 +691,7 @@ impl Config {
     /// Defaults for a brand-new install.
     pub fn first_run() -> Config {
         let mut cfg =
-            Config { dailies: IntervalTask::every(30.0), season_pass: IntervalTask::every(60.0), ..Default::default() };
+            Config { season_pass: IntervalTask::every(60.0), ..Default::default() };
         cfg.calibration.pending_preset = Some(calibration::DEFAULT_PRESET.to_string());
         cfg.normalize();
         cfg
@@ -674,6 +719,9 @@ impl Config {
         for q in quests::QUEST_TYPES {
             self.quest_board.actions.entry(q.id.to_string()).or_insert(q.default_action);
             self.quest_board.allowed_tiers.entry(q.id.to_string()).or_default();
+        }
+        for t in daily_quests::DAILY_TYPES {
+            self.dailies.actions.entry(t.id.to_string()).or_insert(t.default_action);
         }
         for (slot, _) in PATH_SLOTS {
             self.paths.slots.entry(slot.to_string()).or_insert_with(|| slot.to_string());

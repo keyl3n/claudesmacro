@@ -31,7 +31,15 @@ pub enum TaskKind {
     Resonance {
         biome: String,
     },
+    /// Hand in an accepted "Delivery I-V" quest at its NPC.
+    Delivery {
+        quest: String,
+    },
     Crafting,
+    /// Work on one daily quest (use potions, craft, fish); `quest` is its OCR'd text.
+    DailyQuest {
+        quest: String,
+    },
     AutoRollCheck,
     AntiAfk,
     UseItem {
@@ -80,7 +88,12 @@ impl TaskKind {
             | TaskKind::UseItem { .. }
             | TaskKind::ResetCharacter
             | TaskKind::CloseQuestBoard => 50,
-            TaskKind::Dailies | TaskKind::SeasonPass | TaskKind::QuestBoard | TaskKind::Crafting => 40,
+            TaskKind::Dailies
+            | TaskKind::SeasonPass
+            | TaskKind::QuestBoard
+            | TaskKind::Delivery { .. }
+            | TaskKind::DailyQuest { .. }
+            | TaskKind::Crafting => 40,
             TaskKind::AntiAfk => 20,
         }
     }
@@ -92,6 +105,8 @@ impl TaskKind {
             TaskKind::Dailies
                 | TaskKind::SeasonPass
                 | TaskKind::QuestBoard
+                | TaskKind::Delivery { .. }
+                | TaskKind::DailyQuest { .. }
                 | TaskKind::Crafting
                 | TaskKind::IntervalItem { .. }
                 | TaskKind::AntiAfk
@@ -111,7 +126,9 @@ impl TaskKind {
             TaskKind::SeasonPass => "Claim season pass".into(),
             TaskKind::QuestBoard => "Quest board".into(),
             TaskKind::Resonance { biome } => format!("Resonance offering ({biome})"),
+            TaskKind::Delivery { quest } => format!("Hand in {quest}"),
             TaskKind::Crafting => "Stella crafting".into(),
+            TaskKind::DailyQuest { quest } => format!("Daily quest: {quest}"),
             TaskKind::AutoRollCheck => "Auto Roll check".into(),
             TaskKind::AntiAfk => "Anti-AFK".into(),
             TaskKind::UseItem { item, amount } => format!("Use {amount}x {item}"),
@@ -134,6 +151,8 @@ impl TaskKind {
                 | TaskKind::LimboEnter
                 | TaskKind::QuestBoard
                 | TaskKind::Resonance { .. }
+                | TaskKind::Delivery { .. }
+                | TaskKind::DailyQuest { .. }
                 | TaskKind::Crafting
                 | TaskKind::PlayPath { .. }
                 | TaskKind::RecordPath { .. }
@@ -203,7 +222,9 @@ pub fn run(ctx: &mut Ctx, kind: &TaskKind) -> Step {
             quest_board::close_board(ctx)
         }
         TaskKind::Resonance { biome } => quest_board::resonance(ctx, biome),
+        TaskKind::Delivery { quest } => quest_board::delivery(ctx, quest),
         TaskKind::Crafting => crafting::run(ctx),
+        TaskKind::DailyQuest { quest } => dailies::work(ctx, quest),
         TaskKind::AutoRollCheck => auto_roll::check(ctx),
         TaskKind::AntiAfk => ui::anti_afk(ctx),
         TaskKind::UseItem { item, amount } => {

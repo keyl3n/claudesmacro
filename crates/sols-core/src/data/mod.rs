@@ -2,6 +2,7 @@
 
 pub mod auras;
 pub mod biomes;
+pub mod daily_quests;
 pub mod items;
 pub mod merchants;
 pub mod quests;

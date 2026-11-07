@@ -1,6 +1,6 @@
 //! Stella's cauldron crafting (EndSol `_potion_prep_sequence` / `_potion_simple_session`).
 
-use crate::config::AutoAddState;
+use crate::config::{AutoAddState, CraftJob};
 use crate::tracking::stats::Stat;
 
 use super::ctx::{Ctx, Step, fail};
@@ -66,9 +66,32 @@ fn ensure_auto(ctx: &mut Ctx, target: AutoAddState) -> Step {
     Ok(())
 }
 
+/// Press F at the cauldron to open it ("Craft Potion"; E would talk to Stella instead). When the
+/// Auto button region is calibrated, its color tells whether the cauldron UI is up, so F is
+/// retried (once more) only if it did not open; pressing F on an open cauldron could close it.
+fn open_cauldron(ctx: &mut Ctx) -> Step {
+    ctx.status("Opening Stella's cauldron");
+    let can_check = ctx.has_key("potion_auto_state_region");
+    for attempt in 1..=2 {
+        ctx.tap("f", 80)?;
+        ctx.sleep_ms(1500)?;
+        if !can_check || auto_state(ctx).is_some() {
+            return Ok(());
+        }
+        ctx.warn(format!("Stella's cauldron did not open after pressing F ({attempt}/2)"));
+    }
+    fail("Stella's cauldron did not open; check that the 'stella_cauldron' path ends next to the cauldron")
+}
+
+/// The scheduled crafting session: every enabled job from the Crafting settings.
 pub fn run(ctx: &mut Ctx) -> Step {
     let jobs: Vec<_> =
         ctx.cfg.crafting.jobs.iter().filter(|j| j.enabled && !j.potion.trim().is_empty()).cloned().collect();
+    craft(ctx, jobs)
+}
+
+/// Walk to the cauldron and craft `jobs` (also used for "Craft <potion>" daily quests).
+pub fn craft(ctx: &mut Ctx, jobs: Vec<CraftJob>) -> Step {
     if jobs.is_empty() {
         return Ok(());
     }
@@ -85,11 +108,7 @@ pub fn run(ctx: &mut Ctx) -> Step {
     ctx.require_in_game()?;
     ui::prelude(ctx)?;
     paths::play_named(ctx, "stella_cauldron")?;
-    ctx.status("Opening Stella's cauldron");
-    for _ in 0..4 {
-        ctx.tap("f", 60)?;
-        ctx.sleep_ms(450)?;
-    }
+    open_cauldron(ctx)?;
     let (add_wait, craft_wait) = (
         (ctx.cfg.crafting.add_wait_s.max(0.3) * 1000.0) as u64,
         (ctx.cfg.crafting.craft_wait_s.max(1.0) * 1000.0) as u64,

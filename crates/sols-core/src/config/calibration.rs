@@ -68,6 +68,11 @@ pub const KEYS: &[CalKey] = &[
     p!("quest2_button", "Daily quest 2", "Quests"),
     p!("quest3_button", "Daily quest 3", "Quests"),
     p!("claim_quest_button", "Daily quest Claim button", "Quests"),
+    r!("daily_quest1_ocr_region", "Daily quest 1 text (OCR)", "Quests"),
+    r!("daily_quest2_ocr_region", "Daily quest 2 text (OCR)", "Quests"),
+    r!("daily_quest3_ocr_region", "Daily quest 3 text (OCR)", "Quests"),
+    p!("daily_reroll_button", "Daily quest Reroll button", "Quests"),
+    r!("daily_reroll_ocr_region", "Reroll button text (OCR: free vs Buy Reroll)", "Quests"),
     // Season pass
     p!("season_pass_open_button", "Season Pass button (in menu)", "Season Pass"),
     p!("season_pass_claim_all_button", "Season Pass Claim All", "Season Pass"),
@@ -108,8 +113,8 @@ pub const KEYS: &[CalKey] = &[
     p!("fishing_shop_close_button", "Shop: close", "Fishing"),
     // Quest helpers (Resonance / Delivery)
     p!("grail_offer_button", "Grail: offer button", "Quest Helpers"),
-    p!("npc_dialogue_option_1", "NPC dialogue option 1", "Quest Helpers"),
-    p!("npc_dialogue_option_2", "NPC dialogue option 2", "Quest Helpers"),
+    p!("npc_dialogue_box", "NPC dialogue box (click to skip)", "Quest Helpers"),
+    r!("npc_dialogue_options_region", "NPC dialogue option buttons (whole row)", "Quest Helpers"),
 ];
 
 pub fn key_info(key: &str) -> Option<&'static CalKey> {
@@ -168,6 +173,11 @@ pub const PRESET_WINDOWED_1080: Preset = Preset {
         ("quest2_button", &[1101, 585]),
         ("quest3_button", &[1098, 664]),
         ("claim_quest_button", &[625, 757]),
+        ("daily_quest1_ocr_region", &[795, 498, 575, 52]),
+        ("daily_quest2_ocr_region", &[795, 572, 575, 52]),
+        ("daily_quest3_ocr_region", &[795, 646, 575, 52]),
+        ("daily_reroll_button", &[624, 561]),
+        ("daily_reroll_ocr_region", &[494, 546, 260, 36]),
         ("potion_items_tab", &[1527, 233]),
         ("potion_search_bar", &[1487, 273]),
         ("potion_first_potion_slot_pos", &[1622, 359]),
@@ -185,6 +195,8 @@ pub const PRESET_WINDOWED_1080: Preset = Preset {
         ("fishing_shop_first_fish", &[834, 410]),
         ("fishing_shop_sell_all_button", &[668, 776]),
         ("fishing_confirm_sell_all_button", &[832, 595]),
+        ("npc_dialogue_box", &[960, 760]),
+        ("npc_dialogue_options_region", &[540, 880, 840, 48]),
     ],
 };
 

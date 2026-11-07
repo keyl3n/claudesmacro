@@ -1,6 +1,7 @@
 use egui::Ui;
 use sols_core::automation::TaskKind;
 use sols_core::config::{AutoAddState, BiomeItemRule, CraftJob, IdleActivity, IntervalItemRule};
+use sols_core::data::daily_quests::{self, DailyAction};
 use sols_core::data::quests::{self, QuestAction};
 use sols_core::data::recipes::STELLA_CRAFTABLES;
 use sols_core::engine::SharedState;
@@ -251,6 +252,50 @@ pub fn quests(app: &mut App, ui: &mut Ui, st: &SharedState) {
                 app.engine.run_now(TaskKind::Dailies);
             }
         });
+        ui.checkbox(&mut d.do_quests, "Do the quests too (use potions, craft at Stella, catch fish)");
+        ui.horizontal(|ui| {
+            ui.label("Use at most");
+            ui.add(egui::DragValue::new(&mut d.free_rerolls).range(0..=3));
+            ui.label("rerolls per day");
+            ui.weak("(only ones the game shows as available; never paid with Robux)");
+        });
+        help(
+            ui,
+            "Calibrate the 'Daily quest N text (OCR)' regions and the Reroll button + its text region (Quests \
+             group). Do: passive quests (rolls, playtime, biomes, auras, collecting with auto-collect) finish \
+             through normal play; Use / Craft / Catch / Obby quests get a helper task (Craft needs the \
+             'stella_cauldron' path, Catch the 'fishing_spot' path unless fishing is the idle activity, Obby the \
+             optional 'obby' path). Reroll: only with a free reroll; when the button says 'Buy Reroll' the quest is \
+             left undone. The macro never pays Robux, and closes any purchase prompt before clicking anything \
+             else. Skip: leaves it alone.",
+        );
+        egui::Grid::new("daily_types").num_columns(2).striped(true).show(ui, |ui| {
+            ui.weak("Quest type");
+            ui.weak("Action");
+            ui.end_row();
+            for t in daily_quests::DAILY_TYPES {
+                ui.label(t.label);
+                if t.id == "bonus" {
+                    ui.weak("finishes on its own");
+                } else {
+                    let a = d.actions.entry(t.id.to_string()).or_insert(t.default_action);
+                    ui.horizontal(|ui| {
+                        ui.add_enabled_ui(t.doable, |ui| ui.radio_value(a, DailyAction::Do, "Do"))
+                            .response
+                            .on_disabled_hover_text("The macro can't do this one");
+                        ui.radio_value(a, DailyAction::Reroll, "Reroll");
+                        ui.radio_value(a, DailyAction::Skip, "Skip");
+                    });
+                }
+                ui.end_row();
+            }
+        });
+        if !st.daily_quests.is_empty() {
+            ui.label("Today's quests:");
+            for q in &st.daily_quests {
+                ui.label(format!("  {}: {}", q.text, q.plan));
+            }
+        }
     }
     section_title(ui, "Season pass");
     {
