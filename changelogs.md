@@ -1,3 +1,7 @@
+## v0.5.2
+- **Fixed most caught fish counting as "the fish got away".** As the reel minigame closes, the game greys out the catch bar, and the macro read the grey bar as empty, so only about 1 catch in 5 was counted. A full bar that turns grey at the end now counts as a catch
+- Everything that uses the count is corrected with it: **Fish caught** on the Stats page, the daily fishing quests, and **Sell after ... catches**, so the first sell trip will come much sooner than before. Catches missed by earlier versions aren't added to your total
+
 ## v0.5.1
 - **Fixed crafting never pressing Craft.** The macro clicked the X on the Add Ingredients window between **Add Everything** and **Craft**. That closed the window with the Craft button on it, so the ingredients went in but nothing was crafted. It now clicks Add Everything, then Craft, and only then the X. Each cycle opens the window again with **Open Recipe**, so every cycle of a job gets crafted
 - The calibration entry **Add confirmation close/cancel** is now called **Add Ingredients close (X)**. The **Recipe button** is now required for crafting, because Add Everything and Craft are on the window it opens

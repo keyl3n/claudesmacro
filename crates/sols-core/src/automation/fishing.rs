@@ -264,17 +264,39 @@ struct Reel {
     /// Clicks after which a frame showed the tip rise, and clicks it never visibly moved.
     lifted: u32,
     unseen: u32,
-    /// Highest catch progress seen and the last one (1.0 = the red line).
+    /// Highest catch progress seen and the bar's last level (1.0 = the red line).
     best: f32,
     last: f32,
+    /// When `last` was read.
+    last_read: Option<Instant>,
     /// Captures kept for a recording (every ~100 ms) with what was read from each.
     kept: Vec<(Frame, String)>,
 }
+
+/// A fall in catch progress between two readings that the fill can't really make. Measured on
+/// saved reels: the biggest real fall was 0.02 in 100 ms.
+const PROGRESS_MAX_FALL: f32 = 0.25;
+/// How long a sudden fall can last and still be the bar fading out. In the saved reels the grey
+/// bar only ever showed on the very last capture, and captures are at most ~100 ms apart.
+const PROGRESS_FADE: Duration = Duration::from_millis(400);
 
 impl Reel {
     /// The fish is caught when the progress is at the red line as the minigame ends.
     fn caught(&self) -> bool {
         self.last >= 0.97
+    }
+
+    /// Take a progress reading. As the minigame closes the game greys the whole bar out, and a grey
+    /// bar reads as empty, so without this a full bar looks like the fish got away at the last
+    /// moment. A sudden fall that lasts means the earlier reading was the wrong one, so it counts then.
+    fn note_progress(&mut self, p: f32, now: Instant) {
+        self.best = self.best.max(p);
+        let fading = self.last - p >= PROGRESS_MAX_FALL
+            && self.last_read.is_some_and(|t| now.saturating_duration_since(t) < PROGRESS_FADE);
+        if !fading {
+            self.last = p;
+            self.last_read = Some(now);
+        }
     }
 }
 
@@ -360,8 +382,7 @@ fn reel(ctx: &mut Ctx, cfg: &FishingConfig, at: &Spots, record: bool) -> Step<Re
         let r = vision::read_bar(&f, &g);
         out.frames += 1;
         if let Some(p) = r.progress {
-            out.best = out.best.max(p);
-            out.last = p;
+            out.note_progress(p, Instant::now());
         }
         let mut clicked = false;
         if let (Some(tip), Some(zone)) = (r.tip, r.zone) {
@@ -653,5 +674,40 @@ mod tests {
         assert!(c.update(ms(0), 900, (950, 1014)));
         assert!(!c.update(ms(140), 885, (950, 1014)));
         assert!(c.update(ms(160), 883, (950, 1014)));
+    }
+
+    /// A reel that read `readings`, one capture every 30 ms.
+    fn reel_reading(readings: &[f32]) -> Reel {
+        let t0 = Instant::now();
+        let mut r = Reel::default();
+        for (i, p) in readings.iter().enumerate() {
+            r.note_progress(*p, t0 + Duration::from_millis(30 * i as u64));
+        }
+        r
+    }
+
+    #[test]
+    fn a_bar_greying_out_at_the_end_is_still_a_catch() {
+        // As in the saved reels: full early on, then grey (read as empty) as the minigame closes.
+        assert!(reel_reading(&[0.0, 0.4, 1.0, 1.0, 0.0]).caught());
+        assert!(reel_reading(&[0.4, 1.0, 1.0, 0.0, 0.0, 0.0]).caught());
+        assert!(reel_reading(&[0.4, 1.0, 1.0, 1.0]).caught());
+    }
+
+    #[test]
+    fn a_fish_that_got_away_is_not_a_catch() {
+        // Never reached the red line, greying out or not.
+        assert!(!reel_reading(&[0.2, 0.5, 0.6, 0.0]).caught());
+        assert!(!reel_reading(&[0.0, 0.0, 0.0]).caught());
+        // Reached it, then slid back before the end.
+        let sliding: Vec<f32> = (0..=40).map(|i| 1.0 - i as f32 * 0.02).collect();
+        assert!(!reel_reading(&sliding).caught());
+    }
+
+    #[test]
+    fn a_low_reading_that_lasts_replaces_a_wrong_high_one() {
+        let mut readings = vec![1.0];
+        readings.extend([0.3; 20]);
+        assert!(!reel_reading(&readings).caught());
     }
 }
