@@ -1,3 +1,7 @@
+## v0.4.4
+- **Fixed the same Quest Board quest being tracked several times.** When the board has fewer than 5 quests (for example right after the macro dismisses one), the right arrow loops back to the first quest, so the macro's 5-slot pass sees the same quest again. Since v0.4.2 each repeat was counted as another accepted quest, so one accepted "Delivery III" could show up as 4 (more than the game's limit of 3). An accepted quest already counted on a visit is now recognized as the same quest ("again (the board wrapped around) -> already counted" in the log), and the macro never starts tracking a 4th accepted quest. Copies saved by earlier versions are dropped on the next board visit
+- Quests left on the board are no longer listed twice in the visit summary when the board loops around
+
 ## v0.4.3
 - **The chat can stay open while the macro runs.** Walks no longer close the chat before starting. It's only closed for a moment where it covers something the macro has to click, then opened again. This also keeps chat-based merchant detection working, since it reads the chat
 - **Fixed the Collections menu staying open when the chat was open.** Before every walk the macro opens and closes the Collections menu to reset the camera, but the chat window covers the Collections [Exit] button. The macro now closes the chat first, exits the Collections menu, tilts the camera, and then reopens the chat. Other tasks can't interrupt this step, so the chat isn't left closed (only Stop can leave it closed)

@@ -154,6 +154,15 @@ fn take_match(unmatched: &mut Vec<ActiveQuest>, name: &str) -> Option<ActiveQues
     Some(unmatched.remove(i))
 }
 
+/// Is an accepted slot showing `name` a quest already counted on this visit? The right arrow
+/// wraps around when the board has fewer than 5 quests, so the same accepted quest shows up in
+/// several slots. Counting each view again tracked one quest many times (v0.4.2). Also, the game
+/// never lets more than [`MAX_ACTIVE`] be accepted, so an untracked one past that is a repeat.
+fn wrapped_around(seen_accepted: &[String], unmatched: &[ActiveQuest], held: usize, name: &str) -> bool {
+    let seen = seen_accepted.iter().any(|n| n.eq_ignore_ascii_case(name) || fuzzy::contains_fuzzy(n, name, 0.85));
+    seen || (held >= MAX_ACTIVE && !unmatched.iter().any(|q| same_quest(q, name)))
+}
+
 /// Tracked quests to stop tracking after a visit, from those no board slot showed as accepted.
 /// When every slot was read, they're no longer accepted (claimed or dismissed by hand). When a
 /// slot couldn't be read the quest may be in it, so only the expired ones go.
@@ -292,6 +301,8 @@ fn work_board(ctx: &mut Ctx, summary: &mut Vec<String>) -> Step {
     // Tracked quests not matched to an accepted slot yet, and the ones confirmed on this visit.
     let mut unmatched: Vec<ActiveQuest> = ctx.shared.state.read().active_quests.clone();
     let mut held = 0usize;
+    // Names of the accepted quests counted on this visit (to spot the board wrapping around).
+    let mut seen_accepted: Vec<String> = Vec::new();
     // Every slot's quest name was read and recognized (so a tracked quest can't hide in a slot).
     let mut all_read = true;
     for slot in 1..=5 {
@@ -336,6 +347,16 @@ fn work_board(ctx: &mut Ctx, summary: &mut Vec<String>) -> Step {
                 // A Claim button (greyed or not) means this quest is accepted. If the macro isn't
                 // tracking it (accepted by hand, or tracking was lost), track it from now on
                 // instead of trying to accept it again.
+                // With fewer than 5 quests the right arrow wraps around and shows a quest again.
+                // An accepted quest already counted on this visit is that same quest, not another.
+                if wrapped_around(&seen_accepted, &unmatched, held, &name) {
+                    ctx.log(format!("Quest board slot {slot}: '{name}' again (the board wrapped around) -> already counted"));
+                    ctx.sleep_ms(800)?;
+                    ctx.click_key("quest_board_right_arrow")?;
+                    ctx.sleep_ms(700)?;
+                    continue;
+                }
+                seen_accepted.push(name.clone());
                 let q = match take_match(&mut unmatched, &name) {
                     Some(q) => q,
                     None => {
@@ -385,6 +406,7 @@ fn work_board(ctx: &mut Ctx, summary: &mut Vec<String>) -> Step {
                         ctx.click_key("quest_board_accept_button")?;
                         ctx.stat(Stat::QuestAccepted);
                         held += 1;
+                        seen_accepted.push(name.clone());
                         let mut st = ctx.shared.state.write();
                         st.active_quests.push(ActiveQuest {
                             name: name.clone(),
@@ -401,6 +423,7 @@ fn work_board(ctx: &mut Ctx, summary: &mut Vec<String>) -> Step {
                         ctx.stat(Stat::QuestDismissed);
                         summary.push(format!("dismissed '{name}'"));
                     }
+                    Decision::Leave if left.contains(&name) => {}
                     Decision::Leave => {
                         left.push(name.clone());
                     }
@@ -560,8 +583,8 @@ mod tests {
         ActiveQuest { name: name.into(), type_id: "delivery".into(), biome: None, accepted_at }
     }
 
-    /// The board on 2026-11-07 23:59: "Delivery V" (handed in and claimed by hand) is gone, one
-    /// accepted "Delivery III" and three new ones with the same name are shown.
+    /// A board where "Delivery V" (handed in and claimed by hand) is gone and the tracked
+    /// "Delivery III" is still accepted.
     #[test]
     fn quests_no_longer_on_the_board_stop_being_tracked() {
         let now = 1_000_000;
@@ -574,6 +597,31 @@ mod tests {
         // A slot that couldn't be read may hold it: only expired quests go then.
         assert!(gone_quests(unmatched.clone(), false, now).is_empty());
         assert_eq!(gone_quests(unmatched, false, now + QUEST_EXPIRE_S), vec![tracked[0].clone()]);
+    }
+
+    /// The live board on 2026-11-08 00:36: one accepted "Delivery III", the Resonance quest
+    /// dismissed, then the arrow wrapped back to the same Delivery III for slots 3-5. The saved
+    /// list already held 4 copies from earlier visits; the visit must count one and drop the rest.
+    #[test]
+    fn board_wrapping_around_does_not_duplicate_a_quest() {
+        let now = 1_000_000;
+        let mut unmatched: Vec<ActiveQuest> = (0..4).map(|i| quest("Delivery III", now - 600 + i)).collect();
+        let mut seen = Vec::new();
+        let mut held = 0;
+        for _slot in [1, 3, 4, 5] {
+            if wrapped_around(&seen, &unmatched, held, "Delivery III") {
+                continue;
+            }
+            seen.push("Delivery III".to_string());
+            assert!(take_match(&mut unmatched, "Delivery III").is_some());
+            held += 1;
+        }
+        assert_eq!(held, 1);
+        assert_eq!(gone_quests(unmatched, true, now).len(), 3);
+        // Different accepted quests are each counted, up to the game's cap.
+        assert!(!wrapped_around(&["Delivery III".into()], &[], 1, "Basic Hunt"));
+        assert!(wrapped_around(&[], &[], MAX_ACTIVE, "Basic Hunt"));
+        assert!(!wrapped_around(&[], &[quest("Basic Hunt", 1)], MAX_ACTIVE, "Basic Hunt"));
     }
 
     #[test]
