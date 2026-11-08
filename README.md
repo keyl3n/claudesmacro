@@ -61,7 +61,7 @@ Windows).
    picked:
    - **Season Pass**: the Season Pass button inside the menu, Claim All, and close.
    - **Quest Board**: quest-name OCR region, Accept, Dismiss, Claim, next arrow, and close.
-   - **Crafting extras**: Add Everything, Craft, the confirmation close button, the Auto button color region,
+   - **Crafting extras**: Add Everything, Craft, the X on the Add Ingredients window, the Auto button color region,
      and the cauldron close button.
    - **Auto Roll**: the ON/OFF text region and the button.
 

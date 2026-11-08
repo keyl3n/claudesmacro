@@ -1,3 +1,7 @@
+## v0.5.1
+- **Fixed crafting never pressing Craft.** The macro clicked the X on the Add Ingredients window between **Add Everything** and **Craft**. That closed the window with the Craft button on it, so the ingredients went in but nothing was crafted. It now clicks Add Everything, then Craft, and only then the X. Each cycle opens the window again with **Open Recipe**, so every cycle of a job gets crafted
+- The calibration entry **Add confirmation close/cancel** is now called **Add Ingredients close (X)**. The **Recipe button** is now required for crafting, because Add Everything and Craft are on the window it opens
+
 ## v0.5.0
 - **Automatic merchant purchasing.** On the Merchants page, turn on **Visit merchants when they arrive** and tick what to buy from Mari, the Jester and Rin (every item each of them can stock, with the wiki's prices). When a merchant is detected, the macro resets your character, uses your **Merchant Teleporter**, presses E, clicks through the dialogue, opens the shop and buys. Everything is checked on screen first:
   - The dialogue box has to name a merchant, and the shop window's title has to show, before anything is bought

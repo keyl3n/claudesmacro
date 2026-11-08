@@ -93,7 +93,7 @@ pub const KEYS: &[CalKey] = &[
     r!("potion_auto_state_region", "Auto Add button color (state)", "Crafting"),
     p!("potion_recipe_button", "Recipe button", "Crafting"),
     p!("potion_add_everything_button", "Add Everything button", "Crafting"),
-    p!("potion_add_cancel_button", "Add confirmation close/cancel", "Crafting"),
+    p!("potion_add_cancel_button", "Add Ingredients close (X)", "Crafting"),
     p!("potion_craft_button", "Craft button", "Crafting"),
     p!("potion_close_button", "Cauldron close button", "Crafting"),
     // Fishing

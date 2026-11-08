@@ -83,6 +83,23 @@ fn open_cauldron(ctx: &mut Ctx) -> Step {
     fail("Stella's cauldron did not open; check that the 'stella_cauldron' path ends next to the cauldron")
 }
 
+/// One "Add Everything + Craft" cycle as (button, ms to wait after clicking it). Both buttons are on the Add
+/// Ingredients panel, so its X has to come after Craft. The X leaves the panel closed whether or not Craft already
+/// closed it, so the next cycle's Open Recipe click always opens it. Without the X calibrated the panel's state
+/// after Craft is unknown (Open Recipe could close it again), so only the first cycle opens it.
+fn cycle_clicks(first: bool, can_close: bool, add_wait: u64, craft_wait: u64) -> Vec<(&'static str, u64)> {
+    let mut clicks = Vec::new();
+    if first || can_close {
+        clicks.push(("potion_recipe_button", 2000));
+    }
+    clicks.push(("potion_add_everything_button", add_wait));
+    clicks.push(("potion_craft_button", craft_wait));
+    if can_close {
+        clicks.push(("potion_add_cancel_button", 400));
+    }
+    clicks
+}
+
 /// The scheduled crafting session: every enabled job from the Crafting settings.
 pub fn run(ctx: &mut Ctx) -> Step {
     let jobs: Vec<_> =
@@ -95,9 +112,13 @@ pub fn craft(ctx: &mut Ctx, jobs: Vec<CraftJob>) -> Step {
     if jobs.is_empty() {
         return Ok(());
     }
-    for k in
-        ["potion_search_bar", "potion_first_potion_slot_pos", "potion_add_everything_button", "potion_craft_button"]
-    {
+    for k in [
+        "potion_search_bar",
+        "potion_first_potion_slot_pos",
+        "potion_recipe_button",
+        "potion_add_everything_button",
+        "potion_craft_button",
+    ] {
         if !ctx.has_key(k) {
             return fail(format!("crafting needs '{k}' calibrated"));
         }
@@ -133,19 +154,12 @@ pub fn craft(ctx: &mut Ctx, jobs: Vec<CraftJob>) -> Step {
             ctx.sleep_ms(300)?;
         }
         ensure_auto(ctx, ctx.cfg.crafting.auto_state)?;
-        if ctx.has_key("potion_recipe_button") {
-            ctx.click_key("potion_recipe_button")?;
-            ctx.sleep_ms(2000)?;
-        }
-        for _ in 0..job.cycles.max(1) {
-            ctx.click_key("potion_add_everything_button")?;
-            ctx.sleep_ms(add_wait)?;
-            if ctx.has_key("potion_add_cancel_button") {
-                ctx.click_key("potion_add_cancel_button")?;
-                ctx.sleep_ms(add_wait)?;
+        let can_close = ctx.has_key("potion_add_cancel_button");
+        for cycle in 0..job.cycles.max(1) {
+            for (key, wait_ms) in cycle_clicks(cycle == 0, can_close, add_wait, craft_wait) {
+                ctx.click_key(key)?;
+                ctx.sleep_ms(wait_ms)?;
             }
-            ctx.click_key("potion_craft_button")?;
-            ctx.sleep_ms(craft_wait)?;
         }
         ctx.log(format!("Crafted {} ({} cycles)", job.potion, job.cycles.max(1)));
     }
@@ -167,5 +181,20 @@ mod tests {
         assert_eq!(classify_auto([22, 66, 17]), Some(AutoAddState::On));
         assert_eq!(classify_auto([18, 66, 54]), Some(AutoAddState::OnCraft));
         assert_eq!(classify_auto([200, 30, 30]), None);
+    }
+
+    #[test]
+    fn craft_is_clicked_before_the_panel_closes() {
+        let keys = |first, can_close| -> Vec<&str> {
+            cycle_clicks(first, can_close, 1000, 4000).into_iter().map(|(key, _)| key).collect()
+        };
+        let (open, add, craft, close) =
+            ("potion_recipe_button", "potion_add_everything_button", "potion_craft_button", "potion_add_cancel_button");
+        // With the X calibrated, every cycle opens the panel and closes it only after Craft.
+        assert_eq!(keys(true, true), [open, add, craft, close]);
+        assert_eq!(keys(false, true), [open, add, craft, close]);
+        // Without it, only the first cycle opens the panel.
+        assert_eq!(keys(true, false), [open, add, craft]);
+        assert_eq!(keys(false, false), [add, craft]);
     }
 }
