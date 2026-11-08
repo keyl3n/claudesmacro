@@ -100,16 +100,37 @@ fn click_unequip(ctx: &mut Ctx, p: (i32, i32)) -> Step<bool> {
     Ok(read_button(p) == AuraButton::Equip)
 }
 
+/// Where to click the Aura Storage button so an open chat's quick-chat button isn't hit. With the
+/// chat open, the quick-chat button (a 32 px circle, x 16..47 / y 383..414 on a 1920x1017 client)
+/// sits on top of the middle of the Aura Storage tile (x ~8..58 / y ~374..422), right where the
+/// button is calibrated. Its bottom-right corner, 21/20 px from the tile's middle (scaled to the
+/// window height like Roblox scales its UI), is still the tile but outside the quick-chat button.
+/// The same spot works with the chat closed.
+pub fn aura_menu_dodge(menu: (i32, i32), client_h: i32) -> (i32, i32) {
+    let s = client_h as f64 / 1017.0;
+    (menu.0 + (21.0 * s).round() as i32, menu.1 + (20.0 * s).round() as i32)
+}
+
+/// Open the Aura Storage. First click: beside the quick-chat button (see [`aura_menu_dodge`]).
+/// If that doesn't open it, close the chat for a moment and click the calibrated point itself.
 fn open_storage(ctx: &mut Ctx, p: (i32, i32)) -> Step<AuraButton> {
-    for _ in 0..2 {
+    super::ui::leave_first_person(ctx)?;
+    let menu = ctx.point("aura_menu")?;
+    let (dx, dy) = aura_menu_dodge(menu, ctx.client()?.h);
+    ctx.click_xy(dx, dy)?;
+    let s = wait_button(ctx, p, 2500, |s| s != AuraButton::Missing)?;
+    if s != AuraButton::Missing {
+        return Ok(s);
+    }
+    // The dodge spot missed (a calibration point far from the tile's middle): with the chat
+    // closed there is no quick-chat button, so the calibrated point is safe. The chat is reopened
+    // right after; it doesn't cover anything in the storage window.
+    ctx.log("The Aura Storage didn't open; trying again with the chat closed");
+    super::ui::with_chat_closed(ctx, |ctx| {
         super::ui::leave_first_person(ctx)?;
         ctx.click_key("aura_menu")?;
-        let s = wait_button(ctx, p, 2500, |s| s != AuraButton::Missing)?;
-        if s != AuraButton::Missing {
-            return Ok(s);
-        }
-    }
-    Ok(AuraButton::Missing)
+        wait_button(ctx, p, 2500, |s| s != AuraButton::Missing)
+    })
 }
 
 fn close_storage(ctx: &mut Ctx, p: (i32, i32)) -> Step {
@@ -191,6 +212,17 @@ mod tests {
             bgra.extend_from_slice(&[p[2], p[1], p[0], 255]);
         }
         Frame { rect: Rect::new(470, 577, img.width() as i32, img.height() as i32), bgra }
+    }
+
+    /// Measured on the user's 1920x1017 client (screen y = client y + 23): the dodge spot for the
+    /// preset's Aura Storage point is on the tile but off the quick-chat button.
+    #[test]
+    fn aura_menu_dodge_misses_quick_chat() {
+        let (x, y) = aura_menu_dodge((32, 395), 1017);
+        let quick_chat = Rect::new(16, 383, 32, 32);
+        let tile = Rect::new(9, 374, 50, 49);
+        assert!(!quick_chat.contains(x, y), "({x}, {y}) hits quick chat");
+        assert!(tile.contains(x, y), "({x}, {y}) is off the tile");
     }
 
     #[test]

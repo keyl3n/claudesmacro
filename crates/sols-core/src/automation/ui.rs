@@ -23,6 +23,9 @@ pub fn reset_character(ctx: &mut Ctx) -> Step {
     }
     ctx.status("Resetting character");
     ctx.critical(|ctx| {
+        // If the chat box has the keyboard (someone clicked into it), Esc would only release it,
+        // and "r" + Enter would then be typed and sent as a chat message instead of resetting.
+        release_chat_focus(ctx)?;
         ctx.tap("esc", 60)?;
         ctx.sleep_ms(650)?;
         ctx.tap("r", 60)?;
@@ -34,39 +37,95 @@ pub fn reset_character(ctx: &mut Ctx) -> Step {
     Ok(())
 }
 
-/// Close the chat window if it is open (hover, OCR the tab, click close).
-pub fn close_chat(ctx: &mut Ctx) -> Step {
-    if !(ctx.has_key("chat_hover_pos") && ctx.has_key("chat_tab_ocr_pos") && ctx.has_key("chat_close_button")) {
-        return Ok(());
+/// Click the middle of the game world, which takes the keyboard away from a focused chat box
+/// (Roblox drops a TextBox's focus on any click outside it). Harmless when nothing is focused.
+pub fn release_chat_focus(ctx: &mut Ctx) -> Step {
+    let c = ctx.client()?;
+    let (cx, cy) = c.center();
+    input::smooth_move_to(cx, cy, 4, Duration::from_millis(40));
+    ctx.click_xy(cx, cy)?;
+    ctx.sleep_ms(150)
+}
+
+fn chat_keys_set(ctx: &Ctx) -> bool {
+    ctx.has_key("chat_hover_pos") && ctx.has_key("chat_tab_ocr_pos") && ctx.has_key("chat_close_button")
+}
+
+/// Is the chat window open? Hovers it (the tabs fade out when the mouse is elsewhere) and reads
+/// its tab names. `None` when the chat keys aren't calibrated or OCR isn't available.
+pub fn chat_is_open(ctx: &mut Ctx) -> Step<Option<bool>> {
+    if !chat_keys_set(ctx) || ctx.shared.ocr.status().is_err() {
+        return Ok(None);
     }
     let (hx, hy) = ctx.point("chat_hover_pos")?;
     input::smooth_move_to(hx, hy, 6, Duration::from_millis(80));
-    ctx.sleep_ms(800)?;
-    for _ in 0..3 {
-        let text = ctx.ocr_key("chat_tab_ocr_pos", OcrOptions::default()).unwrap_or_default();
-        if ["general", "server message", "here"].iter().any(|w| fuzzy::contains_fuzzy(&text, w, 0.75)) {
-            ctx.log("Chat is open; closing it");
-            ctx.click_key("chat_close_button")?;
-            return ctx.sleep_ms(400);
+    ctx.sleep_ms(600)?;
+    for attempt in 0..3 {
+        let opts = OcrOptions { scale: if attempt == 0 { 3 } else { 2 }, ..Default::default() };
+        let text = ctx.ocr_key("chat_tab_ocr_pos", opts).unwrap_or_default();
+        if ["general", "server message", "here", "friends"].iter().any(|w| fuzzy::contains_fuzzy(&text, w, 0.75)) {
+            return Ok(Some(true));
         }
-        ctx.sleep_ms(400)?;
+        ctx.sleep_ms(300)?;
     }
+    Ok(Some(false))
+}
+
+/// Close the chat window if it is open. Returns whether it was open (and is now closed).
+pub fn close_chat(ctx: &mut Ctx) -> Step<bool> {
+    if chat_is_open(ctx)? != Some(true) {
+        return Ok(false);
+    }
+    ctx.log("Closing the chat for a moment (it covers the button the macro needs)");
+    ctx.click_key("chat_close_button")?;
+    ctx.sleep_ms(400)?;
+    Ok(true)
+}
+
+/// Open the chat again after [`close_chat`] closed it. The chat button toggles, so it is clicked
+/// once more only if the chat still looks closed (never twice into a closed state).
+pub fn reopen_chat(ctx: &mut Ctx) -> Step {
+    for _ in 0..2 {
+        ctx.click_key("chat_close_button")?;
+        ctx.sleep_ms(400)?;
+        if chat_is_open(ctx)? != Some(false) {
+            return Ok(());
+        }
+    }
+    ctx.warn("Could not reopen the chat after closing it for a moment; check 'Chat close button'");
     Ok(())
 }
 
+/// Run `f` with the chat window closed when it would be in the way, then put it back the way it
+/// was. Runs uninterrupted by other tasks so the chat isn't left closed by a preemption; after a
+/// failure inside `f` the chat is still reopened (only Stop leaves it closed).
+pub fn with_chat_closed<T>(ctx: &mut Ctx, f: impl FnOnce(&mut Ctx) -> Step<T>) -> Step<T> {
+    ctx.critical(|ctx| {
+        let closed = close_chat(ctx)?;
+        let r = f(ctx);
+        if closed && !matches!(r, Err(super::ctx::Abort::Stopped)) {
+            reopen_chat(ctx)?;
+        }
+        r
+    })
+}
+
 /// Toggle the Collections menu (dismisses overlays and resets the camera), then tilt the camera
-/// down 75 px like EndSol's walk prelude.
+/// down 75 px like EndSol's walk prelude. An open chat window covers the Collections [Exit]
+/// button, so the chat is closed for the duration and reopened afterwards.
 pub fn reset_camera(ctx: &mut Ctx) -> Step {
-    if ctx.has_key("collections_button") && ctx.has_key("exit_collections_button") {
+    if !(ctx.has_key("collections_button") && ctx.has_key("exit_collections_button")) {
+        return Ok(());
+    }
+    with_chat_closed(ctx, |ctx| {
         ctx.click_key("collections_button")?;
         ctx.sleep_ms(350)?;
         ctx.click_key("exit_collections_button")?;
         ctx.sleep_ms(350)?;
         let (x, y) = ctx.point("exit_collections_button")?;
         input::right_drag(x, y, 0, 75, 8);
-        ctx.sleep_ms(200)?;
-    }
-    Ok(())
+        ctx.sleep_ms(200)
+    })
 }
 
 /// Zoom all the way in, then out a fixed amount (FishSol zoom normalization).
@@ -96,7 +155,8 @@ pub fn turn_camera(ctx: &mut Ctx, px: i32) -> Step {
     ctx.sleep_ms(250)
 }
 
-/// Deterministic start for every recorded walk: (unequip) -> reset -> close chat -> camera -> zoom.
+/// Deterministic start for every recorded walk: (unequip) -> reset -> camera -> zoom. The chat
+/// stays as the user left it (open is fine: it's only closed for a moment where it covers a button).
 pub fn prelude(ctx: &mut Ctx) -> Step {
     ctx.require_in_game()?;
     ctx.focus()?;
@@ -108,7 +168,6 @@ pub fn prelude(ctx: &mut Ctx) -> Step {
         }
     }
     reset_character(ctx)?;
-    close_chat(ctx)?;
     reset_camera(ctx)?;
     zoom_normalize(ctx)
 }
