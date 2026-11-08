@@ -1,3 +1,7 @@
+## v0.5.3
+- **Merchant visits try harder to reach the merchant.** A visit could end right after the teleport because pressing E got no answer. The macro now closes the inventory a second time after the teleport (it can come back by itself), and tries E from four camera positions instead of two before giving up
+- **Discord now says when a visit ends without a purchase**, and why: no Merchant Teleporter, no merchant on the island, nobody answered, or nothing bought. When nobody answers, the message includes a screenshot, and two screenshots are saved in `data/logs`
+
 ## v0.5.2
 - **Fixed most caught fish counting as "the fish got away".** As the reel minigame closes, the game greys out the catch bar, and the macro read the grey bar as empty, so only about 1 catch in 5 was counted. A full bar that turns grey at the end now counts as a catch
 - Everything that uses the count is corrected with it: **Fish caught** on the Stats page, the daily fishing quests, and **Sell after ... catches**, so the first sell trip will come much sooner than before. Catches missed by earlier versions aren't added to your total

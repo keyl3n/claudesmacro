@@ -44,6 +44,10 @@ const STOCK: OcrOptions = OcrOptions { scale: 3, color_mask: Some(([150, 255, 14
 /// "x18 Points in Total" (purple) and button labels (green, white, red): plain autocontrast.
 const PLAIN: OcrOptions = OcrOptions { scale: 2, color_mask: None };
 
+/// Mouse pixels that bring the camera from looking straight down to about level, at camera
+/// sensitivity 1 (about half a degree per pixel).
+const CAMERA_LEVEL_PX: i32 = 130;
+
 /// Shop item buttons per row.
 const TABS: i32 = 5;
 /// Item button clicks per window, at most (rescans after a purchase included).
@@ -132,7 +136,9 @@ pub fn visit(ctx: &mut Ctx, detected: &str, arrived_at: i64) -> Step {
     get_ready(ctx)?;
     ctx.status(format!("Merchant visit: using the {TELEPORTER}"));
     if !ui::use_item_checked(ctx, TELEPORTER, 1, true)? {
-        ctx.log(format!("No {TELEPORTER} in the inventory, so no visit to {who}; carrying on"));
+        let why = format!("No {TELEPORTER} in the inventory, so no visit to {who}");
+        ctx.log(format!("{why}; carrying on"));
+        post_no_purchase(ctx, &ab, who, &why, None);
         return Ok(());
     }
     // The teleporter's "There's no merchant spawned." popup only shows for a moment.
@@ -142,14 +148,17 @@ pub fn visit(ctx: &mut Ctx, detected: &str, arrived_at: i64) -> Step {
         ctx.sleep_ms(1300)?;
     }
     if no_merchant {
-        ctx.log(format!(
-            "The game says there's no merchant spawned ({}); carrying on",
+        let why = format!(
+            "The game says there's no merchant spawned ({})",
             if detected.is_empty() { "none is here" } else { "a false detection, or the merchant already left" }
-        ));
+        );
+        ctx.log(format!("{why}; carrying on"));
+        post_no_purchase(ctx, &ab, who, &why, None);
         return Ok(());
     }
+    let after_teleport = ctx.screenshot_png();
     let Some(m) = start_talking(ctx)? else {
-        ctx.log(format!("Nobody answered after the teleport ({who} isn't here, or already left); carrying on"));
+        no_answer(ctx, &ab, who, after_teleport);
         return Ok(());
     };
     if !detected.is_empty() && detected != m.name {
@@ -182,8 +191,40 @@ pub fn visit(ctx: &mut Ctx, detected: &str, arrived_at: i64) -> Step {
         if ab.webhook_summary {
             send_summary(ctx, m, report);
         }
+    } else {
+        post_no_purchase(
+            ctx,
+            &ab,
+            m.name,
+            &format!("Talked to {} but bought nothing; the macro's log says why", m.name),
+            None,
+        );
     }
     result
+}
+
+/// Tell Discord why a visit ended without a purchase. A detection message followed by silence
+/// doesn't say whether the macro tried.
+fn post_no_purchase(ctx: &Ctx, ab: &AutoBuyConfig, who: &str, why: &str, shot: Option<Vec<u8>>) {
+    if ab.webhook_summary {
+        ctx.shared.send_status(&format!("Didn't buy from {who}"), why, crate::discord::messages::STATUS_GREY, shot);
+    }
+}
+
+/// Nobody answered E. Keep what the screen showed right after the teleport and after the last E,
+/// which is the only way to tell afterwards whether the teleport happened and what was in the way.
+fn no_answer(ctx: &mut Ctx, ab: &AutoBuyConfig, who: &str, after_teleport: Option<Vec<u8>>) {
+    let last = ctx.screenshot_png();
+    let time = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let dir = crate::util::data_subdir("logs");
+    for (why, png) in [("after-teleport", &after_teleport), ("no-answer", &last)] {
+        if let Some(png) = png {
+            let _ = std::fs::write(dir.join(format!("merchant-{time}-{why}.png")), png);
+        }
+    }
+    let why = format!("Nobody answered E after the teleport ({who} isn't here, or already left)");
+    ctx.log(format!("{why}; carrying on. Screenshots: {}", dir.join(format!("merchant-{time}-*.png")).display()));
+    post_no_purchase(ctx, ab, who, &why, last.filter(|_| ab.screenshot));
 }
 
 /// A clean start: no fishing result window over the middle of the screen, the character reset
@@ -209,14 +250,30 @@ fn game_says_no_merchant(ctx: &mut Ctx) -> bool {
 }
 
 /// Press E next to the merchant and read the name in the dialogue box. `None` when nobody
-/// answered, or another NPC did (that conversation is closed again).
+/// answered, or another NPC did (that conversation is closed again). A merchant stays 3 minutes,
+/// so it's worth a few seconds to try from other angles: other macros reach it with the camera
+/// tilted down as well as level.
 fn start_talking(ctx: &mut Ctx) -> Step<Option<&'static MerchantInfo>> {
     let name_box = ctx.region("npc_name_ocr_region")?;
-    for round in 0..2 {
-        if round == 1 {
-            ctx.log("Nobody answered E; turning the camera around and trying again");
-            ui::turn_camera(ctx, 360)?;
+    for round in 0..4 {
+        match round {
+            0 => {}
+            2 => {
+                ctx.log("Nobody answered E; levelling the camera and trying again");
+                ctx.focus()?;
+                let (cx, cy) = ctx.client()?.center();
+                input::right_drag(cx, cy, 0, -CAMERA_LEVEL_PX, 8);
+                ctx.sleep_ms(250)?;
+            }
+            _ => {
+                ctx.log("Nobody answered E; turning the camera around and trying again");
+                ui::turn_camera(ctx, 360)?;
+            }
         }
+        // Another macro found that the inventory can come back by itself once the teleport lands,
+        // and closes it a second time before talking. Harmless when it's already closed.
+        ctx.click_key("inventory_close_button")?;
+        ctx.sleep_ms(300)?;
         for _ in 0..3 {
             ctx.tap("e", 80)?;
             ctx.sleep_ms(700)?;
