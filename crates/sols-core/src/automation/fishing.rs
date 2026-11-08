@@ -107,6 +107,13 @@ fn close_result(ctx: &mut Ctx, close: Option<(i32, i32)>) -> Step<bool> {
     fail("the fishing result window didn't close when its X was clicked three times")
 }
 
+/// Close a fishing result window left open (it covers the middle of the screen, e.g. a merchant's
+/// shop). Returns whether one was closed.
+pub fn close_leftover_result(ctx: &mut Ctx) -> Step<bool> {
+    let close = ctx.point_opt("fishing_close_button_pos");
+    close_result(ctx, close)
+}
+
 /// The Fishing dialog, after closing a result window left open in front of it (e.g. by a cast that
 /// was given up). Waits up to `ms` for the dialog.
 fn find_dialog(ctx: &mut Ctx, cast: (i32, i32), close: Option<(i32, i32)>, ms: u64) -> Step<Dialog> {

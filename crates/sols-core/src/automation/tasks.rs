@@ -5,7 +5,7 @@ use std::time::Instant;
 use crossbeam_channel::Sender;
 
 use super::ctx::{Abort, Ctx, Step, fail};
-use super::{auto_roll, crafting, dailies, items, limbo, paths, quest_board, relaunch, ui};
+use super::{auto_roll, crafting, dailies, items, limbo, merchant, paths, quest_board, relaunch, ui};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TaskKind {
@@ -25,6 +25,12 @@ pub enum TaskKind {
         index: usize,
     },
     UnequipAura,
+    /// Teleport to a merchant that just arrived and buy / exchange (see `automation::merchant`).
+    /// `merchant` is empty for a manual run (whoever is there); `arrived_at` is unix seconds.
+    MerchantVisit {
+        merchant: String,
+        arrived_at: i64,
+    },
     Dailies,
     SeasonPass,
     QuestBoard,
@@ -77,6 +83,8 @@ impl TaskKind {
             TaskKind::LimboExit { .. } | TaskKind::LimboEnter => 90,
             TaskKind::BiomeItems { .. } => 80,
             TaskKind::Resonance { .. } => 75,
+            // The merchant leaves 3 minutes after it arrives.
+            TaskKind::MerchantVisit { .. } => 72,
             TaskKind::UnequipAura => 70,
             TaskKind::IntervalItem { .. } => 60,
             TaskKind::AutoRollCheck => 55,
@@ -122,6 +130,8 @@ impl TaskKind {
             TaskKind::BiomeItems { biome } => format!("Use items for {biome}"),
             TaskKind::IntervalItem { index } => format!("Interval item #{}", index + 1),
             TaskKind::UnequipAura => "Unequip aura".into(),
+            TaskKind::MerchantVisit { merchant, .. } if merchant.is_empty() => "Visit merchant".into(),
+            TaskKind::MerchantVisit { merchant, .. } => format!("Visit merchant ({merchant})"),
             TaskKind::Dailies => "Claim daily quests".into(),
             TaskKind::SeasonPass => "Claim season pass".into(),
             TaskKind::QuestBoard => "Quest board".into(),
@@ -153,6 +163,7 @@ impl TaskKind {
                 | TaskKind::Resonance { .. }
                 | TaskKind::Delivery { .. }
                 | TaskKind::DailyQuest { .. }
+                | TaskKind::MerchantVisit { .. }
                 | TaskKind::Crafting
                 | TaskKind::PlayPath { .. }
                 | TaskKind::RecordPath { .. }
@@ -213,6 +224,7 @@ pub fn run(ctx: &mut Ctx, kind: &TaskKind) -> Step {
         TaskKind::BiomeItems { biome } => items::biome_items(ctx, biome),
         TaskKind::IntervalItem { index } => items::interval_item(ctx, *index),
         TaskKind::UnequipAura => ui::unequip_aura(ctx),
+        TaskKind::MerchantVisit { merchant: m, arrived_at } => merchant::visit(ctx, m, *arrived_at),
         TaskKind::Dailies => dailies::claim_dailies(ctx),
         TaskKind::SeasonPass => dailies::claim_season_pass(ctx),
         TaskKind::QuestBoard => quest_board::run(ctx),

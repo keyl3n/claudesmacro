@@ -76,6 +76,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, st: &SharedState) {
             ("Craft at Stella", TaskKind::Crafting),
             ("Unequip aura", TaskKind::UnequipAura),
             ("Auto Roll check", TaskKind::AutoRollCheck),
+            ("Visit merchant", TaskKind::MerchantVisit { merchant: String::new(), arrived_at: 0 }),
             ("Reset character", TaskKind::ResetCharacter),
             ("Enter Limbo", TaskKind::LimboEnter),
             ("Relaunch Roblox", TaskKind::Relaunch { reason: "requested from the GUI".into() }),

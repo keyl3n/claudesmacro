@@ -1,41 +1,210 @@
 //! Merchant detection from the chat box (OCR), read-only: no input is sent, so this runs on the
 //! supervisor thread. Each merchant's arrival text is read through its own color mask
 //! (J.JARAM `ocr_worker.py`): Jester purple, Mari white, Rin orange.
+//!
+//! An arrival line stays in the chat until enough newer messages push it out, which in a quiet
+//! server can take much longer than the repeat filter on the Merchants page. So instead of
+//! reporting every read that shows the line, [`ArrivalTracker`] counts each merchant's arrival
+//! lines and reports a merchant only when the chat shows more of them than before.
+
+use std::collections::HashMap;
 
 use crate::config::Config;
 use crate::config::calibration::Rect;
-use crate::data::merchants::MERCHANTS;
+use crate::data::merchants::{MERCHANTS, MerchantInfo};
 use crate::platform::capture::{self, Frame};
 use crate::platform::fuzzy;
 use crate::platform::ocr::{OcrOptions, OcrService};
 
-pub struct OcrHit {
-    pub merchant: String,
-    pub score: f64,
+/// One read of the chat box.
+pub struct ChatRead {
+    /// Arrival lines of each merchant.
+    pub counts: Vec<(&'static str, usize)>,
+    /// The chat showed text at all (so a missing arrival line really scrolled away, rather than the
+    /// chat being closed or covered).
+    pub visible: bool,
     pub crop: Frame,
 }
 
-/// Read the chat region and return the best merchant match above the threshold.
-pub fn check(cfg: &Config, client: Rect, ocr: &OcrService) -> Option<OcrHit> {
+/// Read the chat region: how many arrival lines of each merchant it shows.
+pub fn read(cfg: &Config, client: Rect, ocr: &OcrService) -> Option<ChatRead> {
     let region = cfg.calibration.region("chat_box_ocr_pos", client)?;
     let frame = capture::grab(region)?;
-    let mut best: Option<(String, f64, String)> = None;
-    for m in MERCHANTS {
-        let opts = OcrOptions { scale: 2, color_mask: Some((m.chat_rgb, 60)) };
-        let Ok(text) = ocr.read(&frame, opts) else { continue };
-        let score = fuzzy::best_line_score(&text, m.chat_text, 4);
-        if score >= cfg.merchants.ocr_threshold as f64 && best.as_ref().map(|b| score > b.1).unwrap_or(true) {
-            best = Some((m.name.to_string(), score, text));
+    let threshold = cfg.merchants.ocr_threshold as f64;
+    let counts = MERCHANTS
+        .iter()
+        .map(|m| {
+            let opts = OcrOptions { scale: 2, color_mask: Some((m.chat_rgb, 60)) };
+            let n = ocr.read(&frame, opts).map(|text| count_arrivals(&text, m, threshold)).unwrap_or(0);
+            (m.name, n)
+        })
+        .collect();
+    let plain = ocr.read(&frame, OcrOptions { scale: 2, color_mask: None }).unwrap_or_default();
+    let visible = plain.lines().filter(|l| l.chars().filter(|c| c.is_alphabetic()).count() >= 3).count() >= 2;
+    Some(ChatRead { counts, visible, crop: frame })
+}
+
+/// How well `text` reads as `m`'s arrival line, compared with the other merchants' lines (Mari's
+/// "...arrived on the island..." and Rin's "...arrived on the island!!" are close).
+fn arrival_score(text: &str, m: &MerchantInfo) -> Option<f64> {
+    let own = fuzzy::best_line_score(text, m.chat_text, 1);
+    let other = MERCHANTS
+        .iter()
+        .filter(|o| o.name != m.name)
+        .map(|o| fuzzy::best_line_score(text, o.chat_text, 1))
+        .fold(0.0f64, f64::max);
+    (own >= other).then_some(own)
+}
+
+/// Arrival lines of merchant `m` in an OCR'd chat (a line may wrap onto the next one).
+pub fn count_arrivals(text: &str, m: &MerchantInfo, threshold: f64) -> usize {
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let (mut i, mut n) = (0, 0);
+    while i < lines.len() {
+        let matched = (1..=2)
+            .take_while(|len| i + len <= lines.len())
+            .find(|&len| arrival_score(&lines[i..i + len].join(" "), m).is_some_and(|s| s >= threshold));
+        match matched {
+            Some(len) => {
+                n += 1;
+                i += len;
+            }
+            None => i += 1,
         }
     }
-    let (mut name, score, text) = best?;
-    // Mari ("...") vs Rin ("!!") tie-break on punctuation.
-    if name == "Mari" || name == "Rin" {
-        if text.contains("!!") && !text.contains("...") {
-            name = "Rin".into();
-        } else if text.contains("...") && !text.contains("!!") {
-            name = "Mari".into();
-        }
+    n
+}
+
+/// Reads in a row (with the chat showing text) that must show fewer arrival lines before the
+/// tracker believes one scrolled away. One read missing a line is OCR noise, not a scroll.
+const SCROLLED_AFTER: u32 = 3;
+
+/// Tells a merchant's new arrival line from one that is still in the chat.
+#[derive(Default)]
+pub struct ArrivalTracker {
+    /// Arrival lines per merchant the chat is known to show.
+    shown: HashMap<&'static str, usize>,
+    /// Reads in a row that showed fewer.
+    fewer: HashMap<&'static str, u32>,
+    seeded: bool,
+}
+
+impl ArrivalTracker {
+    /// Forget everything; the next read only takes note of the lines already in the chat
+    /// (when the macro starts, an old arrival line is not a new merchant).
+    pub fn reset(&mut self) {
+        *self = Self::default();
     }
-    Some(OcrHit { merchant: name, score, crop: frame })
+
+    /// Take in one read; returns the merchants that just arrived.
+    pub fn update(&mut self, counts: &[(&'static str, usize)], visible: bool) -> Vec<&'static str> {
+        let mut arrived = Vec::new();
+        for &(name, n) in counts {
+            let shown = self.shown.entry(name).or_insert(0);
+            let fewer = self.fewer.entry(name).or_insert(0);
+            if n > *shown {
+                if self.seeded {
+                    arrived.push(name);
+                }
+                *shown = n;
+                *fewer = 0;
+            } else if n < *shown {
+                if visible {
+                    *fewer += 1;
+                    if *fewer >= SCROLLED_AFTER {
+                        *shown = n;
+                        *fewer = 0;
+                    }
+                }
+            } else {
+                *fewer = 0;
+            }
+        }
+        self.seeded = true;
+        arrived
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::merchants::lookup;
+
+    #[test]
+    fn counts_arrival_lines() {
+        let mari = lookup("Mari").unwrap();
+        let chat = "[Tip]: If you found an issue, please join our community\nserver and let the devs know it.\n\
+                    [Merchant]: Mari has arrived on the island...\n[Windy]: A refreshing and cool wind\n\
+                    [Merchant]: Mari has arrived\non the island...";
+        assert_eq!(count_arrivals(chat, mari, 0.8), 2);
+        assert_eq!(count_arrivals("[Tip]: There is a Black Merchant that appears", mari, 0.8), 0);
+        assert_eq!(count_arrivals("[Merchant]: Mori hos orrived on the islond...", mari, 0.8), 1);
+        let rin = lookup("Rin").unwrap();
+        assert_eq!(count_arrivals("[Merchant]: Rin has arrived on the island!!", rin, 0.8), 1);
+        assert_eq!(count_arrivals("[Merchant]: Rin has arrived on the island!!", mari, 0.8), 0);
+    }
+
+    /// The live logs of 2026-11-08 had Mari "arrive" at 04:56, 05:06, 05:25, 05:36 and 05:48: one
+    /// chat line read again each time the 10-minute repeat filter ran out.
+    #[test]
+    fn a_line_still_in_the_chat_is_not_a_new_arrival() {
+        let mut t = ArrivalTracker::default();
+        assert!(t.update(&[("Mari", 0), ("Jester", 0)], true).is_empty());
+        assert_eq!(t.update(&[("Mari", 1), ("Jester", 0)], true), ["Mari"]);
+        for _ in 0..200 {
+            assert!(t.update(&[("Mari", 1), ("Jester", 0)], true).is_empty());
+        }
+        // OCR missing it now and then, or the chat closed for a while: still the same line.
+        assert!(t.update(&[("Mari", 0)], true).is_empty());
+        assert!(t.update(&[("Mari", 1)], true).is_empty());
+        for _ in 0..20 {
+            assert!(t.update(&[("Mari", 0)], false).is_empty());
+        }
+        assert!(t.update(&[("Mari", 1)], true).is_empty());
+        // The next Mari while the old line is still there: two lines.
+        assert_eq!(t.update(&[("Mari", 2)], true), ["Mari"]);
+        // Both scroll away; a later arrival is new again.
+        for _ in 0..SCROLLED_AFTER {
+            assert!(t.update(&[("Mari", 0)], true).is_empty());
+        }
+        assert_eq!(t.update(&[("Mari", 1)], true), ["Mari"]);
+    }
+
+    /// Counts on a real screenshot (1920x1080, Roblox windowed, chat open), with the preset's chat
+    /// region: `CHAT_SHOT=path cargo test -- --ignored chat_screenshot --nocapture`.
+    #[test]
+    #[ignore]
+    fn chat_screenshot() {
+        let Ok(path) = std::env::var("CHAT_SHOT") else { return };
+        let shot = crate::platform::capture::frame_from_png(&std::fs::read(path).unwrap(), (0, 0)).unwrap();
+        let v = crate::config::calibration::PRESET_WINDOWED_1080.values.iter().find(|(k, _)| *k == "chat_box_ocr_pos");
+        let v = v.unwrap().1;
+        let frame = shot.crop(Rect::new(v[0], v[1], v[2], v[3])).unwrap();
+        let ocr = OcrService::start();
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        for m in MERCHANTS {
+            let text = ocr.read(&frame, OcrOptions { scale: 2, color_mask: Some((m.chat_rgb, 60)) }).unwrap();
+            println!("{}: {} line(s) in {text:?}", m.name, count_arrivals(&text, m, 0.8));
+        }
+        let plain = ocr.read(&frame, OcrOptions { scale: 2, color_mask: None }).unwrap();
+        println!("plain: {plain:?}");
+        assert_eq!(
+            count_arrivals(
+                &ocr.read(&frame, OcrOptions { scale: 2, color_mask: Some(([255; 3], 60)) }).unwrap(),
+                lookup("Mari").unwrap(),
+                0.8
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn lines_already_in_the_chat_at_start_are_not_reported() {
+        let mut t = ArrivalTracker::default();
+        assert!(t.update(&[("Mari", 1)], true).is_empty());
+        assert!(t.update(&[("Mari", 1)], true).is_empty());
+        t.reset();
+        assert!(t.update(&[("Mari", 1)], true).is_empty());
+        assert_eq!(t.update(&[("Jester", 1)], true), ["Jester"]);
+    }
 }

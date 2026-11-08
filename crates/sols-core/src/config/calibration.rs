@@ -114,6 +114,18 @@ pub const KEYS: &[CalKey] = &[
     p!("grail_offer_button", "Grail: offer button", "Quest Helpers"),
     p!("npc_dialogue_box", "NPC dialogue box (click to skip)", "Quest Helpers"),
     r!("npc_dialogue_options_region", "NPC dialogue option buttons (whole row)", "Quest Helpers"),
+    // Merchants (automatic purchasing; also uses the two NPC dialogue entries above)
+    r!("npc_name_ocr_region", "NPC name in the dialogue box (OCR)", "Merchants"),
+    r!("merchant_shop_title_region", "Shop window title (OCR)", "Merchants"),
+    r!("merchant_item_name_region", "Item name, e.g. \"Fortune Spoid II | Epic\" (OCR)", "Merchants"),
+    r!("merchant_stock_region", "Stock Left (OCR)", "Merchants"),
+    r!("merchant_amount_box", "Amount box", "Merchants"),
+    p!("merchant_set_max_button", "Set to Max button", "Merchants"),
+    r!("merchant_purchase_button", "Purchase / Exchange button, with its text", "Merchants"),
+    r!("merchant_item_tabs_region", "Row of item buttons (all 5)", "Merchants"),
+    p!("merchant_shop_close_button", "Shop close button (X)", "Merchants"),
+    p!("jester_exchange_set_max_button", "Item Exchanger: Set to Max", "Merchants"),
+    r!("jester_exchange_points_region", "Item Exchanger: \"Points in Total\" (OCR)", "Merchants"),
 ];
 
 pub fn key_info(key: &str) -> Option<&'static CalKey> {
@@ -195,6 +207,19 @@ pub const PRESET_WINDOWED_1080: Preset = Preset {
         ("fishing_confirm_sell_all_button", &[832, 595]),
         ("npc_dialogue_box", &[960, 760]),
         ("npc_dialogue_options_region", &[540, 880, 840, 48]),
+        // Measured on Mari's dialogue and shop (November 2026). The Item Exchanger entries are
+        // placed from the wiki's screenshot of it, on the same window frame as the shop.
+        ("npc_name_ocr_region", &[745, 672, 420, 42]),
+        ("merchant_shop_title_region", &[1150, 326, 390, 26]),
+        ("merchant_item_name_region", &[1108, 364, 700, 32]),
+        ("merchant_stock_region", &[898, 549, 172, 20]),
+        ("merchant_amount_box", &[875, 589, 352, 31]),
+        ("merchant_set_max_button", &[1339, 604]),
+        ("merchant_purchase_button", &[876, 628, 606, 47]),
+        ("merchant_item_tabs_region", &[869, 689, 950, 44]),
+        ("merchant_shop_close_button", &[1808, 339]),
+        ("jester_exchange_set_max_button", &[1596, 604]),
+        ("jester_exchange_points_region", &[1240, 588, 245, 32]),
     ],
 };
 

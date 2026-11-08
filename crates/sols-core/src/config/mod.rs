@@ -227,9 +227,93 @@ impl Default for MerchantRule {
     }
 }
 
+/// What to buy of one item when its merchant has it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct BuyRule {
+    pub buy: bool,
+    /// How many to buy per visit; 0 = as many as the shop sells ("Set to Max").
+    pub amount: u32,
+}
+
+/// What to give the Jester's Item Exchanger of one item.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct ExchangeRule {
+    pub exchange: bool,
+    /// How many to keep; the rest is exchanged.
+    pub keep: u32,
+}
+
+/// Automatic merchant visits: teleport to a merchant that just arrived and buy (see
+/// `automation::merchant`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AutoBuyConfig {
+    pub enabled: bool,
+    /// Post what was bought / exchanged to the webhook.
+    pub webhook_summary: bool,
+    /// Attach a screenshot of the shop to that message.
+    pub screenshot: bool,
+    /// Merchant -> item -> rule (every item each merchant can stock).
+    pub items: BTreeMap<String, BTreeMap<String, BuyRule>>,
+    /// Item -> what to exchange at the Jester for points, before buying from him.
+    pub jester_exchange: BTreeMap<String, ExchangeRule>,
+}
+
+impl Default for AutoBuyConfig {
+    fn default() -> Self {
+        let mut c = Self {
+            enabled: false,
+            webhook_summary: true,
+            screenshot: false,
+            items: BTreeMap::new(),
+            jester_exchange: BTreeMap::new(),
+        };
+        c.normalize();
+        c
+    }
+}
+
+impl AutoBuyConfig {
+    /// One rule per item the merchants can stock (and nothing else).
+    fn normalize(&mut self) {
+        self.items.retain(|m, _| merchants::lookup(m).is_some_and(|i| i.name == m.as_str()));
+        for m in merchants::MERCHANTS {
+            let rules = self.items.entry(m.name.to_string()).or_default();
+            rules.retain(|item, _| m.shop.iter().any(|i| i.name == item.as_str()));
+            for i in m.shop {
+                rules.entry(i.name.to_string()).or_default();
+            }
+        }
+        self.jester_exchange.retain(|item, _| merchants::exchange_item(item).is_some());
+        for i in merchants::JESTER_EXCHANGE {
+            self.jester_exchange.entry(i.name.to_string()).or_default();
+        }
+    }
+
+    pub fn buy_rule(&self, merchant: &str, item: &str) -> Option<&BuyRule> {
+        self.items.get(merchant)?.get(item).filter(|r| r.buy)
+    }
+
+    pub fn wants_to_buy(&self, merchant: &str) -> bool {
+        self.items.get(merchant).is_some_and(|rules| rules.values().any(|r| r.buy))
+    }
+
+    pub fn wants_to_exchange(&self) -> bool {
+        self.jester_exchange.values().any(|r| r.exchange)
+    }
+
+    /// Is there anything to do at this merchant?
+    pub fn wants_visit(&self, merchant: &str) -> bool {
+        self.wants_to_buy(merchant) || (merchant == "Jester" && self.wants_to_exchange())
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct MerchantConfig {
+    /// Send merchant notifications to the webhook.
     pub enabled: bool,
     pub source: MerchantSource,
     /// Asset id -> merchant name (log mode).
@@ -242,6 +326,14 @@ pub struct MerchantConfig {
     pub ocr_threshold: f32,
     /// Ignore repeat detections of the same merchant within this many seconds.
     pub dedupe_s: u32,
+    pub auto_buy: AutoBuyConfig,
+}
+
+impl MerchantConfig {
+    /// Should merchants be detected at all (for notifications or for visits)?
+    pub fn detect(&self) -> bool {
+        self.enabled || self.auto_buy.enabled
+    }
 }
 
 impl Default for MerchantConfig {
@@ -255,6 +347,7 @@ impl Default for MerchantConfig {
             ocr_interval_s: 10,
             ocr_threshold: 0.80,
             dedupe_s: 600,
+            auto_buy: AutoBuyConfig::default(),
         }
     }
 }
@@ -711,6 +804,7 @@ impl Config {
         for m in merchants::MERCHANTS {
             self.merchants.rules.entry(m.name.to_string()).or_default();
         }
+        self.merchants.auto_buy.normalize();
         for q in quests::QUEST_TYPES {
             self.quest_board.actions.entry(q.id.to_string()).or_insert(q.default_action);
             self.quest_board.allowed_tiers.entry(q.id.to_string()).or_default();
@@ -762,6 +856,10 @@ impl Config {
             check_ping(&rule.ping, &format!("Merchant {m}"), &mut out);
         }
         check_ping(&self.auras.ping, "Aura", &mut out);
+        let ab = &self.merchants.auto_buy;
+        if ab.enabled && !merchants::MERCHANTS.iter().any(|m| ab.wants_visit(m.name)) {
+            out.push("Merchants: automatic purchasing is on, but no item is ticked to buy or exchange.".into());
+        }
         if self.bot.enabled && self.bot.token.trim().is_empty() {
             out.push("Discord bot: paste the bot token (or turn the bot off).".into());
         }
@@ -802,6 +900,30 @@ mod tests {
         let mut again: Config = serde_json::from_str(&json).unwrap();
         again.normalize();
         assert_eq!(again.webhook.urls, vec!["https://a"]);
+    }
+
+    #[test]
+    fn auto_buy_has_one_rule_per_item() {
+        let mut cfg: Config = serde_json::from_str(
+            r#"{"merchants":{"auto_buy":{"enabled":true,"items":{"Mari":{"Void Coin":{"buy":true,"amount":1},
+            "Rainbow Syrup":{"buy":true}},"Nobody":{}},"jester_exchange":{"Icicle":{"exchange":true,"keep":5}}}}}"#,
+        )
+        .unwrap();
+        cfg.normalize();
+        let ab = &cfg.merchants.auto_buy;
+        assert_eq!(ab.buy_rule("Mari", "Void Coin"), Some(&BuyRule { buy: true, amount: 1 }));
+        assert!(!ab.items["Mari"].contains_key("Rainbow Syrup"), "unobtainable / unknown items are dropped");
+        assert!(!ab.items.contains_key("Nobody"));
+        assert_eq!(ab.items["Jester"].len(), merchants::JESTER_SHOP.len());
+        assert_eq!(ab.jester_exchange["Icicle"], ExchangeRule { exchange: true, keep: 5 });
+        assert_eq!(ab.jester_exchange.len(), merchants::JESTER_EXCHANGE.len());
+        assert!(ab.wants_visit("Mari") && ab.wants_visit("Jester") && !ab.wants_visit("Rin"));
+        // Defaults: off, nothing ticked, and a fresh config already has every entry.
+        let d = Config::first_run().merchants.auto_buy;
+        assert!(!d.enabled && !d.wants_visit("Mari") && !d.wants_visit("Jester"));
+        let mut again = d.clone();
+        again.normalize();
+        assert_eq!(again, d);
     }
 
     #[test]

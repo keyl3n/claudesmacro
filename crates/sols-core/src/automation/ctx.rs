@@ -260,6 +260,12 @@ impl Ctx {
         self.click_xy(x, y)
     }
 
+    /// Click the middle of a calibrated region (a button that is also read with OCR).
+    pub fn click_key_center(&mut self, key: &str) -> Step {
+        let (x, y) = self.region(key)?.center();
+        self.click_xy(x, y)
+    }
+
     /// Tap a named key ("e", "esc", "enter"...).
     pub fn tap(&mut self, name: &str, hold_ms: u64) -> Step {
         self.checkpoint()?;

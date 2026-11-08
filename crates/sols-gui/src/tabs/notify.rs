@@ -1,4 +1,5 @@
 use egui::Ui;
+use sols_core::automation::TaskKind;
 use sols_core::config::MerchantSource;
 use sols_core::data::{auras, biomes, merchants};
 use sols_core::engine::SharedState;
@@ -214,6 +215,9 @@ pub fn merchants(app: &mut App, ui: &mut Ui, st: &SharedState) {
         }
     });
 
+    auto_buy(app, ui);
+    let c = &mut app.draft.merchants;
+
     section_title(ui, "Log detection (hosts-file trick)");
     help(
         ui,
@@ -295,6 +299,79 @@ pub fn merchants(app: &mut App, ui: &mut Ui, st: &SharedState) {
         ui.label("s; match threshold");
         ui.add(egui::Slider::new(&mut c.ocr_threshold, 0.5..=1.0));
     });
+}
+
+/// Merchants page: automatic purchasing (teleport to a merchant that arrived and buy).
+fn auto_buy(app: &mut App, ui: &mut Ui) {
+    let ab = &mut app.draft.merchants.auto_buy;
+    section_title(ui, "Automatic purchasing");
+    ui.checkbox(&mut ab.enabled, "Visit merchants when they arrive and buy the items ticked below");
+    help(
+        ui,
+        "Needs a Merchant Teleporter (the game's Robux shop) and merchant detection (Detect from, above; it runs          even with notifications off). When a merchant arrives, the macro resets, uses the teleporter, talks to the          merchant and buys in the shop. Each item's name, price and stock are read before buying: an item whose          price doesn't match this list is skipped, and the log says why. One visit per arrival. Without a          teleporter, or when no merchant is there (a false detection), the macro carries on. The Merchants group          on the Calibration page has to be set (the 1920x1080 windowed preset has it).",
+    );
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut ab.webhook_summary, "Post what was bought to the webhook");
+        ui.checkbox(&mut ab.screenshot, "with a screenshot of the shop");
+    });
+    ui.horizontal(|ui| {
+        if ui.button("Run now").clicked() {
+            app.engine.run_now(TaskKind::MerchantVisit { merchant: String::new(), arrived_at: 0 });
+        }
+        ui.weak("teleports to whichever merchant is on the island and buys from it (uses the saved settings)");
+    });
+    for m in merchants::MERCHANTS {
+        let rules = ab.items.entry(m.name.to_string()).or_default();
+        let ticked = rules.values().filter(|r| r.buy).count();
+        let currency =
+            m.shop.first().map_or("", |i| if i.currency == merchants::Currency::Points { "points" } else { "coins" });
+        egui::CollapsingHeader::new(format!("{} (sells for {currency}): {ticked} ticked", m.name))
+            .id_salt(("auto_buy", m.name))
+            .show(ui, |ui| {
+                egui::Grid::new(("auto_buy_items", m.name)).num_columns(4).striped(true).show(ui, |ui| {
+                    ui.weak("Buy");
+                    ui.weak("How many (0 = all)");
+                    ui.weak("Price each");
+                    ui.weak("Most in stock");
+                    ui.end_row();
+                    for item in m.shop {
+                        let r = rules.entry(item.name.to_string()).or_default();
+                        ui.checkbox(&mut r.buy, item.name);
+                        ui.add(egui::DragValue::new(&mut r.amount).range(0..=999));
+                        ui.label(item.currency.amount(item.price));
+                        ui.label(item.max_stock.to_string());
+                        ui.end_row();
+                    }
+                });
+                if m.name == "Rin" {
+                    help(ui, "Most talismans can only be bought after finishing Rin's trials.");
+                }
+            });
+        if m.name == "Jester" {
+            let ticked = ab.jester_exchange.values().filter(|r| r.exchange).count();
+            egui::CollapsingHeader::new(format!("Jester's Item Exchanger: {ticked} ticked"))
+                .id_salt("auto_exchange")
+                .show(ui, |ui| {
+                    help(
+                        ui,
+                        "Before buying from the Jester, give him these for Dark Points. Keep: how many to hold on to                          (e.g. Void Coins for the Oblivion Potion, Eternal Flames for crafting).",
+                    );
+                    egui::Grid::new("auto_exchange_items").num_columns(3).striped(true).show(ui, |ui| {
+                        ui.weak("Exchange");
+                        ui.weak("Keep");
+                        ui.weak("Points each");
+                        ui.end_row();
+                        for item in merchants::JESTER_EXCHANGE {
+                            let r = ab.jester_exchange.entry(item.name.to_string()).or_default();
+                            ui.checkbox(&mut r.exchange, item.name);
+                            ui.add(egui::DragValue::new(&mut r.keep).range(0..=100_000));
+                            ui.label(item.points.to_string());
+                            ui.end_row();
+                        }
+                    });
+                });
+        }
+    }
 }
 
 pub fn auras(app: &mut App, ui: &mut Ui) {

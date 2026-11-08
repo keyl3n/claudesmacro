@@ -106,6 +106,23 @@ impl Frame {
         out
     }
 
+    /// The part of the frame inside screen rectangle `r` (clipped to the frame), if any.
+    pub fn crop(&self, r: Rect) -> Option<Frame> {
+        let x0 = r.x.max(self.rect.x);
+        let y0 = r.y.max(self.rect.y);
+        let x1 = (r.x + r.w).min(self.rect.x + self.rect.w);
+        let y1 = (r.y + r.h).min(self.rect.y + self.rect.h);
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let mut bgra = Vec::with_capacity(((x1 - x0) * (y1 - y0) * 4) as usize);
+        for y in y0..y1 {
+            let start = (((y - self.rect.y) * self.rect.w + (x0 - self.rect.x)) * 4) as usize;
+            bgra.extend_from_slice(&self.bgra[start..start + ((x1 - x0) * 4) as usize]);
+        }
+        Some(Frame { rect: Rect::new(x0, y0, x1 - x0, y1 - y0), bgra })
+    }
+
     pub fn to_rgba_image(&self) -> image::RgbaImage {
         let mut rgba = Vec::with_capacity(self.bgra.len());
         for p in self.bgra.chunks_exact(4) {
@@ -120,6 +137,16 @@ impl Frame {
         let _ = self.to_rgba_image().write_to(&mut out, image::ImageFormat::Png);
         out.into_inner()
     }
+}
+
+/// A PNG (e.g. a test fixture cropped from a screenshot) as a frame whose top-left is at `origin`.
+pub fn frame_from_png(bytes: &[u8], origin: (i32, i32)) -> Option<Frame> {
+    let img = image::load_from_memory(bytes).ok()?.to_rgb8();
+    let mut bgra = Vec::with_capacity((img.width() * img.height() * 4) as usize);
+    for p in img.pixels() {
+        bgra.extend_from_slice(&[p[2], p[1], p[0], 255]);
+    }
+    Some(Frame { rect: Rect::new(origin.0, origin.1, img.width() as i32, img.height() as i32), bgra })
 }
 
 /// Grab a screen rectangle. Creates and frees the GDI objects per call (cheap for small regions).

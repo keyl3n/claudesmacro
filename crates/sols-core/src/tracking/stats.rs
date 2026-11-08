@@ -27,6 +27,10 @@ pub struct Counters {
     pub relaunches: u64,
     pub disconnects: u64,
     pub limbo_exits: u64,
+    /// Merchants the macro teleported to and talked to.
+    pub merchant_visits: u64,
+    pub merchant_bought: BTreeMap<String, u64>,
+    pub merchant_exchanged: BTreeMap<String, u64>,
     pub uptime_s: u64,
 }
 
@@ -36,7 +40,7 @@ impl Counters {
     }
 
     /// The totals shown on the Stats page and by the Discord bot's `/stats` (uptime is separate).
-    pub fn totals(&self) -> [(&'static str, u64); 15] {
+    pub fn totals(&self) -> [(&'static str, u64); 18] {
         [
             ("Biomes seen", self.biomes.values().sum()),
             ("Merchants", self.merchants.values().sum()),
@@ -53,6 +57,9 @@ impl Counters {
             ("Relaunches", self.relaunches),
             ("Disconnects", self.disconnects),
             ("Limbo exits", self.limbo_exits),
+            ("Merchant visits", self.merchant_visits),
+            ("Bought from merchants", self.merchant_bought.values().sum()),
+            ("Exchanged at the Jester", self.merchant_exchanged.values().sum()),
         ]
     }
 }
@@ -91,6 +98,9 @@ pub enum Stat<'a> {
     Relaunch,
     Disconnect,
     LimboExit,
+    MerchantVisit,
+    MerchantBought(&'a str, u64),
+    MerchantExchanged(&'a str, u64),
     Uptime(u64),
 }
 
@@ -132,6 +142,9 @@ impl Stats {
                 Stat::Relaunch => c.relaunches += 1,
                 Stat::Disconnect => c.disconnects += 1,
                 Stat::LimboExit => c.limbo_exits += 1,
+                Stat::MerchantVisit => c.merchant_visits += 1,
+                Stat::MerchantBought(i, n) => Counters::bump(&mut c.merchant_bought, i, *n),
+                Stat::MerchantExchanged(i, n) => Counters::bump(&mut c.merchant_exchanged, i, *n),
                 Stat::Uptime(s) => c.uptime_s += s,
             }
         }

@@ -10,6 +10,9 @@ A single-account macro for the Roblox game **Sol's RNG**, written in Rust: `sols
   user or `@everyone` ping per biome.
 - **Merchant logs**: from the Roblox log through the hosts-file trick, and/or OCR of the chat box. Mari, Jester
   and Rin are covered, each with its own ping.
+- **Automatic merchant purchasing**: when a merchant arrives, uses your Merchant Teleporter and buys the items you
+  ticked (Mari, Jester, Rin), after exchanging biome items at the Jester if you want. Every item's name, price and
+  stock are checked on screen before and after buying.
 - **Aura roll detection**: detected from the game's auto-equip in the Roblox log. Rarities come from the wiki,
   and a ping threshold can be set.
 - **Auto-fishing** with selling at Captain Flarg. Before each cast it checks that the Fishing dialog is on
@@ -113,6 +116,34 @@ On the Merchants page:
 The **Unmatched failed assets** list shows other failed asset ids, which helps confirm the trick works.
 Alternatively, select **Chat OCR**: it reads the chat box (keep the chat open) using each merchant's text color.
 
+## Automatic merchant purchasing
+
+On the Merchants page, turn on **Visit merchants when they arrive** and tick what to buy from each merchant. The
+lists hold everything Mari, the Jester and Rin can stock, with the wiki's prices. **How many** is a number, or 0 for
+as many as the shop sells (Set to Max). For the Jester you can also tick biome items to give his **Item Exchanger**
+for Dark Points first, with how many to keep.
+
+You need a **Merchant Teleporter** (the game's Robux shop) and merchant detection (Detect from, on the same page). When
+a merchant arrives, the macro:
+
+1. resets your character (this also leaves Limbo and reels in a fishing line), uses the Merchant Teleporter and
+   presses E,
+2. reads the name in the dialogue box, clicks through the dialogue and picks **Open** (or the Jester's **Exchange**),
+3. clicks each item in the shop and reads its name, then sets the amount to 1 and reads the price on the Purchase
+   button. An item whose price doesn't match the list is never bought (that's how a misread "Lucky Potion" is told
+   apart from "Lucky Potion L"), and the log says what it read,
+4. sets the amount (never more than "Stock Left"), checks that the price follows, buys, and checks that the stock went
+   down,
+5. closes the shop, posts what it bought to the webhook, and goes back to its idle activity.
+
+Each arrival gets one visit. Without a Merchant Teleporter, or when no merchant is there (a false detection, or it
+already left), the macro carries on with its other tasks. Merchants leave after 3 minutes, so a visit that can't start
+within 2.5 minutes of the arrival is skipped. **Run now** (Merchants or Status page, `/run` in Discord) visits whichever
+merchant is on the island.
+
+The windows are found through the **Merchants** calibration group, which the 1920x1080 windowed preset includes. The
+Item Exchanger entries come from the wiki's screenshot of it: test them the first time the Jester comes.
+
 ## Discord bot (remote control)
 
 An optional bot, hosted by ClaudesMacro itself, that lets you control the macro with slash commands. It connects
@@ -159,5 +190,6 @@ Setup (**Discord bot** page):
 - FishSol v2.1: fishing, selling, paths
 - J.JARAM: merchant asset ids, the hosts trick, chat OCR colors, webhook rate limits
 - EndSol and Noteab: calibration presets, quest board, crafting, reconnect, aura detection
-- The Sol's RNG wiki: biomes, quests, auras and items
+- The Sol's RNG wiki: biomes, quests, auras, items, and what the merchants sell
+- Noteab (and its forks): the merchant visit sequence (teleporter, E, dialogue, shop item buttons)
 - `timeless-rng`: biome colors and icons

@@ -99,6 +99,11 @@ pub struct SharedState {
     /// The macro opened the Quest Board and has not confirmed it closed (e.g. stopped mid-visit).
     /// The next character reset clicks the board's close button first.
     pub quest_board_open: bool,
+    /// A merchant's shop / Item Exchanger is open (a visit was stopped halfway); the next character
+    /// reset closes it first.
+    pub merchant_window_open: bool,
+    /// When each merchant was last visited (talked to), so one arrival gets one visit.
+    pub merchant_visits: HashMap<String, Instant>,
     pub unmatched_assets: VecDeque<String>,
     pub fflag_warnings: Vec<String>,
     pub hosts: hosts::HostsStatus,
@@ -896,7 +901,7 @@ fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
                 st.add_history("merchant", format!("{merchant} arrived"));
             }
             shared.state.write().last_merchant = Some((merchant.clone(), Local::now()));
-            if !running || !cfg.merchants.enabled {
+            if !running || !cfg.merchants.detect() {
                 return;
             }
             let source_ok = match cfg.merchants.source {
@@ -904,8 +909,20 @@ fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
                 CfgMerchantSource::Logs => source == MerchantSource::Logs,
                 CfgMerchantSource::ChatOcr => source == MerchantSource::ChatOcr,
             };
+            if !source_ok {
+                return;
+            }
+            let ab = &cfg.merchants.auto_buy;
+            if ab.enabled {
+                if ab.wants_visit(&merchant) {
+                    let kind = TaskKind::MerchantVisit { merchant: merchant.clone(), arrived_at: at.timestamp() };
+                    shared.queue_task(kind, false);
+                } else {
+                    shared.info(format!("Nothing is ticked to buy from {merchant}, so no visit"));
+                }
+            }
             let rule = cfg.merchants.rules.get(&merchant).cloned().unwrap_or_default();
-            if source_ok && rule.notify {
+            if cfg.merchants.enabled && rule.notify {
                 let via_ocr = source == MerchantSource::ChatOcr;
                 let shot = if via_ocr {
                     png
@@ -972,6 +989,8 @@ fn supervisor_thread(shared: Arc<Shared>) {
     let mut last_slow = Instant::now() - Duration::from_secs(120);
     let mut menu_press_for: Option<Instant> = None;
     let mut roblox_seen = false;
+    let mut arrivals = merchant_ocr::ArrivalTracker::default();
+    let mut chat_for: Option<(bool, Option<String>)> = None;
     loop {
         while let Ok(ev) = shared.listener.events.try_recv() {
             match ev {
@@ -1009,8 +1028,16 @@ fn supervisor_thread(shared: Arc<Shared>) {
             }
         }
 
+        // The chat changes completely with a new server, and lines already in it when the macro
+        // starts are not new arrivals: start over (the first read only takes note of them). A
+        // pause keeps what was seen, so an arrival during the pause is reported on resume.
+        let chat_key = (shared.control.state() != RunState::Stopped, shared.state.read().job_id.clone());
+        if chat_for.as_ref() != Some(&chat_key) {
+            arrivals.reset();
+            chat_for = Some(chat_key);
+        }
         if running
-            && cfg.merchants.enabled
+            && cfg.merchants.detect()
             && cfg.merchants.source != CfgMerchantSource::Logs
             && last_ocr.elapsed() >= Duration::from_secs(cfg.merchants.ocr_interval_s.max(3) as u64)
         {
@@ -1023,13 +1050,18 @@ fn supervisor_thread(shared: Arc<Shared>) {
                 && shared.ocr.status().is_ok()
                 && let Some(client) =
                     window::find_roblox_window().and_then(|w| w.is_foreground().then(|| w.client_rect()).flatten())
-                && let Some(hit) = merchant_ocr::check(&cfg, client, &shared.ocr)
+                && let Some(read) = merchant_ocr::read(&cfg, client, &shared.ocr)
             {
-                let png = hit.crop.to_png();
-                let _ = shared.event_tx.send((
-                    GameEvent::Merchant { merchant: hit.merchant, at: Utc::now(), source: MerchantSource::ChatOcr },
-                    Some(png),
-                ));
+                for merchant in arrivals.update(&read.counts, read.visible) {
+                    let _ = shared.event_tx.send((
+                        GameEvent::Merchant {
+                            merchant: merchant.to_string(),
+                            at: Utc::now(),
+                            source: MerchantSource::ChatOcr,
+                        },
+                        Some(read.crop.to_png()),
+                    ));
+                }
             }
         }
 

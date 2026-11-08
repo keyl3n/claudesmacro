@@ -21,6 +21,11 @@ pub fn reset_character(ctx: &mut Ctx) -> Step {
             other => other?,
         }
     }
+    // Same for a merchant's shop window left open by a visit that was stopped.
+    if ctx.shared.state.read().merchant_window_open {
+        ctx.log("A merchant window was left open; closing it before resetting");
+        ctx.critical(super::merchant::close_leftover_window)?;
+    }
     ctx.status("Resetting character");
     ctx.critical(|ctx| {
         // If the chat box has the keyboard (someone clicked into it), Esc would only release it,
@@ -202,6 +207,13 @@ pub fn unequip_aura(ctx: &mut Ctx) -> Step {
 /// Open the inventory, search `item`, verify the first slot by OCR, set `amount`, press Use.
 /// Returns false when the item was not found (verification mismatch).
 pub fn use_item(ctx: &mut Ctx, item: &str, amount: u32) -> Step<bool> {
+    use_item_checked(ctx, item, amount, false)
+}
+
+/// [`use_item`]; `must_verify` checks the first slot by OCR even when that check is turned off on
+/// the Items page, and treats a slot that can't be checked as not found (the Merchant Teleporter
+/// has to be there before the macro goes looking for the merchant).
+pub fn use_item_checked(ctx: &mut Ctx, item: &str, amount: u32, must_verify: bool) -> Step<bool> {
     for key in [
         "inventory_menu",
         "items_tab",
@@ -214,6 +226,13 @@ pub fn use_item(ctx: &mut Ctx, item: &str, amount: u32) -> Step<bool> {
         if !ctx.has_key(key) {
             return fail(format!("item use needs '{key}' calibrated"));
         }
+    }
+    let can_verify = ctx.has_key("first_item_slot_ocr_pos") && ctx.shared.ocr.status().is_ok();
+    if must_verify && !can_verify {
+        ctx.warn(format!(
+            "Can't check that the first inventory slot is '{item}' (calibrate 'First item slot (OCR check)'); not using it"
+        ));
+        return Ok(false);
     }
     ctx.focus()?;
     ctx.status(format!("Using {amount}x {item}"));
@@ -236,7 +255,7 @@ pub fn use_item(ctx: &mut Ctx, item: &str, amount: u32) -> Step<bool> {
     ctx.sleep_ms(500)?;
     ctx.click_key("first_item_inventory_slot_pos")?;
     ctx.sleep_ms(450)?;
-    if ctx.cfg.items.verify_with_ocr && ctx.has_key("first_item_slot_ocr_pos") && ctx.shared.ocr.status().is_ok() {
+    if (ctx.cfg.items.verify_with_ocr || must_verify) && can_verify {
         let text = ctx.ocr_key("first_item_slot_ocr_pos", OcrOptions::default()).unwrap_or_default();
         let ok = fuzzy::contains_fuzzy(&text, item, 0.6) || first_word_match(&text, item);
         if !ok {

@@ -42,6 +42,9 @@ const LABELS: &[(&str, &str)] = &[
     ("record_stop", "Stop path recording"),
     ("reel_click_gap_ms", "Time between reel clicks (ms)"),
     ("reel_max_s", "Stop reeling after (s)"),
+    ("auto_buy", "Automatic purchasing"),
+    ("jester_exchange", "Jester's Item Exchanger"),
+    ("webhook_summary", "Post what was bought to the webhook"),
 ];
 
 /// `every_min` -> "Every (min)", `unequip_before_paths` -> "Unequip before paths". Keys that are

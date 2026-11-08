@@ -12,6 +12,7 @@ pub mod fishing;
 pub mod fishing_vision;
 pub mod items;
 pub mod limbo;
+pub mod merchant;
 pub mod merchant_ocr;
 pub mod paths;
 pub mod quest_board;
