@@ -382,6 +382,8 @@ impl Default for AuraConfig {
     }
 }
 
+/// One rule of configs before v0.5.4 (biome + item + amount); moved into [`BiomeItems`] by
+/// [`Config::normalize`].
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct BiomeItemRule {
@@ -394,6 +396,36 @@ pub struct BiomeItemRule {
 impl Default for BiomeItemRule {
     fn default() -> Self {
         Self { enabled: true, biome: "Glitched".into(), item: String::new(), amount: 1 }
+    }
+}
+
+/// An item to use, and how many.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ItemUse {
+    pub enabled: bool,
+    pub item: String,
+    pub amount: u32,
+}
+
+impl Default for ItemUse {
+    fn default() -> Self {
+        Self { enabled: true, item: String::new(), amount: 1 }
+    }
+}
+
+/// The items to use when one biome starts, in the order they are used.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct BiomeItems {
+    pub enabled: bool,
+    pub biome: String,
+    pub items: Vec<ItemUse>,
+}
+
+impl Default for BiomeItems {
+    fn default() -> Self {
+        Self { enabled: true, biome: "Glitched".into(), items: Vec::new() }
     }
 }
 
@@ -417,7 +449,12 @@ impl Default for IntervalItemRule {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ItemsConfig {
-    pub biome_rules: Vec<BiomeItemRule>,
+    /// One entry per biome (the GUI never adds a biome twice).
+    pub biome_items: Vec<BiomeItems>,
+    /// The flat rule list of configs before v0.5.4; moved into `biome_items` by
+    /// [`Config::normalize`].
+    #[serde(rename = "biome_rules", skip_serializing_if = "Vec::is_empty")]
+    pub legacy_biome_rules: Vec<BiomeItemRule>,
     pub interval_rules: Vec<IntervalItemRule>,
     /// OCR the first inventory slot to verify the searched item before using it.
     pub verify_with_ocr: bool,
@@ -425,8 +462,51 @@ pub struct ItemsConfig {
 
 impl Default for ItemsConfig {
     fn default() -> Self {
-        Self { biome_rules: Vec::new(), interval_rules: Vec::new(), verify_with_ocr: true }
+        Self {
+            biome_items: Vec::new(),
+            legacy_biome_rules: Vec::new(),
+            interval_rules: Vec::new(),
+            verify_with_ocr: true,
+        }
     }
+}
+
+impl ItemsConfig {
+    /// The enabled items to use when `biome` starts, in order (empty = nothing to do).
+    pub fn for_biome(&self, biome: &str) -> Vec<ItemUse> {
+        self.biome_items
+            .iter()
+            .filter(|s| s.enabled && biomes::same_biome(&s.biome, biome))
+            .flat_map(|s| s.items.iter())
+            .filter(|i| i.enabled && !i.item.trim().is_empty() && i.amount > 0)
+            .cloned()
+            .collect()
+    }
+
+    /// (item, how many earlier interval rules use the same item): names a rule independently of
+    /// its place in the list, so reordering the list keeps each rule's timer.
+    pub fn interval_ref(&self, index: usize) -> Option<(String, usize)> {
+        let r = self.interval_rules.get(index)?;
+        Some((r.item.trim().to_string(), nth_same(self.interval_rules.iter().map(|r| r.item.as_str()), index)))
+    }
+
+    /// The interval rule named by [`ItemsConfig::interval_ref`].
+    pub fn interval_rule(&self, item: &str, nth: usize) -> Option<&IntervalItemRule> {
+        find_nth(self.interval_rules.iter().map(|r| r.item.as_str()), item, nth).map(|i| &self.interval_rules[i])
+    }
+}
+
+/// How many entries before `index` have the same name (case and punctuation ignored).
+fn nth_same<'a>(names: impl Iterator<Item = &'a str>, index: usize) -> usize {
+    let names: Vec<String> = names.map(crate::util::norm_key).collect();
+    let Some(key) = names.get(index) else { return 0 };
+    names[..index].iter().filter(|n| *n == key).count()
+}
+
+/// Index of the `nth` entry (0-based) named `name` (case and punctuation ignored).
+fn find_nth<'a>(names: impl Iterator<Item = &'a str>, name: &str, nth: usize) -> Option<usize> {
+    let key = crate::util::norm_key(name);
+    names.enumerate().filter(|(_, n)| crate::util::norm_key(n) == key).nth(nth).map(|(i, _)| i)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -598,19 +678,26 @@ pub struct CraftJob {
     pub potion: String,
     /// "Add Everything + Craft" cycles per session.
     pub cycles: u32,
+    /// Craft this every N minutes. Missing in configs before v0.5.4 (they had one interval for
+    /// every job): it loads as 0 and [`Config::normalize`] fills in the old shared interval.
+    #[serde(default)]
+    pub every_min: f32,
 }
 
 impl Default for CraftJob {
     fn default() -> Self {
-        Self { enabled: true, potion: "Fortune Potion I".into(), cycles: 5 }
+        Self { enabled: true, potion: "Fortune Potion I".into(), cycles: 5, every_min: 60.0 }
     }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct CraftingConfig {
+    /// Craft on a schedule (each job on its own interval).
     pub enabled: bool,
-    pub every_min: f32,
+    /// The shared interval of configs before v0.5.4; moved into each job by [`Config::normalize`].
+    #[serde(rename = "every_min", skip_serializing)]
+    pub legacy_every_min: Option<f32>,
     pub jobs: Vec<CraftJob>,
     pub auto_state: AutoAddState,
     pub add_wait_s: f32,
@@ -621,12 +708,26 @@ impl Default for CraftingConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            every_min: 60.0,
+            legacy_every_min: None,
             jobs: vec![CraftJob::default()],
             auto_state: AutoAddState::On,
             add_wait_s: 1.0,
             craft_wait_s: 4.0,
         }
+    }
+}
+
+impl CraftingConfig {
+    /// (potion, how many earlier jobs craft the same potion): names a job independently of its
+    /// place in the list (see [`ItemsConfig::interval_ref`]).
+    pub fn job_ref(&self, index: usize) -> Option<(String, usize)> {
+        let j = self.jobs.get(index)?;
+        Some((j.potion.trim().to_string(), nth_same(self.jobs.iter().map(|j| j.potion.as_str()), index)))
+    }
+
+    /// The job named by [`CraftingConfig::job_ref`].
+    pub fn job(&self, potion: &str, nth: usize) -> Option<&CraftJob> {
+        find_nth(self.jobs.iter().map(|j| j.potion.as_str()), potion, nth).map(|i| &self.jobs[i])
     }
 }
 
@@ -793,6 +894,24 @@ impl Config {
         if !legacy.trim().is_empty() && !self.webhook.urls.iter().any(|u| u.trim() == legacy.trim()) {
             self.webhook.urls.insert(0, legacy.trim().to_string());
         }
+        // Configs before v0.5.4 had one flat list of biome + item rules; group them per biome.
+        for r in std::mem::take(&mut self.items.legacy_biome_rules) {
+            let i = match self.items.biome_items.iter().position(|s| biomes::same_biome(&s.biome, &r.biome)) {
+                Some(i) => i,
+                None => {
+                    self.items.biome_items.push(BiomeItems { biome: r.biome.clone(), ..BiomeItems::default() });
+                    self.items.biome_items.len() - 1
+                }
+            };
+            self.items.biome_items[i].items.push(ItemUse { enabled: r.enabled, item: r.item, amount: r.amount });
+        }
+        // ...and one crafting interval shared by every job.
+        let shared_interval = self.crafting.legacy_every_min.take().unwrap_or(60.0);
+        for j in &mut self.crafting.jobs {
+            if j.every_min.is_nan() || j.every_min <= 0.0 {
+                j.every_min = shared_interval;
+            }
+        }
         // Drop settings for biomes that are no longer in the table (e.g. removed entries).
         self.biomes.per_biome.retain(|name, _| biomes::BIOMES.iter().any(|b| b.name == name.as_str()));
         for b in biomes::BIOMES {
@@ -931,6 +1050,74 @@ mod tests {
         let p = Ping::Role("123".into());
         assert_eq!(serde_json::to_string(&p).unwrap(), r#"{"type":"Role","id":"123"}"#);
         assert_eq!(serde_json::to_string(&Ping::Everyone).unwrap(), r#"{"type":"Everyone"}"#);
+    }
+
+    #[test]
+    fn flat_biome_rules_migrate_per_biome() {
+        let old = r#"{"items":{"biome_rules":[
+            {"enabled":true,"biome":"Glitched","item":"Heavenly Potion","amount":2},
+            {"enabled":true,"biome":"Dreamspace","item":"Lucky Potion","amount":5},
+            {"enabled":false,"biome":"glitched","item":"Oblivion Potion","amount":1}
+        ]}}"#;
+        let mut cfg: Config = serde_json::from_str(old).unwrap();
+        cfg.normalize();
+        let sets = &cfg.items.biome_items;
+        assert_eq!(sets.len(), 2);
+        assert_eq!(sets[0].biome, "Glitched");
+        let names: Vec<_> = sets[0].items.iter().map(|i| (i.item.as_str(), i.amount, i.enabled)).collect();
+        assert_eq!(names, vec![("Heavenly Potion", 2, true), ("Oblivion Potion", 1, false)]);
+        assert_eq!(sets[1].items[0].item, "Lucky Potion");
+        // Disabled items are left out; the old list is not written back.
+        let used: Vec<_> = cfg.items.for_biome("GLITCHED").into_iter().map(|i| i.item).collect();
+        assert_eq!(used, vec!["Heavenly Potion"]);
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(!json.contains("biome_rules"));
+        let mut again: Config = serde_json::from_str(&json).unwrap();
+        again.normalize();
+        assert_eq!(again, cfg);
+    }
+
+    #[test]
+    fn shared_crafting_interval_moves_into_jobs() {
+        let old = r#"{"crafting":{"enabled":true,"every_min":45.0,"jobs":[
+            {"enabled":true,"potion":"Fortune Potion I","cycles":3},
+            {"enabled":true,"potion":"Haste Potion I","cycles":2,"every_min":10.0}
+        ]}}"#;
+        let mut cfg: Config = serde_json::from_str(old).unwrap();
+        cfg.normalize();
+        let every: Vec<f32> = cfg.crafting.jobs.iter().map(|j| j.every_min).collect();
+        assert_eq!(every, vec![45.0, 10.0]);
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(!json.contains(r#""every_min":45.0,"jobs""#), "shared interval is not written back");
+        let mut again: Config = serde_json::from_str(&json).unwrap();
+        again.normalize();
+        assert_eq!(again, cfg);
+        // Without an old shared interval, jobs get the old default (60).
+        let mut cfg: Config = serde_json::from_str(r#"{"crafting":{"jobs":[{"potion":"X"}]}}"#).unwrap();
+        cfg.normalize();
+        assert_eq!(cfg.crafting.jobs[0].every_min, 60.0);
+    }
+
+    #[test]
+    fn rule_refs_survive_reordering() {
+        let mut items = ItemsConfig::default();
+        for name in ["Strange Controller", "Biome Randomizer", "strange controller"] {
+            items.interval_rules.push(IntervalItemRule { item: name.into(), ..Default::default() });
+        }
+        assert_eq!(items.interval_ref(0), Some(("Strange Controller".into(), 0)));
+        assert_eq!(items.interval_ref(2), Some(("strange controller".into(), 1)));
+        items.interval_rules[2].every_min = 5.0;
+        items.interval_rules.swap(0, 2);
+        // The rule that was 2nd "Strange Controller" is now first, so it is ("...", 0).
+        assert_eq!(items.interval_rule("Strange Controller", 0).unwrap().every_min, 5.0);
+        assert_eq!(items.interval_rule("Biome Randomizer", 0).unwrap().item, "Biome Randomizer");
+        assert!(items.interval_rule("Biome Randomizer", 1).is_none());
+        assert!(items.interval_ref(9).is_none());
+
+        let mut c = CraftingConfig::default();
+        c.jobs.push(CraftJob { potion: "Fortune Potion I".into(), every_min: 7.0, ..Default::default() });
+        assert_eq!(c.job_ref(1), Some(("Fortune Potion I".into(), 1)));
+        assert_eq!(c.job("fortune potion i", 1).unwrap().every_min, 7.0);
     }
 
     #[test]

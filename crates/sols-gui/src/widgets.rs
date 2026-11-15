@@ -52,15 +52,6 @@ pub fn biome_checklist(ui: &mut Ui, list: &mut Vec<String>) {
     });
 }
 
-/// Biome combo box.
-pub fn biome_combo(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, value: &mut String) {
-    egui::ComboBox::from_id_salt(id_salt).width(150.0).selected_text(value.as_str()).show_ui(ui, |ui| {
-        for name in biomes::all_names() {
-            ui.selectable_value(value, name.to_string(), name);
-        }
-    });
-}
-
 /// Item name field with suggestions from the wiki item list.
 pub fn item_field(ui: &mut Ui, value: &mut String, width: f32) {
     ui.vertical(|ui| {
@@ -92,6 +83,94 @@ pub fn csv_editor(ui: &mut Ui, list: &mut Vec<String>, hint: &str, width: f32) {
     }
 }
 
+/// A list whose rows can be put in a different order by dragging their handle (the dots on the
+/// left). `row` draws the rest of row `i` in a horizontal layout. A drag only moves rows within
+/// this list, and is dropped where the line shows; Esc cancels it.
+pub fn drag_list<T>(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    items: &mut Vec<T>,
+    mut row: impl FnMut(&mut Ui, usize, &mut T),
+) {
+    /// The payload: which list, and which row is being dragged.
+    struct DragRow {
+        list: egui::Id,
+        from: usize,
+    }
+    let list_id = ui.make_persistent_id(id_salt);
+    let ctx = ui.ctx().clone();
+    let dragging = egui::DragAndDrop::payload::<DragRow>(&ctx).filter(|d| d.list == list_id).map(|d| d.from);
+    let mut rects = Vec::with_capacity(items.len());
+    for (i, item) in items.iter_mut().enumerate() {
+        let r = ui
+            .horizontal(|ui| {
+                ui.dnd_drag_source(list_id.with(i), DragRow { list: list_id, from: i }, drag_handle)
+                    .response
+                    .on_hover_text("Drag to change the order");
+                row(ui, i, item);
+            })
+            .response;
+        rects.push(r.rect);
+    }
+    let Some(from) = dragging else { return };
+    let (Some(first), Some(last)) = (rects.first(), rects.last()) else { return };
+    let visuals = ui.visuals().clone();
+    // Mark the row being moved.
+    if let Some(r) = rects.get(from) {
+        ui.painter().rect_stroke(
+            r.expand(2.0),
+            3.0,
+            egui::Stroke::new(1.0, visuals.selection.stroke.color.gamma_multiply(0.5)),
+            egui::StrokeKind::Outside,
+        );
+    }
+    let Some(pos) = ctx.pointer_interact_pos() else { return };
+    let area = first.union(*last).expand2(egui::vec2(24.0, 14.0));
+    if !area.contains(pos) {
+        return;
+    }
+    // Drop before the first row whose middle is below the pointer.
+    let to = rects.iter().position(|r| pos.y < r.center().y).unwrap_or(rects.len());
+    let gap = ui.spacing().item_spacing.y / 2.0;
+    let y = match rects.get(to) {
+        Some(r) => r.top() - gap,
+        None => last.bottom() + gap,
+    };
+    let unchanged = to == from || to == from + 1;
+    if !unchanged {
+        ui.painter().hline(area.x_range().shrink(20.0), y, egui::Stroke::new(2.0, visuals.selection.stroke.color));
+    }
+    if ui.input(|i| i.pointer.any_released()) {
+        egui::DragAndDrop::clear_payload(&ctx);
+        if !unchanged {
+            move_item(items, from, to);
+        }
+    }
+}
+
+/// Move `items[from]` so that it ends up just before what is now `items[to]` (`to` may be
+/// `items.len()`: the end).
+pub fn move_item<T>(items: &mut Vec<T>, from: usize, to: usize) {
+    if from >= items.len() || to > items.len() {
+        return;
+    }
+    let item = items.remove(from);
+    let to = if to > from { to - 1 } else { to };
+    items.insert(to, item);
+}
+
+/// Six dots to grab a row by.
+fn drag_handle(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 18.0), egui::Sense::hover());
+    let color =
+        if ui.rect_contains_pointer(rect) { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() };
+    for col in [-1.0, 1.0] {
+        for line in [-1.0, 0.0, 1.0] {
+            ui.painter().circle_filled(rect.center() + egui::vec2(col * 2.5, line * 4.5), 1.3, color);
+        }
+    }
+}
+
 pub fn help(ui: &mut Ui, text: &str) {
     ui.add(egui::Label::new(egui::RichText::new(text).small().weak()).wrap());
 }
@@ -100,4 +179,78 @@ pub fn section_title(ui: &mut Ui, text: &str) {
     ui.add_space(4.0);
     ui.heading(text);
     ui.separator();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{drag_list, move_item};
+
+    /// Drag row `from`'s handle to `to_y` with simulated mouse input; returns the new order.
+    fn drag(from: usize, to_y: impl Fn(&[egui::Rect]) -> f32) -> String {
+        let ctx = egui::Context::default();
+        let mut items = vec!['a', 'b', 'c', 'd'];
+        let mut handles = Vec::new();
+        let frame = |events: Vec<egui::Event>, items: &mut Vec<char>, handles: &mut Vec<egui::Rect>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))),
+                events,
+                ..Default::default()
+            };
+            handles.clear();
+            let mut out = ctx.run_ui(input, |ui| {
+                drag_list(ui, "test", items, |ui, _, it| {
+                    // The handle is already placed when the row's own widgets start.
+                    handles.push(ui.min_rect());
+                    ui.label(it.to_string());
+                });
+            });
+            out.textures_delta.clear();
+        };
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(vec![], &mut items, &mut handles);
+        let start = handles[from].left_center() + egui::vec2(5.0, 0.0);
+        let end = egui::pos2(start.x, to_y(&handles));
+        frame(vec![egui::Event::PointerMoved(start)], &mut items, &mut handles);
+        frame(vec![press(start, true)], &mut items, &mut handles);
+        for step in 1..=10 {
+            let p = start + (end - start) * (step as f32 / 10.0);
+            frame(vec![egui::Event::PointerMoved(p)], &mut items, &mut handles);
+        }
+        frame(vec![press(end, false)], &mut items, &mut handles);
+        frame(vec![], &mut items, &mut handles);
+        items.into_iter().collect()
+    }
+
+    #[test]
+    fn dragging_a_handle_reorders_rows() {
+        // Below the middle of the last row: to the end.
+        assert_eq!(drag(0, |h| h[3].center().y + 4.0), "bcda");
+        // Just above the middle of the 2nd row: before it.
+        assert_eq!(drag(3, |h| h[1].center().y - 2.0), "adbc");
+        // Dropped where it already is: no change.
+        assert_eq!(drag(1, |h| h[1].center().y + 2.0), "abcd");
+        // Released far away from the list: cancelled.
+        assert_eq!(drag(0, |_| 390.0), "abcd");
+    }
+
+    #[test]
+    fn move_item_positions() {
+        let moved = |from, to| {
+            let mut v = vec!['a', 'b', 'c', 'd'];
+            move_item(&mut v, from, to);
+            v.into_iter().collect::<String>()
+        };
+        assert_eq!(moved(0, 2), "bacd");
+        assert_eq!(moved(0, 4), "bcda");
+        assert_eq!(moved(3, 0), "dabc");
+        assert_eq!(moved(2, 1), "acbd");
+        assert_eq!(moved(1, 1), "abcd");
+        assert_eq!(moved(1, 2), "abcd");
+        assert_eq!(moved(9, 0), "abcd");
+    }
 }

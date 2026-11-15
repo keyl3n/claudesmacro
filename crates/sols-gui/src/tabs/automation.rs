@@ -1,6 +1,7 @@
 use egui::Ui;
 use sols_core::automation::TaskKind;
-use sols_core::config::{AutoAddState, BiomeItemRule, CraftJob, IdleActivity, IntervalItemRule};
+use sols_core::config::{AutoAddState, BiomeItems, CraftJob, IdleActivity, IntervalItemRule, ItemUse};
+use sols_core::data::biomes;
 use sols_core::data::daily_quests::{self, DailyAction};
 use sols_core::data::quests::{self, QuestAction};
 use sols_core::data::recipes::STELLA_CRAFTABLES;
@@ -8,7 +9,7 @@ use sols_core::engine::SharedState;
 use sols_core::roblox::links;
 
 use crate::app::App;
-use crate::widgets::{biome_checklist, biome_combo, csv_editor, help, item_field, section_title};
+use crate::widgets::{biome_checklist, csv_editor, drag_list, help, item_field, section_title};
 
 pub fn general(app: &mut App, ui: &mut Ui) {
     let g = &mut app.draft.general;
@@ -92,53 +93,106 @@ pub fn general(app: &mut App, ui: &mut Ui) {
 pub fn items(app: &mut App, ui: &mut Ui) {
     let c = &mut app.draft.items;
     section_title(ui, "Use items when a biome starts");
+    help(
+        ui,
+        "Add a biome, then choose the items to use when it starts (Edit items). In Limbo mode they're used right \
+         after leaving Limbo.",
+    );
     let mut remove = None;
-    egui::Grid::new("biome_items").num_columns(5).striped(true).show(ui, |ui| {
-        ui.weak("On");
-        ui.weak("Biome");
-        ui.weak("Item");
-        ui.weak("Amount");
-        ui.weak("");
-        ui.end_row();
-        for (i, r) in c.biome_rules.iter_mut().enumerate() {
-            ui.checkbox(&mut r.enabled, "");
-            biome_combo(ui, ("bi_biome", i), &mut r.biome);
-            item_field(ui, &mut r.item, 200.0);
-            ui.add(egui::DragValue::new(&mut r.amount).range(1..=10000));
-            if ui.small_button("Remove").clicked() {
-                remove = Some(i);
-            }
+    if c.biome_items.is_empty() {
+        ui.weak("No biomes added yet.");
+    } else {
+        egui::Grid::new("biome_items").num_columns(4).striped(true).show(ui, |ui| {
+            ui.weak("On");
+            ui.weak("Biome");
+            ui.weak("Items, in order");
+            ui.weak("");
             ui.end_row();
+            for (i, s) in c.biome_items.iter_mut().enumerate() {
+                ui.checkbox(&mut s.enabled, "");
+                ui.label(&s.biome);
+                let used: Vec<String> = s
+                    .items
+                    .iter()
+                    .filter(|it| it.enabled && !it.item.trim().is_empty())
+                    .map(|it| format!("{}x {}", it.amount, it.item.trim()))
+                    .collect();
+                if used.is_empty() {
+                    ui.weak("no items yet");
+                } else {
+                    let text = used.join(", ");
+                    ui.scope(|ui| {
+                        ui.set_max_width(420.0);
+                        ui.add(egui::Label::new(&text).truncate()).on_hover_text(&text);
+                    });
+                }
+                ui.horizontal(|ui| {
+                    if ui.small_button("Edit items").clicked() {
+                        app.biome_window = Some(s.biome.clone());
+                    }
+                    if ui.small_button("Remove").clicked() {
+                        remove = Some(i);
+                    }
+                });
+                ui.end_row();
+            }
+        });
+    }
+    if let Some(i) = remove {
+        let gone = c.biome_items.remove(i);
+        if app.biome_window.as_deref() == Some(gone.biome.as_str()) {
+            app.biome_window = None;
+        }
+    }
+    // Each biome once: the list only offers biomes that aren't added yet.
+    let free: Vec<&str> = biomes::all_names()
+        .into_iter()
+        .filter(|n| !c.biome_items.iter().any(|s| biomes::same_biome(&s.biome, n)))
+        .collect();
+    if !free.contains(&app.new_biome.as_str()) {
+        app.new_biome = free.first().map(|s| s.to_string()).unwrap_or_default();
+    }
+    ui.horizontal(|ui| {
+        ui.add_enabled_ui(!free.is_empty(), |ui| {
+            egui::ComboBox::from_id_salt("new_biome_items").width(150.0).selected_text(app.new_biome.as_str()).show_ui(
+                ui,
+                |ui| {
+                    for name in &free {
+                        ui.selectable_value(&mut app.new_biome, name.to_string(), *name);
+                    }
+                },
+            );
+            if ui.button("Add biome").clicked() && !app.new_biome.is_empty() {
+                c.biome_items.push(BiomeItems {
+                    biome: app.new_biome.clone(),
+                    items: vec![ItemUse::default()],
+                    ..BiomeItems::default()
+                });
+                app.biome_window = Some(app.new_biome.clone());
+            }
+        });
+        if free.is_empty() {
+            ui.weak("Every biome is in the list.");
         }
     });
-    if let Some(i) = remove {
-        c.biome_rules.remove(i);
-    }
-    if ui.button("Add biome rule").clicked() {
-        c.biome_rules.push(BiomeItemRule::default());
-    }
-    help(ui, "Rules for the same biome run in order. In Limbo mode they run right after leaving Limbo.");
 
     section_title(ui, "Use items on an interval");
+    help(ui, "Drag the dots on the left to change the order.");
     let mut remove = None;
-    egui::Grid::new("interval_items").num_columns(6).striped(true).show(ui, |ui| {
-        ui.weak("On");
-        ui.weak("Item");
-        ui.weak("Amount");
-        ui.weak("Every (min)");
-        ui.weak("Only in biomes");
-        ui.weak("");
-        ui.end_row();
-        for (i, r) in c.interval_rules.iter_mut().enumerate() {
-            ui.checkbox(&mut r.enabled, "");
-            item_field(ui, &mut r.item, 180.0);
-            ui.add(egui::DragValue::new(&mut r.amount).range(1..=10000));
-            ui.add(egui::DragValue::new(&mut r.every_min).range(0.5..=1440.0).speed(0.5));
-            csv_editor(ui, &mut r.only_in_biomes, "any biome", 160.0);
-            if ui.small_button("Remove").clicked() {
-                remove = Some(i);
-            }
-            ui.end_row();
+    if c.interval_rules.is_empty() {
+        ui.weak("No interval items yet.");
+    }
+    drag_list(ui, "interval_items", &mut c.interval_rules, |ui, i, r| {
+        ui.checkbox(&mut r.enabled, "");
+        item_field(ui, &mut r.item, 180.0);
+        ui.label("x");
+        ui.add(egui::DragValue::new(&mut r.amount).range(1..=10000));
+        ui.label("every");
+        ui.add(egui::DragValue::new(&mut r.every_min).range(0.5..=1440.0).speed(0.5));
+        ui.label("min, only in");
+        csv_editor(ui, &mut r.only_in_biomes, "any biome", 140.0);
+        if ui.small_button("Remove").clicked() {
+            remove = Some(i);
         }
     });
     if let Some(i) = remove {
@@ -174,6 +228,58 @@ pub fn items(app: &mut App, ui: &mut Ui) {
             app.engine.run_now(TaskKind::UseItem { item: app.test_item.clone(), amount: app.test_amount });
         }
     });
+}
+
+/// The "<biome>: items" window opened from the Items page (shown on every page while open).
+pub fn biome_items_window(app: &mut App, ctx: &egui::Context) {
+    let Some(name) = app.biome_window.clone() else { return };
+    let Some(set) = app.draft.items.biome_items.iter_mut().find(|s| s.biome == name) else {
+        // Removed, or the settings were reverted.
+        app.biome_window = None;
+        return;
+    };
+    let mut open = true;
+    let mut done = false;
+    egui::Window::new(format!("{name}: items"))
+        .id(egui::Id::unique("biome_items_window"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .default_pos(ctx.content_rect().center() - egui::vec2(260.0, 160.0))
+        .show(ctx, |ui| {
+            ui.checkbox(&mut set.enabled, format!("Use these items when {name} starts"));
+            help(ui, "Used from top to bottom. Drag the dots on the left to change the order.");
+            ui.add_space(4.0);
+            let mut remove = None;
+            if set.items.is_empty() {
+                ui.weak("No items yet.");
+            }
+            drag_list(ui, ("biome_items", &name), &mut set.items, |ui, i, it| {
+                ui.checkbox(&mut it.enabled, "");
+                item_field(ui, &mut it.item, 220.0);
+                ui.label("x");
+                ui.add(egui::DragValue::new(&mut it.amount).range(1..=10000));
+                if ui.small_button("Remove").clicked() {
+                    remove = Some(i);
+                }
+            });
+            if let Some(i) = remove {
+                set.items.remove(i);
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui.button("Add item").clicked() {
+                    set.items.push(ItemUse::default());
+                }
+                if ui.button("Done").clicked() {
+                    done = true;
+                }
+            });
+            help(ui, "Changes are saved with Save settings, like the rest of the page.");
+        });
+    if !open || done {
+        app.biome_window = None;
+    }
 }
 
 pub fn limbo(app: &mut App, ui: &mut Ui) {
@@ -387,13 +493,16 @@ pub fn crafting(app: &mut App, ui: &mut Ui) {
         "Needs the 'stella_cauldron' path and the Crafting calibration (search box, first slot, Add Everything, Craft).",
     );
     ui.horizontal(|ui| {
-        ui.checkbox(&mut c.enabled, "Craft every");
-        ui.add(egui::DragValue::new(&mut c.every_min).range(5.0..=1440.0));
-        ui.label("min");
-        if ui.button("Run now").clicked() {
+        ui.checkbox(&mut c.enabled, "Craft on a schedule");
+        if ui.button("Run now").on_hover_text("Craft every ticked job now").clicked() {
             app.engine.run_now(TaskKind::Crafting);
         }
     });
+    help(
+        ui,
+        "Each craft has its own interval. Crafts that are due at the same time are done in one trip to the \
+         cauldron; the first trip is 4 minutes after the macro starts.",
+    );
     ui.horizontal(|ui| {
         ui.label("Auto Add button:");
         ui.radio_value(&mut c.auto_state, AutoAddState::Off, "Off");
@@ -408,10 +517,11 @@ pub fn crafting(app: &mut App, ui: &mut Ui) {
         ui.label("s");
     });
     let mut remove = None;
-    egui::Grid::new("craft_jobs").num_columns(4).striped(true).show(ui, |ui| {
+    egui::Grid::new("craft_jobs").num_columns(5).striped(true).show(ui, |ui| {
         ui.weak("On");
         ui.weak("Potion / lantern");
         ui.weak("Add+Craft cycles");
+        ui.weak("Every (min)");
         ui.weak("");
         ui.end_row();
         for (i, j) in c.jobs.iter_mut().enumerate() {
@@ -425,6 +535,7 @@ pub fn crafting(app: &mut App, ui: &mut Ui) {
                 },
             );
             ui.add(egui::DragValue::new(&mut j.cycles).range(1..=500));
+            ui.add(egui::DragValue::new(&mut j.every_min).range(5.0..=1440.0));
             if ui.small_button("Remove").clicked() {
                 remove = Some(i);
             }

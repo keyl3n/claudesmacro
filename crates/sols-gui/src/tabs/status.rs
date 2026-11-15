@@ -38,7 +38,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, st: &SharedState) {
                 .unwrap_or_else(|| "-".into()),
         );
         ui.end_row();
-        ui.label("Limbo");
+        ui.label("Dimension");
         ui.label(if st.in_limbo { "in Limbo" } else { "on Sol's Island" });
         ui.end_row();
         ui.label("Log file");

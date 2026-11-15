@@ -429,7 +429,7 @@ mod tests {
         assert_eq!(get("quest_board.actions.fishing").kind, Kind::Choice(vec!["Accept".into(), "Dismiss".into()]));
         // An empty list of names is editable; an empty list of rules is not.
         assert_eq!(get("auto_roll.off_in_biomes").kind, Kind::List);
-        assert!(!all.iter().any(|s| s.path.starts_with("items.biome_rules")));
+        assert!(!all.iter().any(|s| s.path.starts_with("items.biome_items")));
         // Locked sections never show up.
         assert!(!all.iter().any(|s| s.path.starts_with("bot.") || s.path.starts_with("calibration.")));
         assert_eq!(get("merchants.ocr_threshold").display_value(), "0.8");

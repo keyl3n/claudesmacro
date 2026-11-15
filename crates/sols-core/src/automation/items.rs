@@ -5,16 +5,9 @@ use crate::data::biomes;
 use super::ctx::{Ctx, Step};
 use super::ui;
 
-/// Run every enabled rule for `biome`, in order.
+/// Use every enabled item set up for `biome`, in order.
 pub fn biome_items(ctx: &mut Ctx, biome: &str) -> Step {
-    let rules: Vec<_> = ctx
-        .cfg
-        .items
-        .biome_rules
-        .iter()
-        .filter(|r| r.enabled && !r.item.trim().is_empty() && biomes::same_biome(&r.biome, biome))
-        .cloned()
-        .collect();
+    let rules = ctx.cfg.items.for_biome(biome);
     if rules.is_empty() {
         return Ok(());
     }
@@ -39,8 +32,10 @@ pub fn biome_items(ctx: &mut Ctx, biome: &str) -> Step {
     Ok(())
 }
 
-pub fn interval_item(ctx: &mut Ctx, index: usize) -> Step {
-    let Some(rule) = ctx.cfg.items.interval_rules.get(index).cloned() else { return Ok(()) };
+/// One interval rule, named by [`crate::config::ItemsConfig::interval_ref`] (it may have been
+/// removed since it was queued).
+pub fn interval_item(ctx: &mut Ctx, item: &str, nth: usize) -> Step {
+    let Some(rule) = ctx.cfg.items.interval_rule(item, nth).cloned() else { return Ok(()) };
     if !rule.enabled || rule.item.trim().is_empty() {
         return Ok(());
     }

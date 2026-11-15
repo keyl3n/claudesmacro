@@ -3,6 +3,7 @@ use sols_core::automation::TaskKind;
 use sols_core::config::MerchantSource;
 use sols_core::data::{auras, biomes, merchants};
 use sols_core::engine::SharedState;
+use sols_core::util::fmt_rarity;
 
 use crate::app::App;
 use crate::widgets::{biome_checklist, csv_editor, help, ping_editor, section_title};
@@ -404,8 +405,163 @@ pub fn auras(app: &mut App, ui: &mut Ui) {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.label(format!("Aura database: {} auras", auras::db().len()));
-        if ui.button("Update from the wiki").clicked() {
-            app.engine.update_auras();
+        let busy = app.aura_fetch.is_some();
+        if ui
+            .add_enabled(!busy, egui::Button::new(if busy { "Downloading..." } else { "Update from the wiki" }))
+            .on_hover_text("Download the wiki's aura list and review what changes before anything is saved")
+            .clicked()
+        {
+            app.aura_fetch = Some(app.engine.fetch_aura_update());
         }
     });
+}
+
+/// A wiki download waiting for the user to approve or reject its changes.
+pub struct AuraReview {
+    pub changes: Vec<auras::AuraChange>,
+    /// Ticked = apply this change (same order as `changes`).
+    pub accept: Vec<bool>,
+}
+
+impl AuraReview {
+    pub fn new(changes: Vec<auras::AuraChange>) -> Self {
+        let accept = vec![true; changes.len()];
+        Self { changes, accept }
+    }
+}
+
+/// "1 in 1,000" plus the native rarity and biome when the aura has one.
+fn describe(e: &auras::AuraEntry) -> String {
+    let mut parts = Vec::new();
+    match e.rarity {
+        Some(r) => parts.push(fmt_rarity(r)),
+        None if e.native_rarity.is_none() => parts.push("no rarity".to_string()),
+        None => {}
+    }
+    if let Some(n) = e.native_rarity {
+        let biome = e.native_biome.as_deref().unwrap_or("its biome");
+        parts.push(format!("{} in {biome}", fmt_rarity(n)));
+    }
+    parts.join(", ")
+}
+
+/// Collect a finished wiki download, and show the review window while one is waiting.
+pub fn aura_update_window(app: &mut App, ctx: &egui::Context) {
+    if let Some(rx) = &app.aura_fetch {
+        match rx.try_recv() {
+            Ok(Ok(changes)) => {
+                app.aura_fetch = None;
+                app.aura_review = Some(AuraReview::new(changes));
+            }
+            // The error is in the bottom bar (engine notice).
+            Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => app.aura_fetch = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+    let Some(review) = &mut app.aura_review else { return };
+    let mut open = true;
+    let mut decision: Option<bool> = None;
+    egui::Window::new("Aura data from the wiki")
+        .id(egui::Id::unique("aura_update_window"))
+        .open(&mut open)
+        .collapsible(false)
+        .default_size([560.0, 460.0])
+        .default_pos(ctx.content_rect().center() - egui::vec2(280.0, 230.0))
+        .show(ctx, |ui| {
+            if review.changes.is_empty() {
+                ui.label(format!(
+                    "The wiki has the same auras and rarities as the macro ({} auras). Nothing to change.",
+                    auras::db().len()
+                ));
+                ui.add_space(6.0);
+                if ui.button("Close").clicked() {
+                    decision = Some(false);
+                }
+                return;
+            }
+            help(
+                ui,
+                "Ticked changes are saved when you press Apply. Unticked ones keep what the macro has now, and \
+                 show up again on the next download. Closing this window rejects everything.",
+            );
+            ui.horizontal(|ui| {
+                if ui.small_button("Tick all").clicked() {
+                    review.accept.iter_mut().for_each(|a| *a = true);
+                }
+                if ui.small_button("Untick all").clicked() {
+                    review.accept.iter_mut().for_each(|a| *a = false);
+                }
+            });
+            ui.separator();
+            let bottom = 40.0;
+            egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(ui.available_height() - bottom).show(
+                ui,
+                |ui| {
+                    for (kind, title) in [
+                        (auras::ChangeKind::Added, "New auras"),
+                        (auras::ChangeKind::Removed, "No longer on the wiki"),
+                        (auras::ChangeKind::Changed, "Changed"),
+                    ] {
+                        let idx: Vec<usize> =
+                            (0..review.changes.len()).filter(|&i| review.changes[i].kind() == kind).collect();
+                        if idx.is_empty() {
+                            continue;
+                        }
+                        let ticked = idx.iter().filter(|&&i| review.accept[i]).count();
+                        egui::CollapsingHeader::new(format!("{title} ({ticked} of {} ticked)", idx.len()))
+                            .id_salt(("aura_changes", title))
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    if ui.small_button("Tick these").clicked() {
+                                        idx.iter().for_each(|&i| review.accept[i] = true);
+                                    }
+                                    if ui.small_button("Untick these").clicked() {
+                                        idx.iter().for_each(|&i| review.accept[i] = false);
+                                    }
+                                });
+                                for &i in &idx {
+                                    let c = &review.changes[i];
+                                    let text = match (&c.old, &c.new) {
+                                        (None, Some((name, e))) => format!("{name}: {}", describe(e)),
+                                        (Some((name, e)), None) => format!("{name}: {}", describe(e)),
+                                        (Some((old_name, old)), Some((name, new))) => {
+                                            let mut t = name.clone();
+                                            if old_name != name {
+                                                t.push_str(&format!(" (was \"{old_name}\")"));
+                                            }
+                                            if old != new {
+                                                t.push_str(&format!(": {} -> {}", describe(old), describe(new)));
+                                            }
+                                            t
+                                        }
+                                        (None, None) => continue,
+                                    };
+                                    ui.checkbox(&mut review.accept[i], text);
+                                }
+                            });
+                    }
+                },
+            );
+            ui.separator();
+            let n = review.accept.iter().filter(|a| **a).count();
+            ui.horizontal(|ui| {
+                if ui.add_enabled(n > 0, egui::Button::new(format!("Apply {n} ticked"))).clicked() {
+                    decision = Some(true);
+                }
+                if ui.button("Reject all").clicked() {
+                    decision = Some(false);
+                }
+            });
+        });
+    if decision == Some(true) {
+        let accepted: Vec<_> =
+            review.changes.iter().zip(&review.accept).filter(|(_, a)| **a).map(|(c, _)| c.clone()).collect();
+        app.engine.apply_aura_changes(&accepted);
+    } else if (decision == Some(false) || !open) && !review.changes.is_empty() {
+        app.engine.shared().notice("Aura update rejected; the aura data was not changed.");
+    }
+    if decision.is_some() || !open {
+        app.aura_review = None;
+    }
 }

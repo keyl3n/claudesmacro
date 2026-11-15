@@ -86,6 +86,14 @@ pub struct App {
     pub show_changes: bool,
     /// Which view the "Show changes" window uses (Settings or Config file).
     pub changes_view: crate::diff::View,
+    /// Biome whose "items" window is open (Items page).
+    pub biome_window: Option<String>,
+    /// Biome picked in the Items page's "Add biome" list.
+    pub new_biome: String,
+    /// A wiki aura download that hasn't finished yet.
+    pub aura_fetch: Option<std::sync::mpsc::Receiver<Result<Vec<sols_core::data::auras::AuraChange>, String>>>,
+    /// A finished aura download waiting for approval.
+    pub aura_review: Option<tabs::notify::AuraReview>,
     /// The "unsaved changes, exit anyway?" dialog is open.
     confirm_exit: bool,
     /// The user confirmed exiting; let the next close request through.
@@ -127,6 +135,10 @@ impl App {
             show_token: false,
             show_changes: false,
             changes_view: Default::default(),
+            biome_window: None,
+            new_biome: String::new(),
+            aura_fetch: None,
+            aura_review: None,
             confirm_exit: false,
             allow_close: false,
         }
@@ -400,6 +412,8 @@ impl eframe::App for App {
             });
         });
         let ctx = ui.ctx().clone();
+        tabs::automation::biome_items_window(self, &ctx);
+        tabs::notify::aura_update_window(self, &ctx);
         self.changes_window(&ctx);
         self.exit_guard(&ctx);
     }

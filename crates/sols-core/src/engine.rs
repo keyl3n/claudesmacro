@@ -523,15 +523,36 @@ impl Engine {
         }
     }
 
-    pub fn update_auras(&self) {
+    /// Download aura data from the wiki in the background. The receiver gets what would change
+    /// compared with the data in use (empty = already up to date); nothing is saved until
+    /// [`Engine::apply_aura_changes`].
+    pub fn fetch_aura_update(&self) -> std::sync::mpsc::Receiver<Result<Vec<auras::AuraChange>, String>> {
+        let (tx, rx) = std::sync::mpsc::channel();
         let s = self.shared.clone();
         std::thread::spawn(move || {
             s.notice("Downloading aura data from the wiki...");
-            match auras::update_from_wiki(&s.http) {
-                Ok(n) => s.notice(format!("Aura data updated ({n} auras with rarities).")),
+            let result = auras::fetch_from_wiki(&s.http)
+                .map(|wiki| auras::diff(&auras::db().entries(), &wiki))
+                .map_err(|e| format!("{e:#}"));
+            match &result {
+                Ok(c) if c.is_empty() => s.notice("Aura data is already up to date with the wiki."),
+                Ok(c) => s.notice(format!("Aura data downloaded: {} changes to review.", c.len())),
                 Err(e) => s.notice(format!("Aura update failed: {e}")),
             }
+            let _ = tx.send(result);
         });
+        rx
+    }
+
+    /// Save the aura changes the user accepted (see [`Engine::fetch_aura_update`]).
+    pub fn apply_aura_changes(&self, changes: &[auras::AuraChange]) {
+        match auras::apply_changes(changes) {
+            Ok(n) => {
+                self.shared.info(format!("Aura data: applied {} changes from the wiki ({n} auras)", changes.len()));
+                self.shared.notice(format!("Aura data updated: {} changes applied ({n} auras).", changes.len()));
+            }
+            Err(e) => self.shared.notice(format!("Saving the aura data failed: {e:#}")),
+        }
     }
 
     /// Replay a Roblox log file through the detectors (no webhooks); results go to the log view.
@@ -785,7 +806,7 @@ fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
             };
             if cfg.general.idle_activity == IdleActivity::Limbo && in_limbo && in_list(&cfg.limbo.exit_biomes, &biome) {
                 shared.queue_task(TaskKind::LimboExit { biome: biome.clone() }, false);
-            } else if cfg.items.biome_rules.iter().any(|r| r.enabled && biomes::same_biome(&r.biome, &biome)) {
+            } else if !cfg.items.for_biome(&biome).is_empty() {
                 shared.queue_task(TaskKind::BiomeItems { biome: biome.clone() }, false);
             }
             if quests
@@ -1198,10 +1219,17 @@ impl Scheduler {
         self.due.insert("dailies".into(), now + Duration::from_secs(60));
         self.due.insert("season_pass".into(), now + Duration::from_secs(120));
         self.due.insert("quest_board".into(), now + Duration::from_secs(180));
-        self.due.insert("crafting".into(), now + Duration::from_secs(240));
         self.due.insert("auto_roll".into(), now + Duration::from_secs(10));
         for i in 0..cfg.items.interval_rules.len() {
-            self.due.insert(format!("item{i}"), now + Duration::from_secs(5 + 3 * i as u64));
+            if let Some((item, nth)) = cfg.items.interval_ref(i) {
+                self.due.insert(item_key(&item, nth), now + Duration::from_secs(5 + 3 * i as u64));
+            }
+        }
+        // Every craft job's first run is together, so they share one trip to the cauldron.
+        for i in 0..cfg.crafting.jobs.len() {
+            if let Some((potion, nth)) = cfg.crafting.job_ref(i) {
+                self.due.insert(craft_key(&potion, nth), now + Duration::from_secs(240));
+            }
         }
         self.started = true;
     }
@@ -1238,7 +1266,6 @@ impl Scheduler {
             TaskKind::QuestBoard,
             &mut self.due,
         );
-        check("crafting".into(), cfg.crafting.enabled, cfg.crafting.every_min, TaskKind::Crafting, &mut self.due);
         check(
             "auto_roll".into(),
             cfg.auto_roll.enabled,
@@ -1247,13 +1274,32 @@ impl Scheduler {
             &mut self.due,
         );
         for (i, r) in cfg.items.interval_rules.iter().enumerate() {
+            let Some((item, nth)) = cfg.items.interval_ref(i) else { continue };
             check(
-                format!("item{i}"),
+                item_key(&item, nth),
                 r.enabled && !r.item.trim().is_empty(),
                 r.every_min,
-                TaskKind::IntervalItem { index: i },
+                TaskKind::IntervalItem { item, nth },
                 &mut self.due,
             );
+        }
+        // Each craft job has its own interval; the ones due now go in one task (one trip).
+        let mut craft_due = Vec::new();
+        if cfg.crafting.enabled {
+            for (i, j) in cfg.crafting.jobs.iter().enumerate() {
+                let Some((potion, nth)) = cfg.crafting.job_ref(i) else { continue };
+                if !j.enabled || potion.is_empty() {
+                    continue;
+                }
+                let entry = self.due.entry(craft_key(&potion, nth)).or_insert(now + Duration::from_secs(5));
+                if now >= *entry {
+                    *entry = now + Duration::from_secs_f32(j.every_min.max(0.5) * 60.0);
+                    craft_due.push((potion, nth));
+                }
+            }
+        }
+        if !craft_due.is_empty() {
+            out.push(TaskKind::CraftDue { jobs: craft_due });
         }
         out
     }
@@ -1263,12 +1309,47 @@ impl Scheduler {
             TaskKind::Dailies => "dailies".to_string(),
             TaskKind::SeasonPass => "season_pass".into(),
             TaskKind::QuestBoard => "quest_board".into(),
-            TaskKind::Crafting => "crafting".into(),
             TaskKind::AutoRollCheck => "auto_roll".into(),
-            TaskKind::IntervalItem { index } => format!("item{index}"),
+            TaskKind::IntervalItem { item, nth } => item_key(item, *nth),
+            TaskKind::CraftDue { jobs } => {
+                for (potion, nth) in jobs {
+                    self.due.insert(craft_key(potion, *nth), Instant::now() + Duration::from_secs(30));
+                }
+                return;
+            }
             _ => return,
         };
         self.due.insert(key, Instant::now() + Duration::from_secs(30));
+    }
+}
+
+/// Scheduler key of an interval item rule. Rules are keyed by their item (and which copy of it),
+/// not their place in the list, so reordering the list keeps every rule's timer.
+fn item_key(item: &str, nth: usize) -> String {
+    format!("item:{}:{nth}", crate::util::norm_key(item))
+}
+
+/// Scheduler key of a craft job (see [`item_key`]).
+fn craft_key(potion: &str, nth: usize) -> String {
+    format!("craft:{}:{nth}", crate::util::norm_key(potion))
+}
+
+/// Add a scheduled task to the queue. Due craft jobs join a crafting task that is already waiting,
+/// so they share its trip to the cauldron; other tasks are queued once.
+fn queue_scheduled(queue: &mut Vec<QueuedTask>, kind: TaskKind) {
+    if let TaskKind::CraftDue { jobs } = &kind
+        && let Some(TaskKind::CraftDue { jobs: queued }) =
+            queue.iter_mut().map(|q| &mut q.kind).find(|k| matches!(k, TaskKind::CraftDue { .. }))
+    {
+        for j in jobs {
+            if !queued.contains(j) {
+                queued.push(j.clone());
+            }
+        }
+        return;
+    }
+    if !queue.iter().any(|q| q.kind == kind) {
+        queue.push(QueuedTask { kind, manual: false, not_before: None, seq: 0, reply: None });
     }
 }
 
@@ -1373,10 +1454,7 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
             RunState::Running => {}
         }
         for kind in sched.due_tasks(&cfg) {
-            if !queue.iter().any(|q| q.kind == kind) {
-                let seq = 0;
-                queue.push(QueuedTask { kind, manual: false, not_before: None, seq, reply: None });
-            }
+            queue_scheduled(&mut queue, kind);
         }
         if let Some(t) = pop_task(&mut queue, false) {
             recompute_pending(&shared, &queue);

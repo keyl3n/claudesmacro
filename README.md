@@ -19,9 +19,11 @@ A single-account macro for the Roblox game **Sol's RNG**, written in Rust: `sols
   screen, then plays the reel minigame by keeping the bar's tip on the moving target zone.
 - **Limbo mode**: idles in Limbo via the Portable Crack, resets to Sol's Island when a chosen biome starts, and
   goes back afterwards.
-- **Item rules**: use set amounts of items when a biome starts, or every N minutes (with optional biome limits).
+- **Item rules**: per biome, a list of items and amounts to use (in an order you drag into place) when it
+  starts; or items every N minutes (with optional biome limits).
 - **Aura unequip** before every walk.
-- **Daily quests**, the **Season Pass** "Claim All", and **Stella's cauldron** crafting.
+- **Daily quests**, the **Season Pass** "Claim All", and **Stella's cauldron** crafting (each potion on its own
+  interval).
 - **Quest Board**: walks there, reads each quest by OCR, then claims finished ones, accepts wanted ones and
   dismisses blacklisted ones.
 - **Auto-relaunch** into the private server when Roblox closes, a disconnect isn't recovered, or the client is

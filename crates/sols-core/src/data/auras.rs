@@ -2,7 +2,8 @@
 //!
 //! Bundled snapshot: `assets/auras.json`, generated from the Sol's RNG wiki (Fandom API,
 //! `Category:Auras`, `{{Aura Infobox}}` fields). `data/auras.json` (written by
-//! [`update_from_wiki`]) overrides the bundled copy.
+//! [`apply_changes`] after the user reviewed a [`fetch_from_wiki`] download) overrides the bundled
+//! copy.
 //!
 //! The game's RPC uses internal ids such as `AbyssalHunter`, `Virtual_Ultimate`, `veylune` or
 //! `:Flushed:_Pumpkinity`; lookups compare lowercase alphanumerics only, so these all match their
@@ -54,6 +55,11 @@ impl AuraDb {
 
     pub fn is_empty(&self) -> bool {
         self.by_key.is_empty()
+    }
+
+    /// Every aura by its wiki name.
+    pub fn entries(&self) -> AuraMap {
+        self.by_key.values().map(|i| (i.name.clone(), i.entry.clone())).collect()
     }
 
     /// Find an aura by RPC internal id or display name.
@@ -111,9 +117,98 @@ pub fn db() -> Arc<AuraDb> {
     cell().load_full()
 }
 
-/// Download aura data from the wiki, save it to `data/auras.json`, and swap it in.
-/// Returns the number of auras with a known rarity.
-pub fn update_from_wiki(client: &reqwest::blocking::Client) -> Result<usize> {
+/// Aura name -> rarities, the format of `assets/auras.json` and `data/auras.json`.
+pub type AuraMap = BTreeMap<String, AuraEntry>;
+
+/// One difference between the aura data in use and a wiki download. Auras are matched by name,
+/// ignoring case and punctuation, so `old` and `new` can spell the name differently.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AuraChange {
+    /// The aura as the macro has it (None = new on the wiki).
+    pub old: Option<(String, AuraEntry)>,
+    /// The aura as the wiki has it (None = gone from the wiki).
+    pub new: Option<(String, AuraEntry)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeKind {
+    Added,
+    Removed,
+    Changed,
+}
+
+impl AuraChange {
+    pub fn kind(&self) -> ChangeKind {
+        match (&self.old, &self.new) {
+            (None, _) => ChangeKind::Added,
+            (_, None) => ChangeKind::Removed,
+            _ => ChangeKind::Changed,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        self.new.as_ref().or(self.old.as_ref()).map(|(n, _)| n.as_str()).unwrap_or_default()
+    }
+}
+
+/// What changes when `new` replaces `old`: added, removed and changed auras, each sorted by name.
+pub fn diff(old: &AuraMap, new: &AuraMap) -> Vec<AuraChange> {
+    let old_by_key: HashMap<String, (&String, &AuraEntry)> = old.iter().map(|(n, e)| (norm_key(n), (n, e))).collect();
+    let new_by_key: HashMap<String, (&String, &AuraEntry)> = new.iter().map(|(n, e)| (norm_key(n), (n, e))).collect();
+    let owned = |(n, e): (&String, &AuraEntry)| (n.clone(), e.clone());
+    let mut out: Vec<AuraChange> = Vec::new();
+    for (k, &(name, entry)) in &new_by_key {
+        match old_by_key.get(k) {
+            None => out.push(AuraChange { old: None, new: Some(owned((name, entry))) }),
+            Some(&(old_name, old_entry)) if old_name != name || old_entry != entry => {
+                out.push(AuraChange { old: Some(owned((old_name, old_entry))), new: Some(owned((name, entry))) })
+            }
+            Some(_) => {}
+        }
+    }
+    for (k, &(name, entry)) in &old_by_key {
+        if !new_by_key.contains_key(k) {
+            out.push(AuraChange { old: Some(owned((name, entry))), new: None });
+        }
+    }
+    let rank = |c: &AuraChange| match c.kind() {
+        ChangeKind::Added => 0,
+        ChangeKind::Removed => 1,
+        ChangeKind::Changed => 2,
+    };
+    out.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.name().to_lowercase().cmp(&b.name().to_lowercase())));
+    out
+}
+
+/// `base` with `changes` applied.
+pub fn with_changes(base: &AuraMap, changes: &[AuraChange]) -> AuraMap {
+    let mut out = base.clone();
+    for c in changes {
+        for (name, _) in c.old.iter().chain(c.new.iter()) {
+            let key = norm_key(name);
+            out.retain(|n, _| norm_key(n) != key);
+        }
+        if let Some((name, entry)) = &c.new {
+            out.insert(name.clone(), entry.clone());
+        }
+    }
+    out
+}
+
+/// Apply the changes the user accepted to the aura data in use, save it to `data/auras.json` and
+/// swap it in. Changes left out keep the current data. Returns the number of auras afterwards.
+pub fn apply_changes(changes: &[AuraChange]) -> Result<usize> {
+    let merged = with_changes(&db().entries(), changes);
+    let json = serde_json::to_string_pretty(&merged)?;
+    crate::util::atomic_write(&override_path(), json.as_bytes()).context("writing data/auras.json")?;
+    let new_db = AuraDb::from_json(&json)?;
+    let n = new_db.len();
+    cell().store(Arc::new(new_db));
+    Ok(n)
+}
+
+/// Download every aura page from the wiki. Nothing is saved; see [`diff`] and [`apply_changes`].
+pub fn fetch_from_wiki(client: &reqwest::blocking::Client) -> Result<AuraMap> {
     const API: &str = "https://sol-rng.fandom.com/api.php";
     let infobox = Regex::new(r"(?i)\{\{\s*Aura[ _]Infobox")?;
     let num = Regex::new(r"(?i)1\s*in\s*([\d,]+)")?;
@@ -187,11 +282,7 @@ pub fn update_from_wiki(client: &reqwest::blocking::Client) -> Result<usize> {
     if out.is_empty() {
         anyhow::bail!("the wiki returned no aura pages");
     }
-    let known = out.values().filter(|e| e.rarity.is_some() || e.native_rarity.is_some()).count();
-    let json = serde_json::to_string_pretty(&out)?;
-    crate::util::atomic_write(&override_path(), json.as_bytes()).context("writing data/auras.json")?;
-    cell().store(Arc::new(AuraDb::from_json(&json)?));
-    Ok(known)
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -225,5 +316,45 @@ mod tests {
         assert_eq!(pretty_id(":Flushed:_Pumpkinity"), "Flushed : Pumpkinity");
         assert_eq!(pretty_id("Virtual_Ultimate"), "Virtual Ultimate");
         assert_eq!(pretty_id("Gaze"), "Gaze");
+    }
+
+    fn entry(rarity: u64) -> AuraEntry {
+        AuraEntry { rarity: Some(rarity), ..Default::default() }
+    }
+
+    #[test]
+    fn diff_and_partial_apply() {
+        let old: AuraMap =
+            [("Common", entry(2)), ("Gone", entry(10)), ("Abyssal hunter", entry(100)), ("Same", entry(5))]
+                .into_iter()
+                .map(|(n, e)| (n.to_string(), e))
+                .collect();
+        let new: AuraMap =
+            [("Common", entry(3)), ("Fresh", entry(50)), ("Abyssal Hunter", entry(100)), ("Same", entry(5))]
+                .into_iter()
+                .map(|(n, e)| (n.to_string(), e))
+                .collect();
+        let changes = diff(&old, &new);
+        let summary: Vec<_> = changes.iter().map(|c| (c.kind(), c.name())).collect();
+        assert_eq!(
+            summary,
+            vec![
+                (ChangeKind::Added, "Fresh"),
+                (ChangeKind::Removed, "Gone"),
+                (ChangeKind::Changed, "Abyssal Hunter"),
+                (ChangeKind::Changed, "Common"),
+            ]
+        );
+        // Everything accepted gives the download; nothing accepted keeps the old data.
+        assert_eq!(with_changes(&old, &changes), new);
+        assert_eq!(with_changes(&old, &[]), old);
+        // Keep "Gone", take the rest.
+        let some: Vec<_> = changes.iter().filter(|c| c.kind() != ChangeKind::Removed).cloned().collect();
+        let merged = with_changes(&old, &some);
+        assert_eq!(merged.len(), 5);
+        assert_eq!(merged["Gone"], entry(10));
+        assert_eq!(merged["Common"], entry(3));
+        assert!(merged.contains_key("Abyssal Hunter") && !merged.contains_key("Abyssal hunter"));
+        assert!(diff(&new, &new).is_empty());
     }
 }

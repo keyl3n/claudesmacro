@@ -428,12 +428,12 @@ mod tests {
         assert_eq!(s[0].2[0].path, "general.vip");
 
         // A new rule is one row ("not there" -> its fields), not one row per field.
-        pending.items.biome_rules.push(Default::default());
+        pending.items.biome_items.push(Default::default());
         let s = setting_changes(&saved, &pending);
         let items = &s.iter().find(|(t, ..)| *t == "Items").unwrap().2;
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].label, "Biome rule #1");
+        assert_eq!(items[0].label, "Biome items #1");
         assert_eq!(items[0].old, None);
-        assert!(items[0].new.as_deref().unwrap().contains("Amount: 1"));
+        assert!(items[0].new.as_deref().unwrap().contains("Biome: Glitched"));
     }
 }

@@ -21,8 +21,10 @@ pub enum TaskKind {
     BiomeItems {
         biome: String,
     },
+    /// An interval item rule, named by [`crate::config::ItemsConfig::interval_ref`].
     IntervalItem {
-        index: usize,
+        item: String,
+        nth: usize,
     },
     UnequipAura,
     /// Teleport to a merchant that just arrived and buy / exchange (see `automation::merchant`).
@@ -41,7 +43,14 @@ pub enum TaskKind {
     Delivery {
         quest: String,
     },
+    /// Craft every enabled job now (Run now / Discord `/run`).
     Crafting,
+    /// Craft the scheduled jobs that are due, as (potion, nth) from
+    /// [`crate::config::CraftingConfig::job_ref`]; jobs that come due while this waits in the
+    /// queue are added to it, so they share one trip to the cauldron.
+    CraftDue {
+        jobs: Vec<(String, usize)>,
+    },
     /// Work on one daily quest (use potions, craft, fish); `quest` is its OCR'd text.
     DailyQuest {
         quest: String,
@@ -101,7 +110,8 @@ impl TaskKind {
             | TaskKind::QuestBoard
             | TaskKind::Delivery { .. }
             | TaskKind::DailyQuest { .. }
-            | TaskKind::Crafting => 40,
+            | TaskKind::Crafting
+            | TaskKind::CraftDue { .. } => 40,
             TaskKind::AntiAfk => 20,
         }
     }
@@ -116,6 +126,7 @@ impl TaskKind {
                 | TaskKind::Delivery { .. }
                 | TaskKind::DailyQuest { .. }
                 | TaskKind::Crafting
+                | TaskKind::CraftDue { .. }
                 | TaskKind::IntervalItem { .. }
                 | TaskKind::AntiAfk
         )
@@ -128,7 +139,7 @@ impl TaskKind {
             TaskKind::LimboExit { biome } => format!("Leave Limbo ({biome})"),
             TaskKind::LimboEnter => "Enter Limbo".into(),
             TaskKind::BiomeItems { biome } => format!("Use items for {biome}"),
-            TaskKind::IntervalItem { index } => format!("Interval item #{}", index + 1),
+            TaskKind::IntervalItem { item, .. } => format!("Use {item} (interval)"),
             TaskKind::UnequipAura => "Unequip aura".into(),
             TaskKind::MerchantVisit { merchant, .. } if merchant.is_empty() => "Visit merchant".into(),
             TaskKind::MerchantVisit { merchant, .. } => format!("Visit merchant ({merchant})"),
@@ -138,6 +149,9 @@ impl TaskKind {
             TaskKind::Resonance { biome } => format!("Resonance offering ({biome})"),
             TaskKind::Delivery { quest } => format!("Hand in {quest}"),
             TaskKind::Crafting => "Stella crafting".into(),
+            TaskKind::CraftDue { jobs } => {
+                format!("Stella crafting ({})", jobs.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>().join(", "))
+            }
             TaskKind::DailyQuest { quest } => format!("Daily quest: {quest}"),
             TaskKind::AutoRollCheck => "Auto Roll check".into(),
             TaskKind::AntiAfk => "Anti-AFK".into(),
@@ -165,6 +179,7 @@ impl TaskKind {
                 | TaskKind::DailyQuest { .. }
                 | TaskKind::MerchantVisit { .. }
                 | TaskKind::Crafting
+                | TaskKind::CraftDue { .. }
                 | TaskKind::PlayPath { .. }
                 | TaskKind::RecordPath { .. }
                 | TaskKind::TestCamera { .. }
@@ -222,7 +237,7 @@ pub fn run(ctx: &mut Ctx, kind: &TaskKind) -> Step {
         TaskKind::LimboExit { biome } => limbo::exit(ctx, biome),
         TaskKind::LimboEnter => limbo::enter(ctx),
         TaskKind::BiomeItems { biome } => items::biome_items(ctx, biome),
-        TaskKind::IntervalItem { index } => items::interval_item(ctx, *index),
+        TaskKind::IntervalItem { item, nth } => items::interval_item(ctx, item, *nth),
         TaskKind::UnequipAura => ui::unequip_aura(ctx),
         TaskKind::MerchantVisit { merchant: m, arrived_at } => merchant::visit(ctx, m, *arrived_at),
         TaskKind::Dailies => dailies::claim_dailies(ctx),
@@ -236,6 +251,7 @@ pub fn run(ctx: &mut Ctx, kind: &TaskKind) -> Step {
         TaskKind::Resonance { biome } => quest_board::resonance(ctx, biome),
         TaskKind::Delivery { quest } => quest_board::delivery(ctx, quest),
         TaskKind::Crafting => crafting::run(ctx),
+        TaskKind::CraftDue { jobs } => crafting::run_due(ctx, jobs),
         TaskKind::DailyQuest { quest } => dailies::work(ctx, quest),
         TaskKind::AutoRollCheck => auto_roll::check(ctx),
         TaskKind::AntiAfk => ui::anti_afk(ctx),

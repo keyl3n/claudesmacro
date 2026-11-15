@@ -107,6 +107,18 @@ pub fn run(ctx: &mut Ctx) -> Step {
     craft(ctx, jobs)
 }
 
+/// The scheduled jobs that came due (see [`TaskKind::CraftDue`](super::tasks::TaskKind)). Jobs
+/// switched off or removed since they were queued are left out.
+pub fn run_due(ctx: &mut Ctx, due: &[(String, usize)]) -> Step {
+    let jobs: Vec<_> = due
+        .iter()
+        .filter_map(|(potion, nth)| ctx.cfg.crafting.job(potion, *nth))
+        .filter(|j| j.enabled && !j.potion.trim().is_empty())
+        .cloned()
+        .collect();
+    craft(ctx, jobs)
+}
+
 /// Walk to the cauldron and craft `jobs` (also used for "Craft <potion>" daily quests).
 pub fn craft(ctx: &mut Ctx, jobs: Vec<CraftJob>) -> Step {
     if jobs.is_empty() {
