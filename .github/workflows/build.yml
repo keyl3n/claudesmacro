@@ -13,6 +13,9 @@ on:
         default: false
         type: boolean
 
+permissions:
+  contents: read
+
 jobs:
   # Decides whether this run publishes a release, and which version.
   # - Manual run: the version typed in (empty = only build).
