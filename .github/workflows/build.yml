@@ -62,18 +62,36 @@ jobs:
           echo "version=$v" >> "$GITHUB_OUTPUT"
           case "$v" in *-*) echo "prerelease=true" ;; *) echo "prerelease=false" ;; esac >> "$GITHUB_OUTPUT"
 
+  # One build per system. The release gets one file from each:
+  # - Windows: the exe itself.
+  # - Linux: a .tar.gz with a ClaudesMacro folder (a plain file would lose its executable bit).
+  #   Built on a pinned Ubuntu release: the binary needs that release's glibc or newer, so a
+  #   newer runner would cut off older distributions.
+  # - macOS: a zipped ClaudesMacro.app that runs on both Apple Silicon and Intel.
   build:
     needs: detect
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: windows-latest
             target: win-x64
             ext: .exe
+          - os: ubuntu-24.04
+            target: linux-x64
+            ext: .tar.gz
+          - os: macos-latest
+            target: macos-universal
+            ext: .zip
     runs-on: ${{ matrix.os }}
+    env:
+      # Oldest macOS the app starts on (ignored on the other systems).
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
       - id: name
         shell: bash
@@ -87,11 +105,39 @@ jobs:
             exit 1
           fi
           v="${VERSION:-$cargo_v}"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "out=ClaudesMacro-v$v-${{ matrix.target }}${{ matrix.ext }}" >> "$GITHUB_OUTPUT"
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
       - run: cargo test --workspace --locked
-      - run: cargo build --release --locked -p sols-gui
-      - shell: bash
-        run: cp "target/release/ClaudesMacro${{ matrix.ext }}" "${{ steps.name.outputs.out }}"
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo build --release --locked -p sols-gui
+          cp target/release/ClaudesMacro.exe "${{ steps.name.outputs.out }}"
+
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --release --locked -p sols-gui
+          mkdir -p dist/ClaudesMacro
+          cp target/release/ClaudesMacro dist/ClaudesMacro/
+          tar -C dist -czf "${{ steps.name.outputs.out }}" ClaudesMacro
+
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --release --locked -p sols-gui --target aarch64-apple-darwin
+          cargo build --release --locked -p sols-gui --target x86_64-apple-darwin
+          lipo -create -output ClaudesMacro \
+            target/aarch64-apple-darwin/release/ClaudesMacro \
+            target/x86_64-apple-darwin/release/ClaudesMacro
+          bash packaging/macos/bundle.sh ClaudesMacro "${{ steps.name.outputs.version }}" dist/ClaudesMacro.app
+          ditto -c -k --keepParent dist/ClaudesMacro.app "${{ steps.name.outputs.out }}"
+
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.name.outputs.out }}

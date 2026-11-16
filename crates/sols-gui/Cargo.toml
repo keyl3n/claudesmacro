@@ -22,4 +22,10 @@ tracing-subscriber.workspace = true
 tracing-appender.workspace = true
 eframe.workspace = true
 egui.workspace = true
+
+[target.'cfg(windows)'.dependencies]
 windows.workspace = true
+
+# eframe opens its window through X11 or Wayland, whichever the session offers.
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { workspace = true, features = ["x11", "wayland"] }

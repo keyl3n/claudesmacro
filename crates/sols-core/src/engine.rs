@@ -491,7 +491,8 @@ impl Engine {
         self.shared.record_stop.store(true, Ordering::SeqCst);
     }
 
-    /// Apply/remove the hosts-file merchant block through an elevated helper (UAC prompt).
+    /// Apply/remove the hosts-file merchant block through an elevated helper (the system asks for
+    /// administrator permission).
     pub fn hosts_block(&self, enable: bool) {
         let s = self.shared.clone();
         std::thread::spawn(move || {

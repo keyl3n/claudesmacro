@@ -4,8 +4,12 @@
 //!
 //! Editing the hosts file needs administrator rights: the GUI re-launches itself elevated with
 //! `--hosts apply|remove` (see [`crate::platform::elevate`]), which calls [`set_block`].
+//!
+//! The trick was worked out on the Windows client. The hosts file and the cache are handled the
+//! same way on macOS and Linux (Sober's sandbox uses the system's hosts file), but nobody has
+//! confirmed that those clients log the failed download the same way.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
@@ -13,9 +17,18 @@ pub const DOMAIN: &str = "assetdelivery.roblox.com";
 pub const MARKER_START: &str = "# CLAUDESMACRO MERCHANT FIX START";
 pub const MARKER_END: &str = "# CLAUDESMACRO MERCHANT FIX END";
 
+/// Line ending the hosts file is written with.
+const EOL: &str = if cfg!(windows) { "\r\n" } else { "\n" };
+
+#[cfg(windows)]
 pub fn hosts_path() -> PathBuf {
     let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
     root.join("System32").join("drivers").join("etc").join("hosts")
+}
+
+#[cfg(unix)]
+pub fn hosts_path() -> PathBuf {
+    PathBuf::from("/etc/hosts")
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -90,20 +103,19 @@ pub fn rewrite(text: &str, enabled: bool) -> String {
     while out.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
         out.pop();
     }
-    let mut s = out.join("\r\n");
+    let mut s = out.join(EOL);
     if enabled {
         if !s.is_empty() {
-            s.push_str("\r\n\r\n");
+            s.push_str(EOL);
+            s.push_str(EOL);
         }
-        s.push_str(MARKER_START);
-        s.push_str("\r\n0.0.0.0 ");
-        s.push_str(DOMAIN);
-        s.push_str("\r\n:: ");
-        s.push_str(DOMAIN);
-        s.push_str("\r\n");
+        for line in [MARKER_START.to_string(), format!("0.0.0.0 {DOMAIN}"), format!(":: {DOMAIN}")] {
+            s.push_str(&line);
+            s.push_str(EOL);
+        }
         s.push_str(MARKER_END);
     }
-    s.push_str("\r\n");
+    s.push_str(EOL);
     s
 }
 
@@ -126,17 +138,76 @@ pub fn set_block(enabled: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 pub fn flush_dns() {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let _ = std::process::Command::new("ipconfig.exe").arg("/flushdns").creation_flags(CREATE_NO_WINDOW).status();
 }
 
-/// Delete Roblox's persistent asset cache (`%LOCALAPPDATA%\Roblox\rbx-storage\*` and
-/// `rbx-storage.db*`). Roblox must be closed. Returns the number of entries removed.
-pub fn clear_rbx_storage() -> Result<usize> {
+/// Best effort: a system without one of these tools has no cache of that kind to flush.
+#[cfg(unix)]
+pub fn flush_dns() {
+    use std::process::{Command, Stdio};
+    #[cfg(target_os = "macos")]
+    let commands: &[&[&str]] = &[&["dscacheutil", "-flushcache"], &["killall", "-HUP", "mDNSResponder"]];
+    #[cfg(not(target_os = "macos"))]
+    let commands: &[&[&str]] = &[&["resolvectl", "flush-caches"]];
+    for cmd in commands {
+        let _ = Command::new(cmd[0]).args(&cmd[1..]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+}
+
+/// Folders that hold Roblox's `rbx-storage` asset cache.
+#[cfg(windows)]
+fn storage_roots() -> Result<Vec<PathBuf>> {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).context("LOCALAPPDATA not set")?;
-    let roblox = base.join("Roblox");
+    Ok(vec![base.join("Roblox")])
+}
+
+/// Folders that hold Roblox's `rbx-storage` asset cache. Where exactly the macOS client and Sober
+/// keep it isn't documented, so their data folders are searched for it.
+#[cfg(unix)]
+fn storage_roots() -> Result<Vec<PathBuf>> {
+    #[cfg(target_os = "macos")]
+    let base = super::home_dir().join("Library").join("Roblox");
+    #[cfg(not(target_os = "macos"))]
+    let base = super::home_dir().join(".var").join("app").join(super::SOBER_APP_ID);
+    let mut roots = Vec::new();
+    find_storage(&base, 6, &mut roots);
+    if roots.is_empty() {
+        anyhow::bail!("no rbx-storage folder was found in {}", base.display());
+    }
+    Ok(roots)
+}
+
+/// Collect the folders in `dir` (at most `depth` levels down) that contain `rbx-storage`.
+#[cfg_attr(windows, allow(dead_code))]
+fn find_storage(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let entries: Vec<_> = entries.flatten().collect();
+    if entries.iter().any(|e| e.file_name().to_string_lossy().starts_with("rbx-storage")) {
+        out.push(dir.to_path_buf());
+        return;
+    }
+    if depth == 0 {
+        return;
+    }
+    for e in entries {
+        // `file_type` does not follow symlinks, so a link can't lead the search out of the folder.
+        if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            find_storage(&e.path(), depth - 1, out);
+        }
+    }
+}
+
+/// Delete Roblox's persistent asset cache (`rbx-storage\*` and `rbx-storage.db*`; on Windows they
+/// are in `%LOCALAPPDATA%\Roblox`). Roblox must be closed. Returns the number of entries removed.
+pub fn clear_rbx_storage() -> Result<usize> {
+    Ok(storage_roots()?.iter().map(|roblox| clear_storage_in(roblox)).sum())
+}
+
+fn clear_storage_in(roblox: &Path) -> usize {
     let mut removed = 0;
     let storage = roblox.join("rbx-storage");
     if let Ok(entries) = std::fs::read_dir(&storage) {
@@ -153,7 +224,7 @@ pub fn clear_rbx_storage() -> Result<usize> {
             removed += 1;
         }
     }
-    Ok(removed)
+    removed
 }
 
 #[cfg(test)]
@@ -162,18 +233,39 @@ mod tests {
 
     #[test]
     fn rewrite_adds_and_removes_block() {
-        let original = "# comment\r\n127.0.0.1 localhost\r\n";
-        let on = rewrite(original, true);
+        let original = format!("# comment{EOL}127.0.0.1 localhost{EOL}");
+        let on = rewrite(&original, true);
         assert!(status_of(&on).ours);
         assert!(!status_of(&on).other);
         assert!(on.contains("0.0.0.0 assetdelivery.roblox.com"));
         let off = rewrite(&on, false);
-        assert_eq!(off, "# comment\r\n127.0.0.1 localhost\r\n");
+        assert_eq!(off, original);
         assert!(!status_of(&off).active());
         // Re-applying does not duplicate the block.
         assert_eq!(rewrite(&on, true).matches(MARKER_START).count(), 1);
         // Foreign entries are detected.
         assert!(status_of("0.0.0.0 assetdelivery.roblox.com\n").other);
         assert!(!status_of("# 0.0.0.0 assetdelivery.roblox.com\n").other);
+    }
+
+    #[test]
+    fn finds_and_clears_the_cache() {
+        let dir = std::env::temp_dir().join(format!("sols-storage-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let roblox = dir.join("a").join("b");
+        std::fs::create_dir_all(roblox.join("rbx-storage").join("ab")).unwrap();
+        std::fs::write(roblox.join("rbx-storage").join("ab").join("cdef"), b"x").unwrap();
+        std::fs::write(roblox.join("rbx-storage.db"), b"x").unwrap();
+        std::fs::write(roblox.join("keep.txt"), b"x").unwrap();
+        let mut roots = Vec::new();
+        find_storage(&dir, 6, &mut roots);
+        assert_eq!(roots, vec![roblox.clone()]);
+        let mut shallow = Vec::new();
+        find_storage(&dir, 1, &mut shallow);
+        assert!(shallow.is_empty());
+        assert_eq!(clear_storage_in(&roblox), 2);
+        assert!(roblox.join("keep.txt").exists());
+        assert!(roblox.join("rbx-storage").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

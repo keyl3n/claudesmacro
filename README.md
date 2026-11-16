@@ -3,6 +3,10 @@
 A single-account macro for the Roblox game **Sol's RNG**, written in Rust: `sols-core` (all logic) and
 `sols-gui` (a plain dark egui window, `ClaudesMacro.exe`).
 
+It runs on **Windows** (the Roblox client), **Linux** (the [Sober](https://sober.vinegarhq.org) client) and
+**macOS** (the Roblox client). Windows is the system it was built and tested on; see
+[macOS and Linux](#macos-and-linux) for what the other two need and what hasn't been tried on them yet.
+
 ## Features
 
 - **Biome logs to Discord**: colors and icons from timeless-rng, an optional private server link, `@everyone`
@@ -38,9 +42,56 @@ A single-account macro for the Roblox game **Sol's RNG**, written in Rust: `sols
 cargo build --release
 ```
 
-The program is `target\release\ClaudesMacro.exe`. Settings, stats, recorded paths and logs are stored in a `data`
-folder next to the exe. You need Windows 10/11 with the English OCR language (installed by default on English
-Windows).
+The program is `target\release\ClaudesMacro.exe` (`target/release/ClaudesMacro` on Linux and macOS). Settings,
+stats, recorded paths and logs are stored in a `data` folder next to it. On Windows you need Windows 10/11 with the
+English OCR language (installed by default on English Windows).
+
+Each release has a build for every system: the `.exe` for Windows, a `.tar.gz` for Linux (x64) and a zipped
+`ClaudesMacro.app` for macOS (Apple Silicon and Intel).
+
+## macOS and Linux
+
+The same macro, with the same pages and settings. What differs is how it reaches the game.
+
+**Linux (Sober)**
+
+- Extract the `.tar.gz` and run `ClaudesMacro/ClaudesMacro`. Extracting a newer version over the old folder keeps
+  your `data`.
+- **X11 is required.** Sober is an X11 window, and the macro finds it, reads the screen and sends input through X11.
+  Log in to an X11 (Xorg) session. In a Wayland session the macro only sees X11 windows and the hotkeys only work
+  while one of them has the focus; the Status page says so.
+- **OCR needs Tesseract** with English: `sudo apt install tesseract-ocr` (Debian/Ubuntu), `sudo dnf install
+  tesseract` (Fedora), `sudo pacman -S tesseract tesseract-data-eng` (Arch). Without it, the features that read
+  text (quest board, merchants, Auto Roll, chat OCR) are off and the Status page says why.
+- Logs are read from `~/.var/app/org.vinegarhq.Sober/data/sober/sober_logs`, and relaunching opens the private
+  server link with `xdg-open` (Sober has to be the handler for `roblox://` links).
+- The hotkeys don't block the key: an F1 press also reaches the focused window.
+
+**macOS**
+
+- Unzip, move `ClaudesMacro.app` to Applications and open it. The app isn't signed by an Apple developer account, so
+  macOS refuses the first start: right-click the app and choose **Open**, or allow it under **System Settings >
+  Privacy & Security** ("Open Anyway").
+- macOS asks for three permissions under **System Settings > Privacy & Security**: **Screen Recording** (reading the
+  game's screen), **Accessibility** (clicking and pressing keys) and **Input Monitoring** (hotkeys and path
+  recording). Restart the macro after granting them. The Status page lists the ones that are missing.
+- **OCR needs Tesseract**: `brew install tesseract`.
+- Settings and logs are in `~/Library/Application Support/ClaudesMacro` (the path is on the General page).
+- F1-F12 are media keys on a Mac keyboard unless you hold **Fn** or turn on "Use F1, F2, etc. keys as standard
+  function keys" in the Keyboard settings. You can also pick other hotkeys on the General page.
+- Roblox's window can't be maximized from outside, so maximize it or make it fullscreen yourself.
+
+**Not tried yet on either system**
+
+- Nobody has run the macOS build on a Mac: it compiles and passes its tests, nothing more. The Linux build was
+  tested with a stand-in for Sober (finding the window, reading the screen, clicking, typing, hotkeys, reading the
+  log), not with the game itself.
+- The calibration preset was measured on the Windows client at 1920x1080. Check every group with **Test** and re-pick
+  what's off. The fishing paths were recorded on Windows too.
+- Tesseract reads Roblox's font less reliably than Windows OCR does (it can read "Mari" as "Mori", or "II" as "I").
+  The macro's matching allows for misread letters, and a merchant item is only bought when its price matches.
+- The hosts trick for merchant detection: the hosts file and the cache are handled, but whether Sober and the Mac
+  client log the failed download the way the Windows client does is unknown. Chat OCR doesn't depend on it.
 
 ## First-time setup
 
@@ -89,8 +140,9 @@ You can change these on the General page.
 
 ## How it runs
 
-- **Logs**: biome, aura, merchant and connection state come from `%LOCALAPPDATA%\Roblox\logs`, so they work
-  even when Roblox is in the background.
+- **Logs**: biome, aura, merchant and connection state come from the Roblox log (`%LOCALAPPDATA%\Roblox\logs`
+  on Windows, `~/Library/Logs/Roblox` on macOS, Sober's `sober_logs` folder on Linux), so they work even when
+  Roblox is in the background.
 - **Task order**: one thread owns the mouse and keyboard and runs tasks by priority: relaunch > Limbo >
   biome items > aura unequip > interval items > Auto Roll > crafting / quest board / dailies / season pass.
   When nothing is due, it runs the idle activity.
@@ -112,7 +164,7 @@ On the Merchants page:
 
 1. Close Roblox and press **Clear Roblox asset cache**.
 2. Optional: start Roblox once, wait for the Play button so normal assets get cached, then close it.
-3. Press **Apply hosts block** (Windows asks for administrator permission). **Remove hosts block** undoes it.
+3. Press **Apply hosts block** (the system asks for administrator permission). **Remove hosts block** undoes it.
    The block affects every Roblox game on this PC.
 
 The **Unmatched failed assets** list shows other failed asset ids, which helps confirm the trick works.

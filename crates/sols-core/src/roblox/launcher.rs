@@ -1,26 +1,18 @@
-//! Launching Roblox through the registered `roblox://` handler (Fishstrap on the user's machine).
+//! Launching Roblox through the registered `roblox://` handler (Fishstrap on the user's Windows
+//! machine, Roblox itself on macOS, Sober on Linux).
 
 use std::time::{Duration, Instant, SystemTime};
 
-use anyhow::{Result, bail};
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{HSTRING, PCWSTR, w};
+use anyhow::Result;
 
 use super::process::{ProcessHandle, roblox_pids};
 
 /// Open a URL / deep link with its registered handler.
 pub fn open_url(url: &str) -> Result<()> {
-    let target = HSTRING::from(url);
-    let r = unsafe { ShellExecuteW(None, w!("open"), &target, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
-    // ShellExecuteW returns a value > 32 on success.
-    if r.0 as isize <= 32 {
-        bail!("ShellExecuteW failed ({}) for {url}", r.0 as isize);
-    }
-    Ok(())
+    crate::platform::sys::open_url(url)
 }
 
-/// Wait for a RobloxPlayerBeta.exe created after `after` that stays alive for `stable`.
+/// Wait for a Roblox client process created after `after` that stays alive for `stable`.
 /// `cancelled` is polled; returns the pid.
 pub fn wait_for_new_roblox(
     after: SystemTime,

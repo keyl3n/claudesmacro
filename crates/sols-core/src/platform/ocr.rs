@@ -1,8 +1,8 @@
-//! Windows.Media.Ocr on a dedicated worker thread (never the GUI thread).
+//! OCR on a dedicated worker thread (never the GUI thread).
 //!
-//! The engine is created for en-US explicitly (the user also has ar-SA and zh-Hans OCR packs, and
-//! the profile default could pick one of those). A missing language pack surfaces as an `Err` and
-//! disables OCR features.
+//! The engine is the system's own on Windows (Windows.Media.Ocr) and Tesseract on Linux and macOS
+//! (see `sys::ocr`). An engine that can't be created surfaces as an `Err` from
+//! [`OcrService::status`] and disables the OCR features.
 
 use std::time::Duration;
 
@@ -10,12 +10,6 @@ use anyhow::{Result, anyhow};
 use crossbeam_channel::{Sender, bounded, unbounded};
 use image::GrayImage;
 use parking_lot::Mutex;
-use windows::Globalization::Language;
-use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
-use windows::Media::Ocr::OcrEngine;
-use windows::Security::Cryptography::CryptographicBuffer;
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
-use windows::core::HSTRING;
 
 use super::capture::Frame;
 
@@ -46,29 +40,6 @@ pub struct OcrService {
     status: std::sync::Arc<Mutex<Result<(), String>>>,
 }
 
-fn create_engine() -> Result<OcrEngine> {
-    let lang = Language::CreateLanguage(&HSTRING::from("en-US"))?;
-    if OcrEngine::IsLanguageSupported(&lang).unwrap_or(false)
-        && let Ok(engine) = OcrEngine::TryCreateFromLanguage(&lang)
-    {
-        return Ok(engine);
-    }
-    OcrEngine::TryCreateFromUserProfileLanguages()
-        .map_err(|_| anyhow!("No Windows OCR language pack is installed (install English OCR in Windows settings)."))
-}
-
-fn recognize(engine: &OcrEngine, w: u32, h: u32, bgra: &[u8]) -> Result<String> {
-    let buf = CryptographicBuffer::CreateFromByteArray(bgra)?;
-    let bmp = SoftwareBitmap::CreateCopyFromBuffer(&buf, BitmapPixelFormat::Bgra8, w as i32, h as i32)?;
-    let result = engine.RecognizeAsync(&bmp)?.join()?;
-    let lines = result.Lines()?;
-    let mut out = Vec::new();
-    for i in 0..lines.Size()? {
-        out.push(lines.GetAt(i)?.Text()?.to_string());
-    }
-    Ok(out.join("\n"))
-}
-
 impl OcrService {
     pub fn start() -> Self {
         let (tx, rx) = unbounded::<Request>();
@@ -77,10 +48,7 @@ impl OcrService {
         std::thread::Builder::new()
             .name("ocr".into())
             .spawn(move || {
-                unsafe {
-                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-                }
-                let engine = match create_engine() {
+                let engine = match super::sys::ocr::Engine::create() {
                     Ok(e) => {
                         *st.lock() = Ok(());
                         Some(e)
@@ -93,7 +61,7 @@ impl OcrService {
                 };
                 while let Ok(req) = rx.recv() {
                     let res = match &engine {
-                        Some(engine) => recognize(engine, req.w, req.h, &req.bgra).map_err(|e| e.to_string()),
+                        Some(engine) => engine.recognize(req.w, req.h, &req.bgra).map_err(|e| e.to_string()),
                         None => Err("OCR unavailable".to_string()),
                     };
                     let _ = req.reply.send(res);

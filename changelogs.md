@@ -1,3 +1,11 @@
+## v0.7.0
+- **Linux and macOS builds.** The macro now also runs on Linux with the Sober client and on macOS with the Roblox client, with the same pages and settings. Every release has a download for each system: the `.exe`, a `.tar.gz` for Linux (x64) and a zipped `ClaudesMacro.app` for macOS (Apple Silicon and Intel). The README's new **macOS and Linux** section has the setup
+  - **Linux**: needs an X11 session (Sober is an X11 window; in a Wayland session only part of the macro works, and the Status page says so) and Tesseract for the features that read text. Logs come from Sober's `sober_logs` folder, and relaunching opens your private server link through Sober
+  - **macOS**: needs the Screen Recording, Accessibility and Input Monitoring permissions (the Status page lists the missing ones) and Tesseract. The app isn't signed by an Apple developer account, so the first start has to be allowed in System Settings. Settings are kept in `~/Library/Application Support/ClaudesMacro`
+  - **These builds are new and barely tried.** Nobody has run the macOS build on a Mac yet. The Linux build was tested with a stand-in for Sober, not with the game. The calibration preset and the fishing paths were made on Windows, so check every calibration group with **Test** first
+- Nothing changes on Windows
+- **Relaunch** page: "Wait for RobloxPlayerBeta to start" is now "Wait for Roblox to start"
+
 ## v0.6.0
 - **Biome items are set up per biome.** On the Items page, pick a biome and press **Add biome**: a window opens where you list the items to use when that biome starts, with how many of each. **Edit items** opens it again later. Items are used from top to bottom; drag the dots on the left of a row to change the order. A biome (or a single item) can be switched off without removing it. Each biome is in the list once, so the Add list only offers biomes that aren't there yet. Your existing biome rules are moved over on the first start, grouped by biome in the order they had
 - **Interval items can be reordered** the same way, by dragging. Each rule keeps its timer when it moves

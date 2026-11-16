@@ -1,13 +1,8 @@
-//! Screen capture with BitBlt from the screen DC (virtual-desktop coordinates).
+//! Captured screen regions and the pixel queries the automation runs on them.
 //!
-//! The Roblox window is in the foreground while the macro acts on it, so plain BitBlt is fast and
-//! reliable (a ~400x3 strip takes well under a millisecond). Alpha is forced to 255.
-
-use windows::Win32::Foundation::HANDLE;
-use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
-    DeleteObject, GdiFlush, GetDC, HBITMAP, HDC, HGDIOBJ, ReleaseDC, SRCCOPY, SelectObject,
-};
+//! [`grab`] reads the screen through the OS backend (BitBlt on Windows, X11 `GetImage` on Linux,
+//! Quartz on macOS). The Roblox window is in the foreground while the macro acts on it, so a plain
+//! screen read is fast and reliable. Alpha is always 255.
 
 use crate::config::calibration::Rect;
 
@@ -149,53 +144,12 @@ pub fn frame_from_png(bytes: &[u8], origin: (i32, i32)) -> Option<Frame> {
     Some(Frame { rect: Rect::new(origin.0, origin.1, img.width() as i32, img.height() as i32), bgra })
 }
 
-/// Grab a screen rectangle. Creates and frees the GDI objects per call (cheap for small regions).
+/// Grab a screen rectangle (screen coordinates; see [`crate::platform`] for the unit per system).
 pub fn grab(r: Rect) -> Option<Frame> {
     if !r.is_valid() {
         return None;
     }
-    unsafe {
-        let screen: HDC = GetDC(None);
-        if screen.is_invalid() {
-            return None;
-        }
-        let mem = CreateCompatibleDC(Some(screen));
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: r.w,
-                biHeight: -r.h, // top-down
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-        let result = (|| -> Option<Frame> {
-            let bmp: HBITMAP = CreateDIBSection(Some(mem), &bmi, DIB_RGB_COLORS, &mut bits, None::<HANDLE>, 0).ok()?;
-            let old = SelectObject(mem, HGDIOBJ(bmp.0));
-            let ok = BitBlt(mem, 0, 0, r.w, r.h, Some(screen), r.x, r.y, SRCCOPY).is_ok();
-            let _ = GdiFlush();
-            let frame = if ok && !bits.is_null() {
-                let len = (r.w * r.h * 4) as usize;
-                let mut bgra = std::slice::from_raw_parts(bits as *const u8, len).to_vec();
-                for px in bgra.chunks_exact_mut(4) {
-                    px[3] = 255;
-                }
-                Some(Frame { rect: r, bgra })
-            } else {
-                None
-            };
-            SelectObject(mem, old);
-            let _ = DeleteObject(HGDIOBJ(bmp.0));
-            frame
-        })();
-        let _ = DeleteDC(mem);
-        ReleaseDC(None, screen);
-        result
-    }
+    super::sys::capture::grab(r)
 }
 
 /// Single pixel (RGB) at screen coordinates.

@@ -1,93 +1,48 @@
-//! Keyboard and mouse injection with `SendInput`.
+//! Keyboard and mouse injection on Linux and macOS, on top of the backend's primitives
+//! (`sys::input`: XTest on Linux, Quartz events on macOS). Windows has its own `SendInput`
+//! implementation with the same functions.
 //!
-//! - Keys carry both the virtual key and the scan code (`KEYEVENTF_SCANCODE`), which Roblox reads.
-//! - Mouse moves are absolute over the whole virtual desktop (`MOUSEEVENTF_VIRTUALDESK`), so the
-//!   Roblox window on the second monitor (x >= 1920) is reachable.
-//! - Clicks: visible movement + a 1-2 px wiggle (Roblox needs hover), then move+down in ONE
-//!   `SendInput` call so the user's own mouse cannot interleave, hold, then up.
+//! - Clicks: visible movement + a 1-2 px wiggle (Roblox needs hover), then move+down together so
+//!   the user's own mouse cannot get in between, hold, then up.
 //! - Held keys/buttons are tracked so [`release_all`] can always clean up (stop, pause, panic).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use parking_lot::Mutex;
-use windows::Win32::Foundation::POINT;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-    KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC_EX, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE,
-    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_MOVE_NOCOALESCE, MOUSEEVENTF_RIGHTDOWN,
-    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, MapVirtualKeyW, SendInput,
-    VIRTUAL_KEY, VkKeyScanW,
-};
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-};
 
-use super::keys::{VK_LCONTROL, VK_LSHIFT};
+use super::keys::VK_LSHIFT;
+use super::sys::input as sys;
+
+/// The key that makes shortcuts such as "select all": Command on macOS, Ctrl elsewhere.
+#[cfg(target_os = "macos")]
+const SHORTCUT_KEY: u16 = super::keys::VK_LWIN;
+#[cfg(not(target_os = "macos"))]
+const SHORTCUT_KEY: u16 = super::keys::VK_LCONTROL;
 
 static HELD_KEYS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
 static LEFT_HELD: AtomicBool = AtomicBool::new(false);
 static RIGHT_HELD: AtomicBool = AtomicBool::new(false);
 
-fn send(inputs: &[INPUT]) -> u32 {
-    unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) }
-}
-
 fn sleep_ms(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
 }
 
-fn key_input(vk: u16, up: bool) -> INPUT {
-    let sc = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC_EX) };
-    let mut flags = KEYEVENTF_SCANCODE;
-    if (sc & 0xFF00) == 0xE000 || (sc & 0xFF00) == 0xE100 {
-        flags |= KEYEVENTF_EXTENDEDKEY;
-    }
-    if up {
-        flags |= KEYEVENTF_KEYUP;
-    }
-    INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: (sc & 0xFF) as u16, dwFlags: flags, time: 0, dwExtraInfo: 0 },
-        },
-    }
-}
-
-fn unicode_input(unit: u16, up: bool) -> INPUT {
-    let mut flags: KEYBD_EVENT_FLAGS = KEYEVENTF_UNICODE;
-    if up {
-        flags |= KEYEVENTF_KEYUP;
-    }
-    INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: unit, dwFlags: flags, time: 0, dwExtraInfo: 0 },
-        },
-    }
-}
-
 pub fn key_down(vk: u16) {
-    send(&[key_input(vk, false)]);
-    let mut held = HELD_KEYS.lock();
-    if !held.contains(&vk) {
-        held.push(vk);
-    }
+    key_events(&[(vk, true)]);
 }
 
 pub fn key_up(vk: u16) {
-    send(&[key_input(vk, true)]);
-    HELD_KEYS.lock().retain(|k| *k != vk);
+    key_events(&[(vk, false)]);
 }
 
-/// Press/release several keys in one `SendInput` call, in order, so Roblox sees them in the same
-/// frame (`(vk, down)` pairs). Recorded walks use this for keys that change at the same moment.
+/// Press/release several keys together, in order, so Roblox sees them in the same frame
+/// (`(vk, down)` pairs). Recorded walks use this for keys that change at the same moment.
 pub fn key_events(events: &[(u16, bool)]) {
     if events.is_empty() {
         return;
     }
-    let inputs: Vec<INPUT> = events.iter().map(|&(vk, down)| key_input(vk, !down)).collect();
-    send(&inputs);
+    sys::keys(events);
     let mut held = HELD_KEYS.lock();
     for &(vk, down) in events {
         if down {
@@ -107,96 +62,33 @@ pub fn tap(vk: u16, hold: Duration) {
     key_up(vk);
 }
 
-/// Ctrl+<key>.
+/// Ctrl+<key> (Command+<key> on macOS).
 pub fn ctrl(vk: u16) {
-    key_down(VK_LCONTROL);
+    key_down(SHORTCUT_KEY);
     sleep_ms(30);
     tap(vk, Duration::from_millis(40));
     sleep_ms(30);
-    key_up(VK_LCONTROL);
+    key_up(SHORTCUT_KEY);
 }
 
-/// Type text: mapped characters as real key presses (with Shift), others as Unicode events.
+/// Type text, one key press per character (with Shift where the layout needs it).
 pub fn type_text(text: &str, per_char: Duration) {
+    // A Shift left down by something else would change every character.
+    if HELD_KEYS.lock().contains(&VK_LSHIFT) {
+        key_up(VK_LSHIFT);
+    }
     for ch in text.chars() {
-        let mut buf = [0u16; 2];
-        let units = ch.encode_utf16(&mut buf);
-        let mapped = if units.len() == 1 { unsafe { VkKeyScanW(units[0]) } } else { -1 };
-        if mapped != -1 {
-            let vk = (mapped & 0xFF) as u16;
-            let shift = (mapped >> 8) & 1 != 0;
-            if shift {
-                key_down(VK_LSHIFT);
-                sleep_ms(10);
-            }
-            tap(vk, Duration::from_millis(25));
-            if shift {
-                sleep_ms(10);
-                key_up(VK_LSHIFT);
-            }
-        } else {
-            for u in units.iter() {
-                send(&[unicode_input(*u, false), unicode_input(*u, true)]);
-            }
-        }
+        sys::type_char(ch);
         std::thread::sleep(per_char);
     }
 }
 
-fn virtual_screen() -> (i32, i32, i32, i32) {
-    unsafe {
-        (
-            GetSystemMetrics(SM_XVIRTUALSCREEN),
-            GetSystemMetrics(SM_YVIRTUALSCREEN),
-            GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1),
-            GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1),
-        )
-    }
-}
-
-fn normalize(x: i32, y: i32) -> (i32, i32) {
-    let (vx, vy, vw, vh) = virtual_screen();
-    let nx = (((x - vx) as i64 * 65536) / vw as i64 + 1).clamp(0, 65535) as i32;
-    let ny = (((y - vy) as i64 * 65536) / vh as i64 + 1).clamp(0, 65535) as i32;
-    (nx, ny)
-}
-
-fn mouse_abs(x: i32, y: i32, extra: MOUSE_EVENT_FLAGS) -> INPUT {
-    let (nx, ny) = normalize(x, y);
-    INPUT {
-        r#type: INPUT_MOUSE,
-        Anonymous: INPUT_0 {
-            mi: MOUSEINPUT {
-                dx: nx,
-                dy: ny,
-                mouseData: 0,
-                dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | extra,
-                time: 0,
-                dwExtraInfo: 0,
-            },
-        },
-    }
-}
-
-fn mouse_rel(dx: i32, dy: i32, flags: MOUSE_EVENT_FLAGS, data: i32) -> INPUT {
-    INPUT {
-        r#type: INPUT_MOUSE,
-        Anonymous: INPUT_0 {
-            mi: MOUSEINPUT { dx, dy, mouseData: data as u32, dwFlags: flags, time: 0, dwExtraInfo: 0 },
-        },
-    }
-}
-
 pub fn cursor_pos() -> (i32, i32) {
-    let mut p = POINT::default();
-    unsafe {
-        let _ = GetCursorPos(&mut p);
-    }
-    (p.x, p.y)
+    sys::cursor_pos()
 }
 
 pub fn move_to(x: i32, y: i32) {
-    send(&[mouse_abs(x, y, MOUSE_EVENT_FLAGS(0))]);
+    sys::move_abs(x, y);
 }
 
 /// Visible movement to (x, y) in `steps` steps over ~`total` time.
@@ -208,38 +100,38 @@ pub fn smooth_move_to(x: i32, y: i32, steps: u32, total: Duration) {
         let t = i as f64 / steps as f64;
         let px = sx + ((x - sx) as f64 * t).round() as i32;
         let py = sy + ((y - sy) as f64 * t).round() as i32;
-        send(&[mouse_abs(px, py, MOUSEEVENTF_MOVE_NOCOALESCE)]);
+        sys::move_abs(px, py);
         std::thread::sleep(per);
     }
 }
 
-/// Move there visibly, wiggle, then left-click with the coordinates embedded in the button events.
+/// Move there visibly, wiggle, then left-click at exactly that point.
 pub fn click(x: i32, y: i32, hold: Duration) {
     smooth_move_to(x, y, 6, Duration::from_millis(60));
-    send(&[mouse_abs(x + 2, y + 1, MOUSEEVENTF_MOVE_NOCOALESCE)]);
+    sys::move_abs(x + 2, y + 1);
     sleep_ms(8);
-    send(&[mouse_abs(x - 2, y - 1, MOUSEEVENTF_MOVE_NOCOALESCE)]);
+    sys::move_abs(x - 2, y - 1);
     sleep_ms(8);
-    send(&[mouse_abs(x, y, MOUSEEVENTF_MOVE_NOCOALESCE), mouse_abs(x, y, MOUSEEVENTF_LEFTDOWN)]);
+    sys::button(false, true, Some((x, y)));
     LEFT_HELD.store(true, Ordering::SeqCst);
     std::thread::sleep(hold);
-    send(&[mouse_abs(x, y, MOUSEEVENTF_LEFTUP)]);
+    sys::button(false, false, Some((x, y)));
     LEFT_HELD.store(false, Ordering::SeqCst);
 }
 
 /// Left click at the current cursor position (fishing reel spam).
 pub fn click_here(hold: Duration) {
-    send(&[mouse_rel(0, 0, MOUSEEVENTF_LEFTDOWN, 0)]);
+    sys::button(false, true, None);
     LEFT_HELD.store(true, Ordering::SeqCst);
     std::thread::sleep(hold);
-    send(&[mouse_rel(0, 0, MOUSEEVENTF_LEFTUP, 0)]);
+    sys::button(false, false, None);
     LEFT_HELD.store(false, Ordering::SeqCst);
 }
 
 /// Right-drag from (x, y) by (dx, dy) using relative moves (rotates the camera).
 pub fn right_drag(x: i32, y: i32, dx: i32, dy: i32, steps: u32) {
     smooth_move_to(x, y, 4, Duration::from_millis(40));
-    send(&[mouse_abs(x, y, MOUSEEVENTF_RIGHTDOWN)]);
+    sys::button(true, true, Some((x, y)));
     RIGHT_HELD.store(true, Ordering::SeqCst);
     sleep_ms(80);
     let steps = steps.max(1) as i32;
@@ -247,21 +139,20 @@ pub fn right_drag(x: i32, y: i32, dx: i32, dy: i32, steps: u32) {
     for i in 1..=steps {
         let tx = dx * i / steps;
         let ty = dy * i / steps;
-        send(&[mouse_rel(tx - done_x, ty - done_y, MOUSEEVENTF_MOVE, 0)]);
+        sys::move_rel(tx - done_x, ty - done_y);
         done_x = tx;
         done_y = ty;
         sleep_ms(10);
     }
     sleep_ms(60);
-    send(&[mouse_rel(0, 0, MOUSEEVENTF_RIGHTUP, 0)]);
+    sys::button(true, false, None);
     RIGHT_HELD.store(false, Ordering::SeqCst);
 }
 
 /// Scroll the wheel: positive = up (zoom in), negative = down.
 pub fn scroll(clicks: i32, per_click: Duration) {
-    let dir = if clicks >= 0 { 120 } else { -120 };
     for _ in 0..clicks.unsigned_abs() {
-        send(&[mouse_rel(0, 0, MOUSEEVENTF_WHEEL, dir)]);
+        sys::wheel(clicks >= 0);
         std::thread::sleep(per_click);
     }
 }
@@ -269,24 +160,14 @@ pub fn scroll(clicks: i32, per_click: Duration) {
 /// Release every key/button this module pressed (safe to call any time).
 pub fn release_all() {
     let keys: Vec<u16> = std::mem::take(&mut *HELD_KEYS.lock());
-    for vk in keys {
-        send(&[key_input(vk, true)]);
+    if !keys.is_empty() {
+        let ups: Vec<(u16, bool)> = keys.into_iter().map(|vk| (vk, false)).collect();
+        sys::keys(&ups);
     }
     if LEFT_HELD.swap(false, Ordering::SeqCst) {
-        send(&[mouse_rel(0, 0, MOUSEEVENTF_LEFTUP, 0)]);
+        sys::button(false, false, None);
     }
     if RIGHT_HELD.swap(false, Ordering::SeqCst) {
-        send(&[mouse_rel(0, 0, MOUSEEVENTF_RIGHTUP, 0)]);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn normalization_is_monotonic_and_in_range() {
-        let (vx, vy, vw, vh) = super::virtual_screen();
-        let (a, _) = super::normalize(vx, vy);
-        let (b, _) = super::normalize(vx + vw - 1, vy + vh - 1);
-        assert!(a >= 0 && b <= 65535 && a < b);
+        sys::button(true, false, None);
     }
 }

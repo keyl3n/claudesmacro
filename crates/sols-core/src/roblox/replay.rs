@@ -65,7 +65,7 @@ mod tests {
         let map = crate::data::merchants::default_asset_map();
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().to_lowercase();
-            if !name.contains("_player_") || name.contains("crashhandler") || !name.ends_with(".log") {
+            if !crate::roblox::logs::is_client_log(&name) {
                 continue;
             }
             let s = replay_file(&e.path(), &map, 15).unwrap();

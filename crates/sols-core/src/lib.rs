@@ -5,7 +5,8 @@
 //! - [`data`]: static game knowledge (biomes, merchants, auras, quests, items).
 //! - [`roblox`]: Roblox log tailing/parsing, process + launch handling, hosts helper.
 //! - [`discord`]: webhook delivery, message builders and the slash-command remote-control bot.
-//! - [`platform`]: Win32/WinRT glue (window focus, input, capture, OCR, hotkeys, hooks).
+//! - [`platform`]: operating-system glue (window focus, input, capture, OCR, hotkeys), with a backend for
+//!   Windows, Linux (X11, for the Sober client) and macOS.
 //! - [`automation`]: in-game action flows and the task scheduler.
 //! - [`tracking`]: persistent statistics.
 //! - [`engine`]: ties everything together behind [`engine::EngineHandle`] for the GUI.

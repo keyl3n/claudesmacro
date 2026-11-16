@@ -15,8 +15,21 @@ mod widgets;
 use std::sync::Arc;
 
 use sols_core::engine::Engine;
-use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
-use windows::core::w;
+
+/// Tell the user that the macro is already open (a second copy would fight it for the mouse).
+#[cfg(windows)]
+fn already_running() {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
+    use windows::core::w;
+    unsafe {
+        MessageBoxW(None, w!("ClaudesMacro is already running."), w!("ClaudesMacro"), MB_OK | MB_ICONINFORMATION);
+    }
+}
+
+#[cfg(not(windows))]
+fn already_running() {
+    eprintln!("ClaudesMacro is already running.");
+}
 
 fn init_logging() -> Option<tracing_appender::non_blocking::WorkerGuard> {
     let dir = sols_core::util::data_subdir("logs");
@@ -45,9 +58,7 @@ fn main() {
     }
 
     let Some(_instance) = sols_core::platform::single_instance::acquire("Local\\ClaudesMacro") else {
-        unsafe {
-            MessageBoxW(None, w!("ClaudesMacro is already running."), w!("ClaudesMacro"), MB_OK | MB_ICONINFORMATION);
-        }
+        already_running();
         return;
     };
     let _log_guard = init_logging();

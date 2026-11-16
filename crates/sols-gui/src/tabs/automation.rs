@@ -85,7 +85,7 @@ pub fn general(app: &mut App, ui: &mut Ui) {
         let dir = sols_core::util::data_dir();
         ui.label(dir.display().to_string());
         if ui.button("Open folder").clicked() {
-            let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+            sols_core::platform::open_folder(&dir);
         }
     });
 }
@@ -572,7 +572,7 @@ pub fn relaunch(app: &mut App, ui: &mut Ui, st: &SharedState) {
         ui.label("Give up getting into the game after (s)");
         ui.add(egui::DragValue::new(&mut c.start_timeout_s).range(60..=900));
         ui.end_row();
-        ui.label("Wait for RobloxPlayerBeta to start (s)");
+        ui.label("Wait for Roblox to start (s)");
         ui.add(egui::DragValue::new(&mut c.process_timeout_s).range(20..=300));
         ui.end_row();
     });

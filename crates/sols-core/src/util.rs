@@ -17,9 +17,24 @@ pub fn set_data_dir(path: PathBuf) {
     let _ = DATA_DIR_OVERRIDE.set(path);
 }
 
-/// `<exe dir>/data`, created on demand.
+/// Where settings, stats, paths and logs go when nothing overrides it: `<exe dir>/data`.
+///
+/// A macOS app bundle is the exception. The bundle is signed and macOS may run a downloaded app
+/// from a read-only copy, so its data lives in `~/Library/Application Support/ClaudesMacro`.
+fn default_data_dir() -> PathBuf {
+    let exe = exe_dir();
+    #[cfg(target_os = "macos")]
+    if exe.ancestors().any(|p| p.extension().is_some_and(|e| e == "app"))
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home).join("Library").join("Application Support").join(crate::APP_NAME);
+    }
+    exe.join("data")
+}
+
+/// The data directory (see [`default_data_dir`]), created on demand.
 pub fn data_dir() -> PathBuf {
-    let dir = DATA_DIR_OVERRIDE.get().cloned().unwrap_or_else(|| exe_dir().join("data"));
+    let dir = DATA_DIR_OVERRIDE.get().cloned().unwrap_or_else(default_data_dir);
     let _ = std::fs::create_dir_all(&dir);
     dir
 }

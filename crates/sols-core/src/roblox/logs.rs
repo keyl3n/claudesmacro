@@ -1,6 +1,8 @@
 //! Finds the active Roblox client log and tails it.
 //!
-//! - Candidates: `%LOCALAPPDATA%\Roblox\logs\*_Player_*.log`, excluding `*CrashHandler*`.
+//! - Candidates: `*_Player_*.log` in the client's log folder, excluding `*CrashHandler*`
+//!   (`%LOCALAPPDATA%\Roblox\logs` on Windows, `~/Library/Logs/Roblox` on macOS). Sober on Linux
+//!   keeps its own log folder, where every `*.log` is a client log.
 //! - Newest = filename session timestamp (`_20261105T215516Z_`), then modification time.
 //! - First attach: the last few MB are returned as *backlog* (to seed state silently), then the
 //!   tail continues from the end. Files that appear later are read from the start as live lines.
@@ -16,9 +18,33 @@ const WARM_START_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_READ_PER_POLL: u64 = 8 * 1024 * 1024;
 const RESCAN_EVERY: Duration = Duration::from_millis(1500);
 
+/// Where the Roblox client writes its logs.
+#[cfg(windows)]
 pub fn logs_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     base.join("Roblox").join("logs")
+}
+
+/// Where the Roblox client writes its logs.
+#[cfg(target_os = "macos")]
+pub fn logs_dir() -> PathBuf {
+    super::home_dir().join("Library").join("Logs").join("Roblox")
+}
+
+/// Where Sober writes the Roblox client's logs.
+#[cfg(target_os = "linux")]
+pub fn logs_dir() -> PathBuf {
+    super::sober_data_dir().join("sober_logs")
+}
+
+/// Is this file name a client log? Roblox names them `<version>_<time>_Player_<id>_last.log`;
+/// Sober's folder holds nothing but client logs, whatever they are called.
+pub fn is_client_log(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    if !lower.ends_with(".log") || lower.contains("crashhandler") {
+        return false;
+    }
+    lower.contains("_player_") || cfg!(target_os = "linux")
 }
 
 fn session_stamp(name: &str) -> Option<String> {
@@ -47,8 +73,7 @@ pub fn find_latest_log(dir: &Path) -> Option<PathBuf> {
     let mut best: Option<(String, SystemTime, PathBuf)> = None;
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        let lower = name.to_lowercase();
-        if !lower.ends_with(".log") || !lower.contains("_player_") || lower.contains("crashhandler") {
+        if !is_client_log(&name) {
             continue;
         }
         let mtime = e.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
