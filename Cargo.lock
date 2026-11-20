@@ -2934,7 +2934,7 @@ dependencies = [
  "anyhow",
  "arc-swap",
  "chrono",
- "core-foundation 0.9.4",
+ "core-foundation 0.10.1",
  "core-graphics",
  "crossbeam-channel",
  "foreign-types 0.5.0",
