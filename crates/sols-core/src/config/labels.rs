@@ -18,6 +18,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("fishing", "Fishing"),
     ("dailies", "Quests: Daily quests"),
     ("season_pass", "Quests: Season pass"),
+    ("daily_reward", "Quests: Daily login reward"),
     ("quest_board", "Quests: Quest board"),
     ("auto_roll", "Quests: Auto Roll guard"),
     ("crafting", "Crafting"),

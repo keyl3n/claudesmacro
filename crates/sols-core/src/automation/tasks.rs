@@ -35,6 +35,8 @@ pub enum TaskKind {
     },
     Dailies,
     SeasonPass,
+    /// Claim and close the Daily Rewards window if it is open (after the daily reset).
+    DailyReward,
     QuestBoard,
     Resonance {
         biome: String,
@@ -95,6 +97,8 @@ impl TaskKind {
             // The merchant leaves 3 minutes after it arrives.
             TaskKind::MerchantVisit { .. } => 72,
             TaskKind::UnequipAura => 70,
+            // The window covers the middle of the screen, so it goes before other UI work.
+            TaskKind::DailyReward => 65,
             TaskKind::IntervalItem { .. } => 60,
             TaskKind::AutoRollCheck => 55,
             TaskKind::RecordPath { .. }
@@ -145,6 +149,7 @@ impl TaskKind {
             TaskKind::MerchantVisit { merchant, .. } => format!("Visit merchant ({merchant})"),
             TaskKind::Dailies => "Claim daily quests".into(),
             TaskKind::SeasonPass => "Claim season pass".into(),
+            TaskKind::DailyReward => "Claim daily login reward".into(),
             TaskKind::QuestBoard => "Quest board".into(),
             TaskKind::Resonance { biome } => format!("Resonance offering ({biome})"),
             TaskKind::Delivery { quest } => format!("Hand in {quest}"),
@@ -242,6 +247,7 @@ pub fn run(ctx: &mut Ctx, kind: &TaskKind) -> Step {
         TaskKind::MerchantVisit { merchant: m, arrived_at } => merchant::visit(ctx, m, *arrived_at),
         TaskKind::Dailies => dailies::claim_dailies(ctx),
         TaskKind::SeasonPass => dailies::claim_season_pass(ctx),
+        TaskKind::DailyReward => dailies::claim_daily_reward(ctx),
         TaskKind::QuestBoard => quest_board::run(ctx),
         TaskKind::CloseQuestBoard => {
             ctx.require_in_game()?;

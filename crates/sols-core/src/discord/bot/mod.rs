@@ -15,6 +15,7 @@ mod gateway;
 mod rest;
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use crate::engine::Engine;
@@ -78,6 +79,9 @@ fn set_status(engine: &Engine, status: BotStatus) {
 
 /// The token to connect with: set while the bot is enabled and has a token.
 fn wanted_token(engine: &Engine) -> Option<String> {
+    if engine.shared().bot_shutdown.load(Ordering::SeqCst) {
+        return None;
+    }
     let cfg = engine.config();
     let t = cfg.bot.token.trim();
     // People sometimes paste the "Bot " prefix from the Authorization header.
@@ -156,6 +160,8 @@ pub(crate) fn run(engine: Engine) {
             owners: info.owners.clone(),
         });
         let stop = || wanted_token(&engine).as_deref() != Some(token.as_str());
+        // The app quitting waits for this to go false (see `Engine::shutdown`).
+        shared.bot_connected.store(true, Ordering::SeqCst);
         let session = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             gateway::run(&ctx, &token, &mut resume, &stop, &mut |name| {
                 set_status(&engine, BotStatus::Online { name: name.to_string(), app_id: info.id.clone() });
@@ -165,6 +171,7 @@ pub(crate) fn run(engine: Engine) {
                 }
             })
         }));
+        shared.bot_connected.store(false, Ordering::SeqCst);
         let (end, was_ready) = session.unwrap_or_else(|_| {
             resume = None;
             (gateway::End::Lost("internal error (panic)".into()), false)

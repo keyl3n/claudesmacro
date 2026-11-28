@@ -117,11 +117,23 @@ impl Conn {
         self.ws.send(Message::text(v.to_string())).map_err(|e| format!("send: {e}"))
     }
 
-    /// Close codes 1000/1001 end the session; anything else keeps it resumable.
+    /// Close codes 1000/1001 end the session (the bot shows offline at once); anything else keeps
+    /// it resumable. Waits briefly for Discord to answer the close, so the frame is surely sent
+    /// before the socket goes away.
     fn close(&mut self, code: u16) {
-        self.set_read_timeout(Duration::from_millis(500));
+        self.set_read_timeout(Duration::from_millis(200));
         let _ = self.ws.close(Some(CloseFrame { code: CloseCode::from(code), reason: "".into() }));
         let _ = self.ws.flush();
+        let until = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < until {
+            match self.ws.read() {
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    let _ = self.ws.flush();
+                }
+                Err(_) => break,
+            }
+        }
     }
 }
 

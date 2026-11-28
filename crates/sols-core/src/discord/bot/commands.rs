@@ -23,6 +23,7 @@ const EPHEMERAL: u64 = 64;
 const RUN_ACTIONS: &[(&str, &str)] = &[
     ("dailies", "Claim daily quests"),
     ("season_pass", "Claim season pass"),
+    ("daily_reward", "Claim daily login reward"),
     ("quest_board", "Quest board"),
     ("close_quest_board", "Close quest board"),
     ("crafting", "Craft at Stella"),
@@ -38,6 +39,7 @@ fn run_action(id: &str) -> Option<TaskKind> {
     Some(match id {
         "dailies" => TaskKind::Dailies,
         "season_pass" => TaskKind::SeasonPass,
+        "daily_reward" => TaskKind::DailyReward,
         "quest_board" => TaskKind::QuestBoard,
         "close_quest_board" => TaskKind::CloseQuestBoard,
         "crafting" => TaskKind::Crafting,

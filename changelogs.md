@@ -1,3 +1,10 @@
+## v0.7.1
+- **The daily login reward is claimed automatically.** After the daily reset at 00:00 UTC (7 pm EST, 8 pm EDT), the game opens the **Daily Rewards** window over the middle of the screen. The macro now looks for it 20 seconds, 2 minutes and 5 minutes after the reset, and 20 seconds after the macro starts or rejoins a server. When the window is there, it clicks Claim and closes the window, then checks that it's gone
+  - It's on by default: **Daily login reward** on the Quests page, with an optional webhook screenshot and **Run now**. It's also a **Run now** action on the Status page and in Discord `/run`
+  - New entries in the **Season Pass** calibration group: the window's title (read to know it's open), its Claim button and its X. The 1920x1080 windowed preset adds them to your calibration on the next start. They're measured on a screenshot where the reward was already claimed, so check the Claim button with **Test** if a reward doesn't get claimed
+  - The Stats page counts **Daily login rewards claimed**
+- **The Discord bot goes offline as soon as you close the macro.** Closing the macro used to leave the bot looking online in Discord for about a minute. It now disconnects properly first, which can make closing take up to 3 seconds longer. Turning the bot off in its settings disconnects the same way. If the macro crashes or is ended from Task Manager, Discord still takes about a minute to notice
+
 ## v0.7.0
 - **Linux and macOS builds.** The macro now also runs on Linux with the Sober client and on macOS with the Roblox client, with the same pages and settings. Every release has a download for each system: the `.exe`, a `.tar.gz` for Linux (x64) and a zipped `ClaudesMacro.app` for macOS (Apple Silicon and Intel). The README's new **macOS and Linux** section has the setup
   - **Linux**: needs an X11 session (Sober is an X11 window; in a Wayland session only part of the macro works, and the Status page says so) and Tesseract for the features that read text. Logs come from Sober's `sober_logs` folder, and relaunching opens your private server link through Sober

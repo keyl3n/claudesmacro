@@ -412,6 +412,24 @@ pub fn quests(app: &mut App, ui: &mut Ui, st: &SharedState) {
         });
         help(ui, "Calibrate the Season Pass button, Claim All and close button first.");
     }
+    section_title(ui, "Daily login reward");
+    {
+        let d = &mut app.draft.daily_reward;
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut d.enabled, "Claim and close the Daily Rewards window");
+            ui.checkbox(&mut d.screenshot, "send a screenshot");
+            if ui.button("Run now").clicked() {
+                app.engine.run_now(TaskKind::DailyReward);
+            }
+        });
+        help(
+            ui,
+            "The game opens the Daily Rewards window at the daily reset, 00:00 UTC (7 pm EST, 8 pm EDT). The \
+             macro looks for it 20 s, 2 min and 5 min after the reset, and 20 s after it starts or rejoins, and \
+             claims and closes it when it's there. Uses the three Daily Rewards entries in the Season Pass \
+             calibration group.",
+        );
+    }
     section_title(ui, "Quest board");
     {
         let q = &mut app.draft.quest_board;

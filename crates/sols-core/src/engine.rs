@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use arc_swap::ArcSwap;
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Local, NaiveDate, Utc};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use parking_lot::{Mutex, RwLock};
 
@@ -140,6 +140,10 @@ pub struct Shared {
     pub http: reqwest::blocking::Client,
     pub record_stop: AtomicBool,
     pub last_macro_input_ms: AtomicU64,
+    /// Set when the app quits: the Discord bot closes its Gateway connection.
+    pub bot_shutdown: AtomicBool,
+    /// True while the Discord bot has a Gateway connection open (or is opening one).
+    pub bot_connected: AtomicBool,
     /// Held while the saved config is read, changed and stored (GUI, Discord bot, calibration).
     config_lock: Mutex<()>,
     task_tx: Sender<QueuedTask>,
@@ -287,6 +291,8 @@ impl Engine {
             http: webhook::http_client(),
             record_stop: AtomicBool::new(false),
             last_macro_input_ms: AtomicU64::new(0),
+            bot_shutdown: AtomicBool::new(false),
+            bot_connected: AtomicBool::new(false),
             config_lock: Mutex::new(()),
             task_tx,
             task_seq: AtomicU64::new(0),
@@ -596,8 +602,26 @@ impl Engine {
     pub fn shutdown(&self) {
         stop_macro(&self.shared);
         self.shared.stats.lock().save();
+        self.close_discord_bot();
+    }
+
+    /// Close the Discord bot's Gateway connection the proper way (close code 1000), so Discord
+    /// shows the bot offline right away instead of after its heartbeat times out (about a
+    /// minute). Waits at most a few seconds.
+    fn close_discord_bot(&self) {
+        self.shared.bot_shutdown.store(true, Ordering::SeqCst);
+        let until = Instant::now() + BOT_CLOSE_WAIT;
+        while self.shared.bot_connected.load(Ordering::SeqCst) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if self.shared.bot_connected.load(Ordering::SeqCst) {
+            tracing::warn!("Discord bot: the connection didn't close in time");
+        }
     }
 }
+
+/// How long quitting waits for the Discord bot to close its connection.
+const BOT_CLOSE_WAIT: Duration = Duration::from_secs(3);
 
 fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
     let n = name.to_string();
@@ -1203,16 +1227,33 @@ fn force_relaunch(shared: &Arc<Shared>, reason: &str) {
 struct Scheduler {
     due: HashMap<String, Instant>,
     started: bool,
+    /// UTC date of the last check. The game's daily reset is at 00:00 UTC (7 pm EST, 8 pm EDT).
+    utc_day: NaiveDate,
+    /// When to look for the Daily Rewards window next.
+    daily_reward_checks: Vec<Instant>,
 }
+
+/// After the daily reset, the Daily Rewards window is looked for this long after it. The later
+/// checks catch a window that opens late, or that another task had covered.
+const DAILY_REWARD_AFTER_RESET: [Duration; 3] =
+    [Duration::from_secs(20), Duration::from_secs(120), Duration::from_secs(300)];
+/// The window can also open on joining a server; checked this long after starting or rejoining.
+const DAILY_REWARD_AFTER_JOIN: Duration = Duration::from_secs(20);
 
 impl Scheduler {
     fn new() -> Self {
-        Self { due: HashMap::new(), started: false }
+        Self { due: HashMap::new(), started: false, utc_day: Utc::now().date_naive(), daily_reward_checks: Vec::new() }
     }
 
     fn reset(&mut self) {
         self.due.clear();
         self.started = false;
+        self.daily_reward_checks.clear();
+    }
+
+    /// The game was (re)joined: the Daily Rewards window may be open.
+    fn joined(&mut self) {
+        self.daily_reward_checks.push(Instant::now() + DAILY_REWARD_AFTER_JOIN);
     }
 
     fn start(&mut self, cfg: &Config) {
@@ -1221,6 +1262,7 @@ impl Scheduler {
         self.due.insert("season_pass".into(), now + Duration::from_secs(120));
         self.due.insert("quest_board".into(), now + Duration::from_secs(180));
         self.due.insert("auto_roll".into(), now + Duration::from_secs(10));
+        self.daily_reward_checks.push(now + DAILY_REWARD_AFTER_JOIN);
         for i in 0..cfg.items.interval_rules.len() {
             if let Some((item, nth)) = cfg.items.interval_ref(i) {
                 self.due.insert(item_key(&item, nth), now + Duration::from_secs(5 + 3 * i as u64));
@@ -1240,6 +1282,11 @@ impl Scheduler {
             self.start(cfg);
         }
         let now = Instant::now();
+        let day = Utc::now().date_naive();
+        if day != self.utc_day {
+            self.utc_day = day;
+            self.daily_reward_checks.extend(DAILY_REWARD_AFTER_RESET.iter().map(|d| now + *d));
+        }
         let mut out = Vec::new();
         let mut check =
             |key: String, enabled: bool, every_min: f32, kind: TaskKind, due: &mut HashMap<String, Instant>| {
@@ -1302,6 +1349,11 @@ impl Scheduler {
         if !craft_due.is_empty() {
             out.push(TaskKind::CraftDue { jobs: craft_due });
         }
+        let checks = self.daily_reward_checks.len();
+        self.daily_reward_checks.retain(|t| *t > now);
+        if cfg.daily_reward.enabled && self.daily_reward_checks.len() < checks {
+            out.push(TaskKind::DailyReward);
+        }
         out
     }
 
@@ -1309,6 +1361,10 @@ impl Scheduler {
         let key = match kind {
             TaskKind::Dailies => "dailies".to_string(),
             TaskKind::SeasonPass => "season_pass".into(),
+            TaskKind::DailyReward => {
+                self.daily_reward_checks.push(Instant::now() + Duration::from_secs(30));
+                return;
+            }
             TaskKind::QuestBoard => "quest_board".into(),
             TaskKind::AutoRollCheck => "auto_roll".into(),
             TaskKind::IntervalItem { item, nth } => item_key(item, *nth),
@@ -1465,6 +1521,9 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
             }
             if let Some(Abort::Preempted) = abort {
                 sched.retry_soon(&t.kind);
+            }
+            if abort.is_none() && matches!(t.kind, TaskKind::Relaunch { .. } | TaskKind::PressStart) {
+                sched.joined();
             }
             continue;
         }

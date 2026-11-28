@@ -588,6 +588,21 @@ impl Default for IntervalTask {
     }
 }
 
+/// The Daily Rewards (login reward) window, claimed and closed when it opens after the daily reset.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct DailyRewardConfig {
+    pub enabled: bool,
+    /// Send a screenshot to the webhook after claiming.
+    pub screenshot: bool,
+}
+
+impl Default for DailyRewardConfig {
+    fn default() -> Self {
+        Self { enabled: true, screenshot: false }
+    }
+}
+
 /// Daily quests: claim on an interval, and work on / reroll the 3 quests.
 /// The first three fields match the older plain interval setting, so old configs still load.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -849,6 +864,7 @@ pub struct Config {
     pub fishing: FishingConfig,
     pub dailies: DailiesConfig,
     pub season_pass: IntervalTask,
+    pub daily_reward: DailyRewardConfig,
     pub quest_board: QuestBoardConfig,
     pub crafting: CraftingConfig,
     pub relaunch: RelaunchConfig,

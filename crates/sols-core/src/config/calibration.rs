@@ -77,6 +77,9 @@ pub const KEYS: &[CalKey] = &[
     p!("season_pass_open_button", "Season Pass button (in menu)", "Season Pass"),
     p!("season_pass_claim_all_button", "Season Pass Claim All", "Season Pass"),
     p!("season_pass_close_button", "Season Pass close button", "Season Pass"),
+    r!("daily_rewards_title_region", "Daily Rewards window title (OCR)", "Season Pass"),
+    p!("daily_rewards_claim_button", "Daily Rewards Claim button", "Season Pass"),
+    p!("daily_rewards_close_button", "Daily Rewards close button (X)", "Season Pass"),
     // Quest board
     r!("quest_board_ocr_region", "Quest name (OCR)", "Quest Board"),
     r!("quest_board_claim_region", "Claim/Complete text (OCR)", "Quest Board"),
@@ -189,6 +192,11 @@ pub const PRESET_WINDOWED_1080: Preset = Preset {
         ("daily_quest3_ocr_region", &[795, 646, 575, 52]),
         ("daily_reroll_button", &[624, 561]),
         ("daily_reroll_ocr_region", &[494, 546, 260, 36]),
+        // Measured on a webhook screenshot of the Daily Rewards window over the RNG Pass
+        // (November 2026).
+        ("daily_rewards_title_region", &[800, 373, 320, 32]),
+        ("daily_rewards_claim_button", &[960, 660]),
+        ("daily_rewards_close_button", &[1417, 387]),
         ("potion_items_tab", &[1527, 233]),
         ("potion_search_bar", &[1487, 273]),
         ("potion_first_potion_slot_pos", &[1622, 359]),

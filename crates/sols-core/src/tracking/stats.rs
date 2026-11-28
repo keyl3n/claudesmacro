@@ -23,6 +23,7 @@ pub struct Counters {
     pub quests_claimed: u64,
     pub dailies_runs: u64,
     pub season_pass_runs: u64,
+    pub daily_rewards_claimed: u64,
     pub craft_sessions: u64,
     pub relaunches: u64,
     pub disconnects: u64,
@@ -40,7 +41,7 @@ impl Counters {
     }
 
     /// The totals shown on the Stats page and by the Discord bot's `/stats` (uptime is separate).
-    pub fn totals(&self) -> [(&'static str, u64); 18] {
+    pub fn totals(&self) -> [(&'static str, u64); 19] {
         [
             ("Biomes seen", self.biomes.values().sum()),
             ("Merchants", self.merchants.values().sum()),
@@ -53,6 +54,7 @@ impl Counters {
             ("Quests claimed", self.quests_claimed),
             ("Daily quest runs", self.dailies_runs),
             ("Season pass runs", self.season_pass_runs),
+            ("Daily login rewards claimed", self.daily_rewards_claimed),
             ("Craft sessions", self.craft_sessions),
             ("Relaunches", self.relaunches),
             ("Disconnects", self.disconnects),
@@ -94,6 +96,7 @@ pub enum Stat<'a> {
     QuestClaimed,
     DailiesRun,
     SeasonPassRun,
+    DailyRewardClaimed,
     CraftSession,
     Relaunch,
     Disconnect,
@@ -138,6 +141,7 @@ impl Stats {
                 Stat::QuestClaimed => c.quests_claimed += 1,
                 Stat::DailiesRun => c.dailies_runs += 1,
                 Stat::SeasonPassRun => c.season_pass_runs += 1,
+                Stat::DailyRewardClaimed => c.daily_rewards_claimed += 1,
                 Stat::CraftSession => c.craft_sessions += 1,
                 Stat::Relaunch => c.relaunches += 1,
                 Stat::Disconnect => c.disconnects += 1,

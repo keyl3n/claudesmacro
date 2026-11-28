@@ -1,4 +1,5 @@
-//! Daily quests (EndSol `_perform_quest_claim_sequence_impl`) and the Season Pass "Claim All".
+//! Daily quests (EndSol `_perform_quest_claim_sequence_impl`), the Season Pass "Claim All" and
+//! the Daily Rewards (login reward) window.
 //!
 //! Each run opens the Daily Quests window, claims finished quests, reads the 3 quests by OCR
 //! and handles each by its type's setting (Daily quests settings):
@@ -534,6 +535,70 @@ pub fn claim_season_pass(ctx: &mut Ctx) -> Step {
     Ok(())
 }
 
+const DAILY_REWARDS_TITLE: &str = "daily_rewards_title_region";
+const DAILY_REWARDS_CLAIM: &str = "daily_rewards_claim_button";
+const DAILY_REWARDS_CLOSE: &str = "daily_rewards_close_button";
+
+/// The title of the Daily Rewards window, as OCR reads it. The game's font draws "a" much like
+/// "o" ("Doily Rewords"), so the vowels are compared loosely.
+fn is_daily_rewards_title(text: &str) -> bool {
+    let s: String = text
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'o' | '0' => 'a',
+            'i' | '1' | 'j' => 'l',
+            c => c,
+        })
+        .collect();
+    s.contains("reward") || s.contains("rewcrd") || s.contains("dally") || s.contains("dal1y")
+}
+
+fn daily_rewards_open(ctx: &mut Ctx) -> Step<bool> {
+    let region = ctx.region(DAILY_REWARDS_TITLE)?;
+    for opts in
+        [OcrOptions { scale: 3, color_mask: None }, OcrOptions { scale: 3, color_mask: Some(([255, 255, 255], 60)) }]
+    {
+        let text = ctx.ocr_rect(region, opts).unwrap_or_default();
+        if is_daily_rewards_title(&text) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The Daily Rewards (login reward) window: the game opens it after the daily reset at 00:00 UTC
+/// (and when joining a server on a new day). If it is open, click its Claim button and close it.
+pub fn claim_daily_reward(ctx: &mut Ctx) -> Step {
+    require(ctx, &[DAILY_REWARDS_TITLE, DAILY_REWARDS_CLAIM, DAILY_REWARDS_CLOSE])?;
+    ctx.require_in_game()?;
+    ctx.focus()?;
+    ctx.status("Looking for the Daily Rewards window");
+    if !daily_rewards_open(ctx)? {
+        ctx.log("Daily Rewards window isn't open");
+        return Ok(());
+    }
+    ctx.status("Claiming the daily login reward");
+    ctx.click_key(DAILY_REWARDS_CLAIM)?;
+    ctx.sleep_ms(1500)?;
+    if ctx.cfg.daily_reward.screenshot {
+        ctx.webhook_status("Daily Rewards", "Claimed the daily login reward.", STATUS_GREY, true);
+    }
+    for _ in 0..3 {
+        ctx.click_key(DAILY_REWARDS_CLOSE)?;
+        ctx.sleep_ms(700)?;
+        if !daily_rewards_open(ctx)? {
+            ctx.stat(Stat::DailyRewardClaimed);
+            ctx.log("Daily login reward claimed and the Daily Rewards window closed");
+            return Ok(());
+        }
+    }
+    fail(
+        "claimed the daily login reward, but the Daily Rewards window didn't close (check its close button calibration)",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -634,5 +699,47 @@ mod tests {
         // Where close_purchase_prompt clicks: the prompt's X at (1156, 437).
         assert_eq!((b.x - 100 + 384 + b.w - 12, b.y - 50 + 216 - 141), (1156, 437));
         assert_eq!(find_buy_button(&load(it.next().unwrap())), None);
+    }
+
+    #[test]
+    fn daily_rewards_title() {
+        assert!(is_daily_rewards_title("Daily Rewards"));
+        assert!(is_daily_rewards_title("Doily Rewords"));
+        assert!(is_daily_rewards_title("Dai1y Rewards"));
+        assert!(is_daily_rewards_title("  rewords"));
+        assert!(!is_daily_rewards_title(""));
+        assert!(!is_daily_rewards_title("RNG PASS"));
+        assert!(!is_daily_rewards_title("Season IX"));
+    }
+
+    /// Reads the Daily Rewards title at the preset's region from a Roblox client-area screenshot
+    /// (1920x1017, like the webhook's):
+    /// `DAILY_REWARDS_SHOT=path cargo test -p sols-core daily_rewards_screenshot -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn daily_rewards_screenshot() {
+        use crate::config::calibration::PRESET_WINDOWED_1080;
+        use crate::platform::ocr::OcrService;
+        let Ok(path) = std::env::var("DAILY_REWARDS_SHOT") else { return };
+        let img = image::open(path).unwrap().to_rgb8();
+        let ocr = OcrService::start();
+        while ocr.status() == Err("OCR is starting".to_string()) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let v = PRESET_WINDOWED_1080.values.iter().find(|(k, _)| *k == DAILY_REWARDS_TITLE).unwrap().1;
+        // Preset values are monitor-relative; the client area starts 23 px down (title bar).
+        let f = frame(v[2], v[3], |x, y| img.get_pixel((v[0] + x) as u32, (v[1] - 23 + y) as u32).0);
+        let mut found = false;
+        for opts in [
+            OcrOptions { scale: 3, color_mask: None },
+            OcrOptions { scale: 3, color_mask: Some(([255, 255, 255], 60)) },
+        ] {
+            let raw = ocr.read(&f, opts).unwrap();
+            println!("OCR {raw:?} -> {}", is_daily_rewards_title(&raw));
+            found |= is_daily_rewards_title(&raw);
+        }
+        drop(ocr);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(found);
     }
 }

@@ -72,6 +72,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, st: &SharedState) {
         let tasks = [
             ("Claim daily quests", TaskKind::Dailies),
             ("Claim season pass", TaskKind::SeasonPass),
+            ("Claim daily login reward", TaskKind::DailyReward),
             ("Quest board", TaskKind::QuestBoard),
             ("Craft at Stella", TaskKind::Crafting),
             ("Unequip aura", TaskKind::UnequipAura),

@@ -129,6 +129,7 @@ const SECTION_PAGES: &[(&str, Section)] = &[
     ("fishing", Section::Fishing),
     ("dailies", Section::Quests),
     ("season_pass", Section::Quests),
+    ("daily_reward", Section::Quests),
     ("quest_board", Section::Quests),
     ("auto_roll", Section::Quests),
     ("crafting", Section::Crafting),

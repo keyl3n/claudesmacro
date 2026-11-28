@@ -26,7 +26,8 @@ It runs on **Windows** (the Roblox client), **Linux** (the [Sober](https://sober
 - **Item rules**: per biome, a list of items and amounts to use (in an order you drag into place) when it
   starts; or items every N minutes (with optional biome limits).
 - **Aura unequip** before every walk.
-- **Daily quests**, the **Season Pass** "Claim All", and **Stella's cauldron** crafting (each potion on its own
+- **Daily quests**, the **Season Pass** "Claim All", the **daily login reward** (claimed and closed when the
+  Daily Rewards window opens after the daily reset), and **Stella's cauldron** crafting (each potion on its own
   interval).
 - **Quest Board**: walks there, reads each quest by OCR, then claims finished ones, accepts wanted ones and
   dismisses blacklisted ones.
@@ -112,7 +113,8 @@ The same macro, with the same pages and settings. What differs is how it reaches
    each region). If a point is off, press **Pick**, hover the spot in Roblox, and press **F6**. For a region,
    press F6 on its top-left corner, then on its bottom-right corner. These groups have no preset and must be
    picked:
-   - **Season Pass**: the Season Pass button inside the menu, Claim All, and close.
+   - **Season Pass**: the Season Pass button inside the menu, Claim All, and close. (The Daily Rewards entries in
+     this group come with the 1920x1080 windowed preset.)
    - **Quest Board**: quest-name OCR region, Accept, Dismiss, Claim, next arrow, and close.
    - **Crafting extras**: Add Everything, Craft, the X on the Add Ingredients window, the Auto button color region,
      and the cauldron close button.
@@ -144,7 +146,8 @@ You can change these on the General page.
   on Windows, `~/Library/Logs/Roblox` on macOS, Sober's `sober_logs` folder on Linux), so they work even when
   Roblox is in the background.
 - **Task order**: one thread owns the mouse and keyboard and runs tasks by priority: relaunch > Limbo >
-  biome items > aura unequip > interval items > Auto Roll > crafting / quest board / dailies / season pass.
+  biome items > aura unequip > daily login reward > interval items > Auto Roll > crafting / quest board / dailies /
+  season pass.
   When nothing is due, it runs the idle activity.
 - **Waiting for you**: before clicking anything, the macro waits until you've stopped using the mouse and
   keyboard for a few seconds. You can turn this off on the General page.
@@ -228,6 +231,7 @@ Setup (**Discord bot** page):
 - **Private replies** makes the replies visible only to the person who used the command.
 - The bot's own settings and calibration can only be changed in the macro's window. The webhook URL is never
   shown in Discord.
+- Closing the macro disconnects the bot, so it shows offline right away.
 - Keep the token secret: anyone who has it can log in as your bot. If it leaks, reset it in the Developer Portal.
 
 ## Troubleshooting
