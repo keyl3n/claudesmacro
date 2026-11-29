@@ -1,3 +1,11 @@
+## v0.8.0
+- **Screenshot your Aura Storage or item inventory from Discord.** Two new bot commands open the window, scroll its list to the top, and reply with a screenshot. Afterwards the macro clears the search box and closes the window. They run even while the macro is stopped, like `/use-item`
+  - `/aura-storage`: pick the **Regular** (default) or **Special** tab. The storage is switched back to Regular afterwards, because aura unequipping expects it there
+  - `/inventory`: the **Items** tab
+  - Both take an optional **search**, typed into the window's search box first (names are suggested as you type), and **exact**, which only shows that exact name: `lucky potion` finds Lucky Potion but not Lucky Potion XL. Without exact, the search is typed exactly as you wrote it, so you can also type your own pattern
+  - The list is scrolled with the mouse wheel in short bursts until it stops moving. When the list hits the top, the last few wheel clicks zoom the camera in a little, so the camera is zoomed out first to make up for it
+  - New calibration entries: the Aura Storage's **Regular tab** and **Special tab**, and for both windows the **tab names** (read to check that the window is open) and the **list** (watched while scrolling). The 1920x1080 windowed preset adds them on the next start. They're measured on screenshots, never tried in the game, so check them with **Test** if a screenshot comes out wrong. The fullscreen preset doesn't have them yet
+
 ## v0.7.1
 - **The daily login reward is claimed automatically.** After the daily reset at 00:00 UTC (7 pm EST, 8 pm EDT), the game opens the **Daily Rewards** window over the middle of the screen. The macro now looks for it 20 seconds, 2 minutes and 5 minutes after the reset, and 20 seconds after the macro starts or rejoins a server. When the window is there, it clicks Claim and closes the window, then checks that it's gone
   - It's on by default: **Daily login reward** on the Quests page, with an optional webhook screenshot and **Run now**. It's also a **Run now** action on the Status page and in Discord `/run`

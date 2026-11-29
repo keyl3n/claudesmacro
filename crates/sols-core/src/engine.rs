@@ -1442,6 +1442,7 @@ fn execute(shared: &Arc<Shared>, task: &QueuedTask) -> (bool, Option<Abort>) {
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| tasks::run(&mut ctx, &task.kind)));
     input::release_all();
     let moved = ctx.moved || task.kind.moves_character();
+    let screenshot = ctx.screenshot.take();
     let abort = match result {
         Ok(Ok(())) => {
             shared.info(format!("{label}: done"));
@@ -1472,6 +1473,9 @@ fn execute(shared: &Arc<Shared>, task: &QueuedTask) -> (bool, Option<Abort>) {
     }
     shared.repaint();
     if let Some(tx) = &task.reply {
+        if let Some(png) = screenshot {
+            let _ = tx.send(TaskUpdate::Screenshot(png));
+        }
         let _ = tx.send(TaskUpdate::Finished(abort.clone().map_or(Ok(()), Err)));
     }
     (moved, abort)

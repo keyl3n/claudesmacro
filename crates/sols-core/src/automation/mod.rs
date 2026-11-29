@@ -17,6 +17,7 @@ pub mod merchant_ocr;
 pub mod paths;
 pub mod quest_board;
 pub mod relaunch;
+pub mod storage_view;
 pub mod tasks;
 pub mod ui;
 

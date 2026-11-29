@@ -5,7 +5,7 @@ use std::time::Instant;
 use crossbeam_channel::Sender;
 
 use super::ctx::{Abort, Ctx, Step, fail};
-use super::{auto_roll, crafting, dailies, items, limbo, merchant, paths, quest_board, relaunch, ui};
+use super::{auto_roll, crafting, dailies, items, limbo, merchant, paths, quest_board, relaunch, storage_view, ui};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TaskKind {
@@ -63,6 +63,18 @@ pub enum TaskKind {
         item: String,
         amount: u32,
     },
+    /// Screenshot of the Aura Storage (Discord `/aura-storage`): Regular or Special tab, after
+    /// typing `search` (`exact`: only that whole name), scrolled to the top.
+    AuraStorageShot {
+        special: bool,
+        search: String,
+        exact: bool,
+    },
+    /// Screenshot of the item inventory (Discord `/inventory`), like [`TaskKind::AuraStorageShot`].
+    InventoryShot {
+        search: String,
+        exact: bool,
+    },
     PlayPath {
         name: String,
     },
@@ -107,6 +119,8 @@ impl TaskKind {
             | TaskKind::TestPoint { .. }
             | TaskKind::OcrTest { .. }
             | TaskKind::UseItem { .. }
+            | TaskKind::AuraStorageShot { .. }
+            | TaskKind::InventoryShot { .. }
             | TaskKind::ResetCharacter
             | TaskKind::CloseQuestBoard => 50,
             TaskKind::Dailies
@@ -161,6 +175,13 @@ impl TaskKind {
             TaskKind::AutoRollCheck => "Auto Roll check".into(),
             TaskKind::AntiAfk => "Anti-AFK".into(),
             TaskKind::UseItem { item, amount } => format!("Use {amount}x {item}"),
+            TaskKind::AuraStorageShot { special, search, exact } => {
+                let tab = if *special { "Special" } else { "Regular" };
+                format!("Aura Storage screenshot ({tab}{})", search_label(search, *exact))
+            }
+            TaskKind::InventoryShot { search, exact } => {
+                format!("Inventory screenshot (Items{})", search_label(search, *exact))
+            }
             TaskKind::PlayPath { name } => format!("Play path {name}"),
             TaskKind::RecordPath { name, .. } => format!("Record path {name}"),
             TaskKind::TestCamera { turn_px } => format!("Test camera ({turn_px} px turn)"),
@@ -193,11 +214,23 @@ impl TaskKind {
     }
 }
 
+/// `, search "lucky potion", exact` for a label; nothing without a search.
+fn search_label(search: &str, exact: bool) -> String {
+    let search = search.trim();
+    match (search.is_empty(), exact) {
+        (true, _) => String::new(),
+        (false, false) => format!(", search \"{search}\""),
+        (false, true) => format!(", search \"{search}\", exact"),
+    }
+}
+
 /// Progress of a task queued with a reply channel (the Discord bot's `/run`). When the channel
 /// closes without `Started`, the task was dropped (the same task was already queued).
 #[derive(Clone, Debug, PartialEq)]
 pub enum TaskUpdate {
     Started,
+    /// The picture the task took (Aura Storage / inventory screenshots), sent just before `Finished`.
+    Screenshot(Vec<u8>),
     Finished(Result<(), Abort>),
 }
 
@@ -269,6 +302,10 @@ pub fn run(ctx: &mut Ctx, kind: &TaskKind) -> Step {
                 fail(format!("{item} was not found in the inventory"))
             }
         }
+        TaskKind::AuraStorageShot { special, search, exact } => {
+            storage_view::aura_storage(ctx, *special, search, *exact)
+        }
+        TaskKind::InventoryShot { search, exact } => storage_view::inventory(ctx, search, *exact),
         TaskKind::PlayPath { name } => {
             ctx.require_in_game()?;
             ui::prelude(ctx)?;

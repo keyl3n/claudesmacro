@@ -1,8 +1,9 @@
 //! Slash command definitions, the permission check, and the handlers.
 //!
 //! Each interaction runs on its own thread. Replies go out within Discord's 3 second limit: either
-//! straight away, or deferred ("thinking...") and edited once a screenshot is ready. `/run` and
-//! `/use-item` reply "Queued" and then edit that reply as the task starts and ends.
+//! straight away, or deferred ("thinking...") and edited once a screenshot is ready. `/run`,
+//! `/use-item`, `/aura-storage` and `/inventory` reply "Queued" and then edit that reply as the task
+//! starts and ends.
 
 use std::time::{Duration, Instant};
 
@@ -12,7 +13,7 @@ use serde_json::{Value, json};
 use super::{BotCtx, embeds, rest};
 use crate::automation::{RunState, TaskKind, TaskUpdate};
 use crate::config::{BotConfig, Config, settings};
-use crate::data::items;
+use crate::data::{auras, items};
 use crate::discord::messages::{STATUS_GREEN, STATUS_RED, STATUS_YELLOW};
 
 const COMMAND: u64 = 2;
@@ -60,6 +61,16 @@ pub(super) fn definitions() -> Value {
     };
     let pages: Vec<Value> = settings::sections().map(|(k, title)| json!({ "name": title, "value": k })).collect();
     let screenshot = |desc: &str| json!({ "type": 5, "name": "screenshot", "description": desc });
+    let search = |what: &str| {
+        json!({
+            "type": 3, "name": "search", "description": format!("Type this in the search box first ({what})"),
+            "max_length": 100, "autocomplete": true,
+        })
+    };
+    let exact = json!({
+        "type": 5, "name": "exact",
+        "description": "Only that exact name: 'lucky potion' finds Lucky Potion but not Lucky Potion XL",
+    });
     json!([
         {
             "name": "status",
@@ -85,6 +96,23 @@ pub(super) fn definitions() -> Value {
                 { "type": 4, "name": "amount", "description": "How many (default 1)", "min_value": 1, "max_value": 1000 },
                 screenshot("Attach a screenshot of Roblox when it finishes"),
             ],
+        },
+        {
+            "name": "aura-storage",
+            "description": "Screenshot your Aura Storage, scrolled to the top",
+            "options": [
+                {
+                    "type": 3, "name": "tab", "description": "Regular (default) or Special",
+                    "choices": [{ "name": "Regular", "value": "regular" }, { "name": "Special", "value": "special" }],
+                },
+                search("an aura name or a pattern"),
+                exact.clone(),
+            ],
+        },
+        {
+            "name": "inventory",
+            "description": "Screenshot your item inventory (Items tab), scrolled to the top",
+            "options": [search("an item name or a pattern"), exact],
         },
         {
             "name": "stats",
@@ -358,6 +386,21 @@ pub(super) fn handle(bot: &BotCtx, raw: &Value) {
                 run_task(out, TaskKind::UseItem { item, amount }, it.flag("screenshot"));
             }
         }
+        "aura-storage" => {
+            let kind = TaskKind::AuraStorageShot {
+                special: it.str("tab") == Some("special"),
+                search: it.str("search").unwrap_or_default().trim().to_string(),
+                exact: it.flag("exact"),
+            };
+            run_task(out, kind, true);
+        }
+        "inventory" => {
+            let kind = TaskKind::InventoryShot {
+                search: it.str("search").unwrap_or_default().trim().to_string(),
+                exact: it.flag("exact"),
+            };
+            run_task(out, kind, true);
+        }
         "stats" => out.reply(embeds::stats(&engine.stats(), it.str("scope") == Some("lifetime"))),
         "screenshot" => {
             out.defer();
@@ -384,7 +427,8 @@ pub(super) fn handle(bot: &BotCtx, raw: &Value) {
     }
 }
 
-/// Queue a task, reply "Queued", then edit the reply as it starts and ends.
+/// Queue a task, reply "Queued", then edit the reply as it starts and ends. The final reply shows
+/// the picture the task took, if it took one; otherwise, with `screenshot`, the Roblox window.
 fn run_task(out: Out, kind: TaskKind, screenshot: bool) {
     let engine = &out.bot.engine;
     let label = kind.label();
@@ -394,14 +438,16 @@ fn run_task(out: Out, kind: TaskKind, screenshot: bool) {
     // A reply can be edited for 15 minutes.
     let deadline = Instant::now() + Duration::from_secs(14 * 60);
     let mut started = false;
+    let mut shot = None;
     loop {
         match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(TaskUpdate::Started) => {
                 started = true;
                 out.edit(embeds::task_running(&label), None);
             }
+            Ok(TaskUpdate::Screenshot(png)) => shot = Some(png),
             Ok(TaskUpdate::Finished(result)) => {
-                let png = if screenshot { engine.screenshot() } else { None };
+                let png = shot.or_else(|| if screenshot { engine.screenshot() } else { None });
                 out.edit(embeds::task_finished(&label, &result), png);
                 return;
             }
@@ -432,6 +478,12 @@ fn autocomplete(cfg: &Config, it: &Interaction) -> Vec<(String, String)> {
             };
             names.into_iter().map(|n| (n.to_string(), n.to_string())).collect()
         }
+        ("inventory", "search") => {
+            items::suggest(typed, 25).into_iter().map(|n| (n.to_string(), n.to_string())).collect()
+        }
+        ("aura-storage", "search") => {
+            suggest_names(auras::db().entries().into_keys(), typed).into_iter().map(|n| (n.clone(), n)).collect()
+        }
         ("settings", "setting") => {
             let all = settings::list(cfg);
             settings::search(&all, typed)
@@ -451,6 +503,24 @@ fn autocomplete(cfg: &Config, it: &Interaction) -> Vec<(String, String)> {
         .map(|(n, v)| (embeds::clip(if n.trim().is_empty() { &v } else { &n }, 100), v))
         .take(25)
         .collect()
+}
+
+/// Names that start with `typed`, then names that contain it (ignoring case), at most 25.
+fn suggest_names(names: impl Iterator<Item = String>, typed: &str) -> Vec<String> {
+    let q = typed.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let (mut starts, mut contains) = (Vec::new(), Vec::new());
+    for name in names {
+        let lower = name.to_lowercase();
+        if lower.starts_with(&q) {
+            starts.push(name);
+        } else if lower.contains(&q) {
+            contains.push(name);
+        }
+    }
+    starts.into_iter().chain(contains).take(25).collect()
 }
 
 #[cfg(test)]

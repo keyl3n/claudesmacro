@@ -220,6 +220,8 @@ Setup (**Discord bot** page):
 | `/start`, `/pause`, `/stop` | Same as the Start, Pause and Stop buttons |
 | `/run` | Any Run now action. The reply goes Queued -> Running -> done / failed (optional screenshot at the end) |
 | `/use-item` | Use an item from the inventory, with item name suggestions |
+| `/aura-storage` | A screenshot of your Aura Storage, scrolled to the top. Optional: the Regular or Special tab, a search, and **exact** |
+| `/inventory` | A screenshot of your item inventory (Items tab), scrolled to the top. Optional: a search and **exact** |
 | `/stats` | Session or lifetime stats |
 | `/screenshot` | A screenshot of the Roblox window |
 | `/logs` | The latest lines of the Logs page |
