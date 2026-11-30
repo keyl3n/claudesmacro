@@ -18,6 +18,7 @@
 use std::time::{Duration, Instant};
 
 use crate::config::AutoBuyConfig;
+use crate::config::calibration::Rect;
 use crate::data::merchants::{self, Currency, ExchangeItem, MerchantInfo, ShopItem};
 use crate::platform::capture::Frame;
 use crate::platform::ocr::{OcrOptions, OcrService};
@@ -39,6 +40,13 @@ pub const REVISIT_AFTER: Duration = Duration::from_secs(15 * 60);
 /// White UI text (names, titles, prices) over the see-through window. The mask drops what shows
 /// through it (the leaderboard behind Mari's shop is ~64 gray).
 const WHITE: OcrOptions = OcrOptions { scale: 2, color_mask: Some(([255, 255, 255], 55)) };
+/// The NPC name, tried in this order (see [`read_npc_name`]).
+const NAME_READS: [OcrOptions; 4] = [
+    WHITE,
+    OcrOptions { scale: 3, ..WHITE },
+    OcrOptions { scale: 4, ..WHITE },
+    OcrOptions { scale: 3, color_mask: None },
+];
 /// "Stock Left: 3" is green.
 const STOCK: OcrOptions = OcrOptions { scale: 3, color_mask: Some(([150, 255, 140], 70)) };
 /// "x18 Points in Total" (purple) and button labels (green, white, red): plain autocontrast.
@@ -177,6 +185,12 @@ pub fn visit(ctx: &mut Ctx, detected: &str, arrived_at: i64) -> Step {
     }
     let mut report = Report::default();
     let result = trade(ctx, m, &ab, &mut report);
+    // Whatever happened, don't leave the conversation or a window open: they swallow the clicks
+    // and keys of every task after this one.
+    if !matches!(result, Err(Abort::Stopped)) {
+        close_leftover_window(ctx)?;
+        dialogue::close_if_open(ctx, m.name)?;
+    }
     if !report.bought.is_empty() || !report.exchanged.is_empty() {
         ctx.log(format!(
             "{}: bought {}{}",
@@ -222,6 +236,8 @@ fn no_answer(ctx: &mut Ctx, ab: &AutoBuyConfig, who: &str, after_teleport: Optio
             let _ = std::fs::write(dir.join(format!("merchant-{time}-{why}.png")), png);
         }
     }
+    // E may have opened a conversation whose name couldn't be read; don't leave it open.
+    let _ = dialogue::close_if_open(ctx, who);
     let why = format!("Nobody answered E after the teleport ({who} isn't here, or already left)");
     ctx.log(format!("{why}; carrying on. Screenshots: {}", dir.join(format!("merchant-{time}-*.png")).display()));
     post_no_purchase(ctx, ab, who, &why, last.filter(|_| ab.screenshot));
@@ -231,6 +247,9 @@ fn no_answer(ctx: &mut Ctx, ab: &AutoBuyConfig, who: &str, after_teleport: Optio
 /// (which also reels in a fishing line and leaves Limbo), the camera behind it and tilted down,
 /// so the merchant is on screen wherever it stands after the teleport.
 fn get_ready(ctx: &mut Ctx) -> Step {
+    // A conversation left open (an earlier visit) would swallow E and every click.
+    close_leftover_window(ctx)?;
+    dialogue::close_if_open(ctx, "an NPC")?;
     if ctx.has_key("fishing_close_button_pos") && fishing::close_leftover_result(ctx)? {
         ctx.log("Closed a fishing result window first");
     }
@@ -247,6 +266,25 @@ fn game_says_no_merchant(ctx: &mut Ctx) -> bool {
     let Ok(client) = ctx.client() else { return false };
     let text = ctx.ocr_rect(client, OcrOptions { scale: 1, color_mask: None }).unwrap_or_default();
     fuzzy::contains_fuzzy(&text, "no merchant spawned", 0.8)
+}
+
+/// The NPC name in the dialogue box ("Jester"). Windows OCR reads the game's font at one scale
+/// and not another ("Jester" reads only at 3x and up, "Jake" only at 2x), so several are tried.
+/// Returns the merchant, or the text read (for an NPC that isn't one).
+fn read_npc_name(ctx: &mut Ctx, name_box: Rect) -> (Option<&'static MerchantInfo>, String) {
+    let Some(frame) = ctx.grab(name_box) else { return (None, String::new()) };
+    let letters = |t: &str| t.chars().filter(|c| c.is_alphabetic()).count();
+    let mut best = String::new();
+    for opts in NAME_READS {
+        let text = ocr_text(&ctx.shared.ocr, &frame, opts);
+        if let Some(m) = merchants::merchant_from_name(&text) {
+            return (Some(m), text);
+        }
+        if letters(&text) > letters(&best) {
+            best = text;
+        }
+    }
+    (None, best)
 }
 
 /// Press E next to the merchant and read the name in the dialogue box. `None` when nobody
@@ -277,8 +315,8 @@ fn start_talking(ctx: &mut Ctx) -> Step<Option<&'static MerchantInfo>> {
         for _ in 0..3 {
             ctx.tap("e", 80)?;
             ctx.sleep_ms(700)?;
-            let name = ctx.ocr_rect(name_box, WHITE).unwrap_or_default().replace('\n', " ");
-            if let Some(m) = merchants::merchant_from_name(&name) {
+            let (merchant, name) = read_npc_name(ctx, name_box);
+            if let Some(m) = merchant {
                 ctx.log(format!("Talking to {}", m.name));
                 return Ok(Some(m));
             }
@@ -358,16 +396,10 @@ fn open_window(ctx: &mut Ctx, m: &MerchantInfo, want: Window) -> Step<bool> {
         Window::Shop => &["Open", "Shop"],
         Window::Exchanger => &["Exchange"],
     };
-    let unreadable = labels.iter().all(|l| l.chars().filter(|c| c.is_alphabetic()).count() < 2);
-    let pick = match dialogue::pick_option(&labels, wanted) {
-        Some(i) => i,
-        // Without readable labels the shop is still the first option (Mari, Jester).
-        None if want == Window::Shop && unreadable => 0,
-        None => {
-            ctx.warn(format!("{}: no '{}' option among {labels:?}", m.name, wanted[0]));
-            dialogue::leave(ctx, m.name)?;
-            return Ok(false);
-        }
+    let Some(pick) = merchant_option(&labels, want) else {
+        ctx.warn(format!("{}: no '{}' option among {labels:?}", m.name, wanted[0]));
+        dialogue::leave(ctx, m.name)?;
+        return Ok(false);
     };
     ctx.log(format!("{}: options {labels:?} -> {}", m.name, wanted[0]));
     dialogue::click_option(ctx, buttons[pick])?;
@@ -380,7 +412,29 @@ fn open_window(ctx: &mut Ctx, m: &MerchantInfo, want: Window) -> Step<bool> {
             return Ok(true);
         }
     }
+    // The window didn't come; the conversation may still be there (a misclick, more dialogue).
+    dialogue::close_if_open(ctx, m.name)?;
     Ok(false)
+}
+
+/// Which option opens `want`. Merchants always show Open first; the Jester shows Open, Exchange,
+/// Who are you?, Leave. Labels are read by OCR ("Ooen", "Exchonae", "LeOVß"), so a label that
+/// reads like none of the options is still picked by its place, but never one that reads like a
+/// different option (clicking "Who are you?" starts more dialogue instead of opening the shop).
+pub fn merchant_option(labels: &[String], want: Window) -> Option<usize> {
+    let (wanted, others): (&[&str], &[&str]) = match want {
+        Window::Shop => (&["Open", "Shop"], &["Exchange", "Who are you?", "Leave"]),
+        Window::Exchanger => (&["Exchange"], &["Open", "Who are you?", "Leave"]),
+    };
+    if let Some(i) = dialogue::pick_option(labels, wanted) {
+        return Some(i);
+    }
+    let place = match (want, labels.len()) {
+        (Window::Shop, n) if n >= 2 => 0,
+        (Window::Exchanger, 4) => 1,
+        _ => return None,
+    };
+    dialogue::pick_option(std::slice::from_ref(&labels[place]), others).is_none().then_some(place)
 }
 
 /// Close the shop / exchanger with its X and check that it went away.
@@ -778,7 +832,6 @@ fn send_summary(ctx: &mut Ctx, m: &MerchantInfo, report: Report) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::calibration::Rect;
 
     #[test]
     fn window_titles() {
@@ -788,6 +841,32 @@ mod tests {
         assert_eq!(window_kind("Item Exchanger"), Some(Window::Exchanger));
         assert_eq!(window_kind(""), None);
         assert_eq!(window_kind("#8 someone"), None);
+    }
+
+    /// Option labels as Windows OCR read them in the live game (2026-11).
+    #[test]
+    fn picks_open_and_exchange_from_misread_labels() {
+        let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let jester = [
+            l(&["Ooen", "Exchonae", "Nho ore yout", "LeOVß"]),
+            l(&["noen", "Exchønae", "Nho ore you:", "- Leave"]),
+            l(&["", "-vxchønue", "Who ore you", "Leave"]),
+            l(&[",noen", "Fxchu_ngg", "Who ore you:", ""]),
+            l(&["Onen", "-Fxchun.g.e", "Nho ore you%", "Leuve"]),
+        ];
+        for labels in &jester {
+            assert_eq!(merchant_option(labels, Window::Shop), Some(0), "{labels:?}");
+            assert_eq!(merchant_option(labels, Window::Exchanger), Some(1), "{labels:?}");
+        }
+        for labels in
+            [l(&["Ooen", "Who ore Vvu.,", "LeOVß"]), l(&["", "", ""]), l(&["T Onen", "ho ore vOu.-", "T Leuve"])]
+        {
+            assert_eq!(merchant_option(&labels, Window::Shop), Some(0), "{labels:?}");
+            assert_eq!(merchant_option(&labels, Window::Exchanger), None, "{labels:?}");
+        }
+        // Never "Who are you?" or Leave, whatever their place.
+        assert_eq!(merchant_option(&l(&["Who ore you?", "Leave"]), Window::Shop), None);
+        assert_eq!(merchant_option(&l(&["Open", "Who ore you?", "Leave", "x"]), Window::Exchanger), None);
     }
 
     #[test]
@@ -862,5 +941,15 @@ mod tests {
         println!("options: {labels:?}");
         assert_eq!(dialogue::pick_option(&labels, &["Open", "Shop"]), Some(0));
         assert_eq!(dialogue::pick_option(&labels, &["Leave"]), Some(2));
+
+        // The Jester's name in the live game, which the first (2x) read misses.
+        let jester = crate::platform::capture::frame_from_png(
+            include_bytes!("../../tests/fixtures/merchant/jester_dialogue.png"),
+            (540, 653),
+        )
+        .unwrap();
+        let name_box = jester.crop(preset("npc_name_ocr_region")).unwrap();
+        let found = NAME_READS.iter().find_map(|&o| merchants::merchant_from_name(&ocr_text(&ocr, &name_box, o)));
+        assert_eq!(found.map(|m| m.name), Some("Jester"));
     }
 }

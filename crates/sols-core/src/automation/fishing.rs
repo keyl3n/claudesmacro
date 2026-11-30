@@ -139,6 +139,18 @@ fn not_at_water(ctx: &Ctx, cast: (i32, i32), shot: &str) -> String {
     )
 }
 
+/// [`find_dialog`], but when it's hidden behind an NPC conversation (a merchant standing at the
+/// water catches the E/clicks meant for the fishing spot), leave that conversation and look again.
+fn find_dialog_uncovered(ctx: &mut Ctx, cast: (i32, i32), close: Option<(i32, i32)>, ms: u64) -> Step<Dialog> {
+    let d = find_dialog(ctx, cast, close, ms)?;
+    if d == Dialog::Hidden && super::dialogue::close_if_open(ctx, "an NPC")? {
+        ctx.log("Fishing: an NPC conversation was covering the fishing dialog; left it");
+        ctx.sleep_ms(400)?;
+        return find_dialog(ctx, cast, close, ms);
+    }
+    Ok(d)
+}
+
 /// Walk to the fishing spot (if configured) and check that the Fishing dialog is there.
 pub fn setup(ctx: &mut Ctx, st: &mut FishingState) -> Step {
     ctx.require_in_game()?;
@@ -155,7 +167,7 @@ pub fn setup(ctx: &mut Ctx, st: &mut FishingState) -> Step {
         ctx.focus()?;
     }
     let cast = ctx.point("fishing_click_position")?;
-    match find_dialog(ctx, cast, close, 3000)? {
+    match find_dialog_uncovered(ctx, cast, close, 3000)? {
         Dialog::Hidden => {
             st.ready = false;
             let shot = save_shot(ctx, st, "no-dialog");
@@ -442,7 +454,7 @@ pub fn cycle(ctx: &mut Ctx, st: &mut FishingState) -> Step<bool> {
     ctx.require_in_game()?;
 
     // Look before clicking.
-    match find_dialog(ctx, at.cast, at.close, 4000)? {
+    match find_dialog_uncovered(ctx, at.cast, at.close, 4000)? {
         Dialog::Hidden => {
             st.ready = false;
             let shot = save_shot(ctx, st, "no-dialog");

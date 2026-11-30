@@ -1,3 +1,12 @@
+## v0.8.1
+- **Merchant visits work with the Jester, and Mari no longer gets "Who are you?".** Two bugs, both found on the screenshots the macro saved after failed visits:
+  - **The Jester's name wasn't read.** The text reader misses "Jester" at the size it used. The macro pressed E a dozen times, then gave up with "Nobody answered E" while the Jester's dialogue sat open. The name is now read at several sizes. Every saved Jester screenshot now reads as Jester
+  - **The option buttons ran together over bright ground.** On sand, snow or a light floor, the macro saw one wide button instead of Open / Who are you? / Leave and clicked its middle, which is "Who are you?". Buttons are now found by their thin side outlines, which keep one color from top to bottom whatever is behind them. On every merchant and fishing screenshot saved since November 7, each dialogue splits into its 3 or 4 buttons (or Lime's single "..."), and none is found where no dialogue is open
+  - Open is picked even when its label is misread ("Ooen", "noen"), because it's always the first option. The Jester's Exchange is always the second. A label that reads like "Who are you?" or Leave is never clicked to open a shop
+- **A conversation is never left open.** It swallowed E and every click, which broke the tasks after it. The macro now picks Leave when a merchant visit ends any way but Stop: bought, nothing bought, the shop didn't open, or nobody answered. It also closes a leftover conversation or shop window before teleporting
+- **Fishing gets past a merchant standing at the water.** When a merchant's conversation covers the fishing dialog, fishing leaves it and looks again instead of stopping with "not at the water"
+- The Jester's **Item Exchanger** has still never opened in the game, so its calibration is still a guess. If exchanging fails, the macro says so in the log and goes on to buy from the shop
+
 ## v0.8.0
 - **Screenshot your Aura Storage or item inventory from Discord.** Two new bot commands open the window, scroll its list to the top, and reply with a screenshot. Afterwards the macro clears the search box and closes the window. They run even while the macro is stopped, like `/use-item`
   - `/aura-storage`: pick the **Regular** (default) or **Special** tab. The storage is switched back to Regular afterwards, because aura unequipping expects it there

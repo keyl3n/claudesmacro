@@ -7,65 +7,142 @@ use crate::platform::ocr::OcrOptions;
 
 use super::ctx::{Ctx, Step, fail};
 
-/// A pixel counts as part of a button outline/label when its brightest channel reaches this.
-/// The outlines are fairly dim (~105 on a screenshot); the world behind them stays ~60.
-const LIT_MIN: u8 = 90;
-/// Dark pixels a lit run may contain (anti-aliasing, letter spacing) before it breaks.
-const MAX_GAP: i32 = 3;
-/// A button's top/bottom outline is a long unbroken lit line; shorter runs are text or noise.
-const MIN_BORDER: i32 = 60;
+/// Two colors differ when a channel is at least this far apart.
+const DIFFERENT: i32 = 24;
+/// A column counts as a button side when this share of its pixels is the outline (one color
+/// down the column, unlike the pixels 2 px to the side). Outlines reach ~0.88 of the row; letters
+/// and the world behind stay below ~0.8.
+const MIN_SIDE: f32 = 0.6;
+/// How far (px) a found side may be from where the even layout puts it.
+const SIDE_TOLERANCE: i32 = 6;
 
-fn lit(p: [u8; 3]) -> bool {
-    p[0].max(p[1]).max(p[2]) >= LIT_MIN
+fn diff(a: [u8; 3], b: [u8; 3]) -> i32 {
+    (0..3).map(|i| (a[i] as i32 - b[i] as i32).abs()).max().unwrap_or(0)
 }
 
-/// Lit runs on frame-local row `ly` at least [`MIN_BORDER`] long: (start x, end x), local coords.
-fn runs_on_row(f: &Frame, ly: i32) -> Vec<(i32, i32)> {
-    let mut out = Vec::new();
-    let mut start: Option<i32> = None;
-    let mut last_lit = 0;
-    for lx in 0..=f.width() {
-        let on = f.local(lx, ly).is_some_and(lit);
-        if on {
-            start.get_or_insert(lx);
-            last_lit = lx;
-        } else if let Some(s) = start
-            && lx - last_lit > MAX_GAP
-        {
-            if last_lit - s + 1 >= MIN_BORDER {
-                out.push((s, last_lit));
+/// How much frame-local column `lx` looks like a button's side outline: the share of rows where
+/// the pixel has the column's usual color and differs from a pixel 2 px left or right of it.
+fn side_score(f: &Frame, lx: i32) -> f32 {
+    let h = f.height();
+    let col: Vec<[u8; 3]> = (0..h).filter_map(|y| f.local(lx, y)).collect();
+    if col.is_empty() {
+        return 0.0;
+    }
+    let mut med = [0u8; 3];
+    for (c, m) in med.iter_mut().enumerate() {
+        let mut v: Vec<u8> = col.iter().map(|p| p[c]).collect();
+        v.sort_unstable();
+        *m = v[v.len() / 2];
+    }
+    let n = (0..h)
+        .filter(|&y| {
+            let Some(c) = f.local(lx, y) else { return false };
+            let stands_out = |dx: i32| f.local(lx + dx, y).is_some_and(|o| diff(c, o) >= DIFFERENT);
+            diff(c, med) <= DIFFERENT && (stands_out(-2) || stands_out(2))
+        })
+        .count();
+    n as f32 / h as f32
+}
+
+/// Frame-local x of every column that looks like a button side, neighbors merged into one.
+fn sides(f: &Frame) -> Vec<i32> {
+    let scores: Vec<f32> = (0..f.width()).map(|x| side_score(f, x)).collect();
+    let best = scores.iter().copied().fold(0.0f32, f32::max);
+    if best < MIN_SIDE {
+        return Vec::new();
+    }
+    let min = (best * 0.88).max(MIN_SIDE);
+    let mut out: Vec<(i32, f32)> = Vec::new();
+    let mut last = i32::MIN;
+    for (x, &sc) in scores.iter().enumerate() {
+        let x = x as i32;
+        if sc < min {
+            continue;
+        }
+        match out.last_mut() {
+            Some(o) if x - last <= 4 => {
+                if sc > o.1 {
+                    *o = (x, sc);
+                }
             }
-            start = None;
+            _ => out.push((x, sc)),
+        }
+        last = x;
+    }
+    out.into_iter().map(|(x, _)| x).collect()
+}
+
+/// The buttons that `sides` (sorted) are the outlines of. The game spreads its N option buttons
+/// evenly over a fixed row: all the same width, the same gap between them, the first starting at
+/// the left-most side and the last ending at the right-most. The largest N whose sides were
+/// (nearly) all found wins; extra sides (a letter that happened to look like one) don't matter.
+/// The buttons always fill the row, so sides spanning less of `row_w` are something else.
+fn fit_layout(sides: &[i32], row_w: i32) -> Vec<(i32, i32)> {
+    let (Some(&l), Some(&r)) = (sides.first(), sides.last()) else { return Vec::new() };
+    if r - l < row_w * 3 / 4 {
+        return Vec::new();
+    }
+    let near = |x: f32| sides.iter().any(|&s| (s as f32 - x).abs() <= SIDE_TOLERANCE as f32);
+    for n in (2..=6).rev() {
+        // One side may be missed (washed out by the world behind it) when there are many.
+        let may_miss = if n >= 3 { 1 } else { 0 };
+        for &first_end in &sides[1..] {
+            let w = (first_end - l) as f32;
+            let gap = ((r - l) as f32 - n as f32 * w) / (n - 1) as f32;
+            if w < 40.0 || gap < 5.0 || gap > w {
+                continue;
+            }
+            let buttons: Vec<(f32, f32)> = (0..n)
+                .map(|i| {
+                    let s = l as f32 + i as f32 * (w + gap);
+                    (s, s + w)
+                })
+                .collect();
+            let missed = buttons.iter().flat_map(|&(s, e)| [s, e]).filter(|&x| !near(x)).count();
+            if missed <= may_miss {
+                return buttons.into_iter().map(|(s, e)| (s.round() as i32, e.round() as i32)).collect();
+            }
         }
     }
-    if let Some(s) = start
-        && last_lit - s + 1 >= MIN_BORDER
-    {
-        out.push((s, last_lit));
-    }
-    out
+    // One button across the whole row (e.g. Lime's "...").
+    vec![(l, r)]
 }
 
 /// Screen x of the center of the right-most option button in the options-row frame, if any
-/// buttons are showing. Uses the button whose outline reaches furthest right.
+/// buttons are showing.
 pub fn last_option_x(f: &Frame) -> Option<i32> {
     option_buttons(f).last().map(|(s, e)| (s + e) / 2)
 }
 
 /// Screen x ranges (left, right) of every option button in the options-row frame, left to right.
-/// Each button's outline gives long lit runs; runs that overlap (the outline, the label inside it)
-/// belong to the same button.
+/// Found from the buttons' thin side outlines, which stay one color from top to bottom whatever is
+/// behind them; the world, the "Player will automatically rejoin." text and the letters don't.
+/// (Bright scenery behind the row used to merge all the buttons into one.)
 pub fn option_buttons(f: &Frame) -> Vec<(i32, i32)> {
-    let mut runs: Vec<(i32, i32)> = (0..f.height()).flat_map(|ly| runs_on_row(f, ly)).collect();
-    runs.sort_unstable();
-    let mut out: Vec<(i32, i32)> = Vec::new();
-    for (s, e) in runs {
-        match out.last_mut() {
-            Some(last) if s <= last.1 + MAX_GAP => last.1 = last.1.max(e),
-            _ => out.push((s, e)),
-        }
+    fit_layout(&sides(f), f.width()).into_iter().map(|(s, e)| (f.rect.x + s, f.rect.x + e)).collect()
+}
+
+/// Whether an NPC conversation is showing its option buttons (no clicks).
+pub fn is_open(ctx: &mut Ctx) -> bool {
+    if !ctx.has_key("npc_dialogue_options_region") || !ctx.has_key("npc_dialogue_box") {
+        return false;
     }
-    out.into_iter().map(|(s, e)| (f.rect.x + s, f.rect.x + e)).collect()
+    let Ok(row) = ctx.region("npc_dialogue_options_region") else { return false };
+    ctx.grab(row).is_some_and(|f| !option_buttons(&f).is_empty())
+}
+
+/// End a conversation left open (a stopped or failed visit, a stray E): if option buttons are
+/// showing, pick Leave. Does nothing when no dialogue is open. Returns whether one was open.
+pub fn close_if_open(ctx: &mut Ctx, who: &str) -> Step<bool> {
+    let mut was_open = false;
+    for _ in 0..3 {
+        if !is_open(ctx) {
+            break;
+        }
+        was_open = true;
+        leave(ctx, who)?;
+    }
+    Ok(was_open)
 }
 
 /// Click the dialogue box ("Click to skip") until the option buttons show. Returns them (see
@@ -226,6 +303,39 @@ mod tests {
         assert!(pick_option(&["Open".into(), "Who are you?".into(), "Leove".into()], &["Leave"]) == Some(2));
         assert!(pick_option(&["Open".into(), "Exchonge".into()], &["Exchange"]) == Some(1));
         assert!(pick_option(&["".into(), "Who are you?".into()], &["Open", "Shop"]).is_none());
+    }
+
+    /// The Jester's dialogue in the live game (2026-11-29) over bright sand, which used to merge
+    /// all four buttons into one (its middle is "Who are you?"). Monitor coordinates, as the
+    /// preset's: the crop starts at (540, 653).
+    #[test]
+    fn splits_jesters_four_options_over_bright_ground() {
+        let shot = crate::platform::capture::frame_from_png(
+            include_bytes!("../../tests/fixtures/merchant/jester_dialogue.png"),
+            (540, 653),
+        )
+        .unwrap();
+        let row = shot.crop(Rect::new(540, 880, 840, 48)).unwrap();
+        let centers: Vec<i32> = option_buttons(&row).iter().map(|(s, e)| (s + e) / 2).collect();
+        assert_eq!(centers.len(), 4, "{:?}", option_buttons(&row));
+        for (got, want) in centers.iter().zip([637, 852, 1067, 1282]) {
+            assert!((got - want).abs() <= 6, "{centers:?}");
+        }
+    }
+
+    /// Lime's single "..." button spans the whole row.
+    #[test]
+    fn one_wide_button() {
+        let f = frame(840, 48, |x, y| {
+            let side = (x == 3 || x == 836) && (4..=44).contains(&y);
+            let top = (y == 4 || y == 44) && (3..=836).contains(&x);
+            if side || top { [200, 200, 200] } else { [20, 20, 30] }
+        });
+        let b = option_buttons(&f);
+        assert!(b.len() == 1 && (b[0].0 - 1003).abs() <= 3 && (b[0].1 - 1836).abs() <= 3, "{b:?}");
+        // Two sides close together (letters) are not a button row.
+        let g = frame(840, 48, |x, _| if x == 300 || x == 420 { [200, 200, 200] } else { [20, 20, 30] });
+        assert!(option_buttons(&g).is_empty());
     }
 
     /// Checks the detector against a real screenshot: `DIALOGUE_SHOT=path cargo test -- --ignored`.
