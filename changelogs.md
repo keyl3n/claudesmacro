@@ -1,3 +1,6 @@
+## v0.8.2
+- **Relaunching on Windows opens the right Roblox.** The macro opened the private server link through Windows, which sent it to the Microsoft Store Roblox when that was installed. Now it starts the program your browser uses for Roblox links: Bloxstrap or Fishstrap if one is set up, otherwise the Roblox client from roblox.com. It never uses the Store app. The log says which program it used
+
 ## v0.8.1
 - **Merchant visits work with the Jester, and Mari no longer gets "Who are you?".** Two bugs, both found on the screenshots the macro saved after failed visits:
   - **The Jester's name wasn't read.** The text reader misses "Jester" at the size it used. The macro pressed E a dozen times, then gave up with "Nobody answered E" while the Jester's dialogue sat open. The name is now read at several sizes. Every saved Jester screenshot now reads as Jester

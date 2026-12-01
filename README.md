@@ -32,7 +32,8 @@ It runs on **Windows** (the Roblox client), **Linux** (the [Sober](https://sober
 - **Quest Board**: walks there, reads each quest by OCR, then claims finished ones, accepts wanted ones and
   dismisses blacklisted ones.
 - **Auto-relaunch** into the private server when Roblox closes, a disconnect isn't recovered, or the client is
-  stuck on the title screen. It presses Start for you.
+  stuck on the title screen. It presses Start for you. On Windows it opens the link with the program your browser
+  uses for Roblox (Bloxstrap, Fishstrap or the Roblox client from roblox.com), never the Microsoft Store app.
 - **Auto Roll guard**, **anti-AFK**, **stats** (session and lifetime), and a **log replay** tool.
 - **Discord bot remote control** (optional): slash commands to check the status and stats, start / pause / stop,
   run any Run now action, use items, take screenshots, read the log and change settings.

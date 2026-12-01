@@ -7,6 +7,7 @@ pub mod input;
 pub mod listener;
 pub mod ocr;
 pub mod process;
+pub mod protocol;
 pub mod single_instance;
 pub mod window;
 

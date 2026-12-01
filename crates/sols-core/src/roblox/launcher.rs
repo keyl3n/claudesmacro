@@ -1,5 +1,6 @@
-//! Launching Roblox through the registered `roblox://` handler (Fishstrap on the user's Windows
-//! machine, Roblox itself on macOS, Sober on Linux).
+//! Launching Roblox with a `roblox://` link. On Windows the desktop client or bootstrapper
+//! (Bloxstrap, Fishstrap, ...) is started directly, so the Microsoft Store app is never used; on
+//! macOS the link goes to Roblox and on Linux to Sober through the registered handler.
 
 use std::time::{Duration, Instant, SystemTime};
 
@@ -10,6 +11,19 @@ use super::process::{ProcessHandle, roblox_pids};
 /// Open a URL / deep link with its registered handler.
 pub fn open_url(url: &str) -> Result<()> {
     crate::platform::sys::open_url(url)
+}
+
+/// Open a `roblox://` link with the Roblox client. Returns the name of the program used.
+pub fn open_roblox_link(url: &str) -> Result<String> {
+    #[cfg(windows)]
+    {
+        crate::platform::sys::protocol::open_roblox_link(url)
+    }
+    #[cfg(not(windows))]
+    {
+        open_url(url)?;
+        Ok("the default handler for Roblox links".into())
+    }
 }
 
 /// Wait for a Roblox client process created after `after` that stays alive for `stable`.

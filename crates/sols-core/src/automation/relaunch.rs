@@ -141,9 +141,12 @@ pub fn relaunch(ctx: &mut Ctx, reason: &str) -> Step {
         let mut pid = None;
         for url in &deep {
             ctx.status("Launching Roblox");
-            if let Err(e) = launcher::open_url(url) {
-                ctx.warn(format!("launch failed: {e}"));
-                continue;
+            match launcher::open_roblox_link(url) {
+                Ok(via) => ctx.log(format!("Opened the private server link with {via}")),
+                Err(e) => {
+                    ctx.warn(format!("launch failed: {e:#}"));
+                    continue;
+                }
             }
             let shared = ctx.shared.clone();
             let epoch = shared.control.epoch();
