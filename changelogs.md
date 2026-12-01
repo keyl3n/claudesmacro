@@ -1,3 +1,9 @@
+## v0.8.3
+- **A Jester visit still reaches the shop when the Item Exchanger goes wrong.** On both Jester visits since v0.8.1, the macro clicked Exchange, didn't recognize the window that opened, and gave up with "Jester's shop didn't open". The Exchanger most likely did open: the macro only looks for its title where Mari's shop has one, and the Exchanger's layout is still a guess. The window it couldn't see stayed open and swallowed E and every click after it
+  - A merchant window is now also recognized by its main button ("Purchase for ..." or "Exchange") and the Exchanger's "Points in Total" line when its title can't be read. A window recognized this way is also closed after the visit
+  - After the Exchanger, the macro checks that the Jester really answered E before opening the shop. If E goes unanswered twice, it clicks the window's X in case a window is still in the way, then tries again
+- **A merchant window that doesn't open is saved as a screenshot.** When the shop or the Item Exchanger isn't recognized after picking its option, the macro saves `merchant-<time>-no-shop.png` or `merchant-<time>-no-exchanger.png` in the logs folder and writes what it read on screen to the log. The Exchanger has still never been recognized in the game, so this screenshot is what its calibration needs
+
 ## v0.8.2
 - **Relaunching on Windows opens the right Roblox.** The macro opened the private server link through Windows, which sent it to the Microsoft Store Roblox when that was installed. Now it starts the program your browser uses for Roblox links: Bloxstrap or Fishstrap if one is set up, otherwise the Roblox client from roblox.com. It never uses the Store app. The log says which program it used
 

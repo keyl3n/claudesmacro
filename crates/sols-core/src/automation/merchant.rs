@@ -225,21 +225,28 @@ fn post_no_purchase(ctx: &Ctx, ab: &AutoBuyConfig, who: &str, why: &str, shot: O
     }
 }
 
-/// Nobody answered E. Keep what the screen showed right after the teleport and after the last E,
-/// which is the only way to tell afterwards whether the teleport happened and what was in the way.
-fn no_answer(ctx: &mut Ctx, ab: &AutoBuyConfig, who: &str, after_teleport: Option<Vec<u8>>) {
-    let last = ctx.screenshot_png();
+/// Write screenshots to the logs folder as `merchant-<time>-<why>.png`; returns the file pattern
+/// for the log.
+fn save_shots(shots: &[(&str, &Option<Vec<u8>>)]) -> String {
     let time = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let dir = crate::util::data_subdir("logs");
-    for (why, png) in [("after-teleport", &after_teleport), ("no-answer", &last)] {
+    for (why, png) in shots {
         if let Some(png) = png {
             let _ = std::fs::write(dir.join(format!("merchant-{time}-{why}.png")), png);
         }
     }
+    dir.join(format!("merchant-{time}-*.png")).display().to_string()
+}
+
+/// Nobody answered E. Keep what the screen showed right after the teleport and after the last E,
+/// which is the only way to tell afterwards whether the teleport happened and what was in the way.
+fn no_answer(ctx: &mut Ctx, ab: &AutoBuyConfig, who: &str, after_teleport: Option<Vec<u8>>) {
+    let last = ctx.screenshot_png();
+    let files = save_shots(&[("after-teleport", &after_teleport), ("no-answer", &last)]);
     // E may have opened a conversation whose name couldn't be read; don't leave it open.
     let _ = dialogue::close_if_open(ctx, who);
     let why = format!("Nobody answered E after the teleport ({who} isn't here, or already left)");
-    ctx.log(format!("{why}; carrying on. Screenshots: {}", dir.join(format!("merchant-{time}-*.png")).display()));
+    ctx.log(format!("{why}; carrying on. Screenshots: {files}"));
     post_no_purchase(ctx, ab, who, &why, last.filter(|_| ab.screenshot));
 }
 
@@ -351,8 +358,12 @@ fn trade(ctx: &mut Ctx, m: &'static MerchantInfo, ab: &AutoBuyConfig, report: &m
             return Ok(());
         }
         // Picking an option ends the conversation; talk again for the shop.
-        ctx.tap("e", 80)?;
-        ctx.sleep_ms(800)?;
+        if !talk_again(ctx, m)? {
+            return fail(format!(
+                "{} didn't answer E again after the Item Exchanger, so the shop wasn't tried",
+                m.name
+            ));
+        }
     }
     if !open_window(ctx, m, Window::Shop)? {
         return fail(format!(
@@ -379,9 +390,68 @@ fn in_window(ctx: &mut Ctx, f: impl FnOnce(&mut Ctx) -> Step) -> Step {
     }
 }
 
+/// Talk to `m` again after one of its windows (picking an option ends the conversation). Checks
+/// that the dialogue box names `m`. A window still open swallows E, and one whose title the OCR
+/// doesn't recognize isn't closed by [`close_leftover_window`], so after two unanswered E's its X
+/// is clicked anyway.
+fn talk_again(ctx: &mut Ctx, m: &MerchantInfo) -> Step<bool> {
+    let name_box = ctx.region("npc_name_ocr_region")?;
+    close_leftover_window(ctx)?;
+    for attempt in 0..4 {
+        if attempt == 2 {
+            ctx.log(format!("{} didn't answer E; clicking the window X in case one is still open", m.name));
+            ctx.click_key("merchant_shop_close_button")?;
+            ctx.sleep_ms(700)?;
+        }
+        ctx.tap("e", 80)?;
+        ctx.sleep_ms(800)?;
+        if read_npc_name(ctx, name_box).0.is_some_and(|n| n.name == m.name) || dialogue::is_open(ctx) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn read_text(ctx: &mut Ctx, key: &str, opts: OcrOptions) -> String {
+    let Ok(r) = ctx.region(key) else { return String::new() };
+    ctx.ocr_rect(r, opts).unwrap_or_default().replace('\n', " ").trim().to_string()
+}
+
 fn read_window(ctx: &mut Ctx) -> Option<Window> {
-    let r = ctx.region("merchant_shop_title_region").ok()?;
-    window_kind(&ctx.ocr_rect(r, WHITE).unwrap_or_default())
+    see_window(ctx).0
+}
+
+/// Which merchant window is open, and what was read (for the log). By its title first; a title
+/// the OCR can't place (the Item Exchanger's was never measured in the live game) falls back on
+/// the window's main button and the Exchanger's points line.
+fn see_window(ctx: &mut Ctx) -> (Option<Window>, String) {
+    let title = read_text(ctx, "merchant_shop_title_region", WHITE);
+    if let Some(w) = window_kind(&title) {
+        return (Some(w), format!("title '{title}'"));
+    }
+    let button = read_text(ctx, "merchant_purchase_button", PLAIN);
+    let points = if ctx.has_key("jester_exchange_points_region") {
+        read_text(ctx, "jester_exchange_points_region", PLAIN)
+    } else {
+        String::new()
+    };
+    (window_from_contents(&button, &points), format!("title '{title}', button '{button}', points '{points}'"))
+}
+
+/// The window from its main button ("Purchase for (6,000 Coins)" in a shop, "Exchange" in the
+/// Item Exchanger) and the Exchanger's "x18 Points in Total" line.
+pub fn window_from_contents(button: &str, points: &str) -> Option<Window> {
+    let norm = |s: &str| s.to_lowercase().replace('a', "o");
+    let (button, points) = (norm(button), norm(points));
+    if fuzzy::partial_ratio(&button, "purchose") >= 0.8 {
+        Some(Window::Shop)
+    } else if fuzzy::partial_ratio(&button, "exchonge") >= 0.8
+        || fuzzy::partial_ratio(&points, "points in totol") >= 0.75
+    {
+        Some(Window::Exchanger)
+    } else {
+        None
+    }
 }
 
 /// Click through the conversation, pick the option that opens `want` ("Open"/"Shop", or the
@@ -412,7 +482,16 @@ fn open_window(ctx: &mut Ctx, m: &MerchantInfo, want: Window) -> Step<bool> {
             return Ok(true);
         }
     }
-    // The window didn't come; the conversation may still be there (a misclick, more dialogue).
+    // The window didn't come, or came looking unlike what the macro expects: keep the screen, the
+    // only way to tell afterwards.
+    let (_, seen) = see_window(ctx);
+    let shot = ctx.screenshot_png();
+    let files = save_shots(&[(if want == Window::Shop { "no-shop" } else { "no-exchanger" }, &shot)]);
+    ctx.log(format!(
+        "{}: picked '{}' but no {want:?} window was recognized ({seen}). Screenshot: {files}",
+        m.name, wanted[0]
+    ));
+    // The conversation may still be there (a misclick, more dialogue).
     dialogue::close_if_open(ctx, m.name)?;
     Ok(false)
 }
@@ -841,6 +920,18 @@ mod tests {
         assert_eq!(window_kind("Item Exchanger"), Some(Window::Exchanger));
         assert_eq!(window_kind(""), None);
         assert_eq!(window_kind("#8 someone"), None);
+    }
+
+    /// A window whose title can't be read is still told apart by its button and points line.
+    #[test]
+    fn window_from_its_contents() {
+        assert_eq!(window_from_contents("Purchase for (6,000 Coins)", "Set to Max"), Some(Window::Shop));
+        assert_eq!(window_from_contents("Purchose for (1,000 Coins)", ""), Some(Window::Shop));
+        assert_eq!(window_from_contents("Exchonae", ""), Some(Window::Exchanger));
+        assert_eq!(window_from_contents("", "x18 Points in Totol"), Some(Window::Exchanger));
+        assert_eq!(window_from_contents("", "Set to Max"), None);
+        assert_eq!(window_from_contents("", ""), None);
+        assert_eq!(window_from_contents("Jester", "ex"), None);
     }
 
     /// Option labels as Windows OCR read them in the live game (2026-11).
