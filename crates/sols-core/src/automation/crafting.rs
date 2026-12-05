@@ -6,6 +6,10 @@ use crate::tracking::stats::Stat;
 use super::ctx::{Ctx, Step, fail};
 use super::{paths, ui};
 
+/// Distance between neighbouring potion slots in the cauldron list, as a fraction of the client
+/// height (~128 px at 1080p), used to reach the 2nd/3rd result of a search.
+const SLOT_SPACING: f64 = 0.1185;
+
 /// Auto Add button state from its median color: OFF ~(7,7,5), ON ~(22,66,17) green,
 /// ON+CRAFT ~(18,66,54) turquoise.
 pub fn classify_auto(rgb: [u8; 3]) -> Option<AutoAddState> {
@@ -158,11 +162,15 @@ pub fn craft(ctx: &mut Ctx, jobs: Vec<CraftJob>) -> Step {
         ctx.sleep_ms(400)?;
         ctx.ctrl_a()?;
         ctx.tap("backspace", 40)?;
-        ctx.type_text(&super::ui::exact_search(&job.potion))?;
+        let (search, slot) = crate::data::recipes::cauldron_lookup(&job.potion);
+        ctx.type_text(&super::ui::exact_search(&search))?;
         ctx.tap("enter", 40)?;
         ctx.sleep_ms(1500)?;
+        let (x, y) = ctx.point("potion_first_potion_slot_pos")?;
+        let client_h = ctx.client()?.h;
+        let y = y + (slot as f64 * SLOT_SPACING * client_h as f64).round() as i32;
         for _ in 0..2 {
-            ctx.click_key("potion_first_potion_slot_pos")?;
+            ctx.click_xy(x, y)?;
             ctx.sleep_ms(300)?;
         }
         ensure_auto(ctx, ctx.cfg.crafting.auto_state)?;

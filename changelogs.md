@@ -1,3 +1,6 @@
+## v0.8.4
+- **Crafting a Godly Potion works.** The macro searched the cauldron for "Godly Potion (Zeus)" (or Poseidon / Hades), which matches nothing, because the game lists all three simply as "Godly Potion" and only the description tells them apart. It now searches "Godly Potion" and clicks the 1st (Zeus, Lord of the Sky), 2nd (Poseidon, Lord of the Sea) or 3rd (Hades, Lord of the Hell) result. The 2nd and 3rd slots are found by a fixed spacing below your calibrated "First potion slot", estimated from a screenshot and not yet tried in the game
+
 ## v0.8.3
 - **A Jester visit still reaches the shop when the Item Exchanger goes wrong.** On both Jester visits since v0.8.1, the macro clicked Exchange, didn't recognize the window that opened, and gave up with "Jester's shop didn't open". The Exchanger most likely did open: the macro only looks for its title where Mari's shop has one, and the Exchanger's layout is still a guess. The window it couldn't see stayed open and swallowed E and every click after it
   - A merchant window is now also recognized by its main button ("Purchase for ..." or "Exchange") and the Exchanger's "Points in Total" line when its title can't be read. A window recognized this way is also closed after the visit
