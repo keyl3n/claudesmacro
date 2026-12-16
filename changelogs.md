@@ -1,3 +1,6 @@
+## v0.8.5
+- **Using a Godly Potion works.** The macro searched the inventory for "Godly Potion (Zeus)" (or Poseidon / Hades), which lists nothing. It now searches "Godly Potion" and picks the potion by the color of its name, so their order doesn't matter: yellow for Zeus, cyan for Poseidon, red for Hades. If the one you asked for isn't there, nothing is used. The `/inventory` command finds them too. Checked against a screenshot, not yet tried in the game
+
 ## v0.8.4
 - **Crafting a Godly Potion works.** The macro searched the cauldron for "Godly Potion (Zeus)" (or Poseidon / Hades), which matches nothing, because the game lists all three simply as "Godly Potion" and only the description tells them apart. It now searches "Godly Potion" and clicks the 1st (Zeus, Lord of the Sky), 2nd (Poseidon, Lord of the Sea) or 3rd (Hades, Lord of the Hell) result. The 2nd and 3rd slots are found by a fixed spacing below your calibrated "First potion slot", estimated from a screenshot and not yet tried in the game
 

@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use crate::config::calibration::{CalKind, key_info};
+use crate::config::calibration::{CalKind, Rect, key_info};
+use crate::data::recipes::{GODLY_NAME, GodlyPotion};
+use crate::platform::capture::Frame;
 use crate::platform::fuzzy;
 use crate::platform::input;
 use crate::platform::ocr::OcrOptions;
@@ -206,6 +208,7 @@ pub fn unequip_aura(ctx: &mut Ctx) -> Step {
 
 /// Open the inventory, search `item`, verify the first slot by OCR, set `amount`, press Use.
 /// Returns false when the item was not found (verification mismatch).
+/// The Godly Potions share a name, so theirs is the slot whose name has the right colour.
 pub fn use_item(ctx: &mut Ctx, item: &str, amount: u32) -> Step<bool> {
     use_item_checked(ctx, item, amount, false)
 }
@@ -227,8 +230,9 @@ pub fn use_item_checked(ctx: &mut Ctx, item: &str, amount: u32, must_verify: boo
             return fail(format!("item use needs '{key}' calibrated"));
         }
     }
+    let godly = GodlyPotion::from_name(item);
     let can_verify = ctx.has_key("first_item_slot_ocr_pos") && ctx.shared.ocr.status().is_ok();
-    if must_verify && !can_verify {
+    if must_verify && !can_verify && godly.is_none() {
         ctx.warn(format!(
             "Can't check that the first inventory slot is '{item}' (calibrate 'First item slot (OCR check)'); not using it"
         ));
@@ -251,23 +255,39 @@ pub fn use_item_checked(ctx: &mut Ctx, item: &str, amount: u32, must_verify: boo
     ctx.ctrl_a()?;
     ctx.tap("backspace", 40)?;
     ctx.sleep_ms(150)?;
-    ctx.type_text(&exact_search(item))?;
+    // The plain shared name for a Godly Potion: "Godly Potion (Zeus)" lists nothing.
+    ctx.type_text(&if godly.is_some() { GODLY_NAME.to_string() } else { exact_search(item) })?;
     ctx.sleep_ms(500)?;
-    ctx.click_key("first_item_inventory_slot_pos")?;
-    ctx.sleep_ms(450)?;
-    if (ctx.cfg.items.verify_with_ocr || must_verify) && can_verify {
-        let text = ctx.ocr_key("first_item_slot_ocr_pos", OcrOptions::default()).unwrap_or_default();
-        let ok = fuzzy::contains_fuzzy(&text, item, 0.6) || first_word_match(&text, item);
-        if !ok {
-            ctx.warn(format!(
-                "First inventory slot does not look like '{item}' (OCR: {:?}); not using it",
-                text.replace('\n', " ")
-            ));
-            ctx.click_key("inventory_close_button")?;
-            return Ok(false);
+    let (x, y) = match godly {
+        Some(potion) => {
+            let Some(slot) = find_godly_slot(ctx, potion)? else {
+                ctx.warn(format!("No slot in the inventory has the name colour of '{item}'; not using it"));
+                ctx.click_key("inventory_close_button")?;
+                return Ok(false);
+            };
+            ctx.click_xy(slot.0, slot.1)?;
+            ctx.sleep_ms(450)?;
+            slot
         }
-    }
-    ctx.click_key("first_item_inventory_slot_pos")?;
+        None => {
+            ctx.click_key("first_item_inventory_slot_pos")?;
+            ctx.sleep_ms(450)?;
+            if (ctx.cfg.items.verify_with_ocr || must_verify) && can_verify {
+                let text = ctx.ocr_key("first_item_slot_ocr_pos", OcrOptions::default()).unwrap_or_default();
+                let ok = fuzzy::contains_fuzzy(&text, item, 0.6) || first_word_match(&text, item);
+                if !ok {
+                    ctx.warn(format!(
+                        "First inventory slot does not look like '{item}' (OCR: {:?}); not using it",
+                        text.replace('\n', " ")
+                    ));
+                    ctx.click_key("inventory_close_button")?;
+                    return Ok(false);
+                }
+            }
+            ctx.point("first_item_inventory_slot_pos")?
+        }
+    };
+    ctx.click_xy(x, y)?;
     ctx.sleep_ms(300)?;
     ctx.click_key("amount_box")?;
     ctx.sleep_ms(150)?;
@@ -283,6 +303,51 @@ pub fn use_item_checked(ctx: &mut Ctx, item: &str, amount: u32, must_verify: boo
     ctx.stat(crate::tracking::stats::Stat::ItemUsed(item, amount.max(1) as u64));
     ctx.log(format!("Used {amount}x {item}"));
     Ok(true)
+}
+
+/// The top row of the item list, from the first slot to about four slots along.
+fn godly_row((x, y): (i32, i32), client: Rect) -> Rect {
+    Rect::new(x - client.w * 3 / 100, y - client.h * 55 / 1000, client.w / 4, client.h * 11 / 100)
+}
+
+/// Middle of the name written in `potion`'s colour in a grab of [`godly_row`].
+fn find_label(row: &Frame, potion: GodlyPotion) -> Option<(i32, i32)> {
+    let (w, h) = (row.rect.w, row.rect.h);
+    let matches = |lx, ly| row.local(lx, ly).is_some_and(|p| potion.is_label_colour(p));
+    // Group matching columns into words: letters are only a few pixels apart, two slots far more.
+    let mut groups: Vec<(i32, i32, i32)> = Vec::new(); // (left, right, pixels)
+    for lx in 0..w {
+        let n = (0..h).filter(|&ly| matches(lx, ly)).count() as i32;
+        if n == 0 {
+            continue;
+        }
+        match groups.last_mut() {
+            Some(g) if lx - g.1 <= h / 4 => (g.1, g.2) = (lx, g.2 + n),
+            _ => groups.push((lx, lx, n)),
+        }
+    }
+    // A name is well over this many pixels; a stray speck is not.
+    let (left, right, _) = groups.into_iter().filter(|g| g.2 >= h / 3).max_by_key(|g| g.2)?;
+    let mut rows = (0..h).filter(|&ly| (left..=right).any(|lx| matches(lx, ly)));
+    let top = rows.next()?;
+    let bottom = rows.next_back().unwrap_or(top);
+    Some((row.rect.x + (left + right) / 2, row.rect.y + (top + bottom) / 2))
+}
+
+/// Where `potion` sits among the search results, waiting a moment for the list to fill.
+fn find_godly_slot(ctx: &mut Ctx, potion: GodlyPotion) -> Step<Option<(i32, i32)>> {
+    let first = ctx.point("first_item_inventory_slot_pos")?;
+    let row = godly_row(first, ctx.client()?);
+    for _ in 0..4 {
+        let Some(frame) = ctx.grab(row) else {
+            return fail("screen capture failed");
+        };
+        if let Some(slot) = find_label(&frame, potion) {
+            return Ok(Some(slot));
+        }
+        ctx.sleep_ms(300)?;
+    }
+    Ok(None)
 }
 
 /// Search-box text that matches `name` and nothing else: `^name$`, so "Biome Randomizer" no longer
@@ -361,7 +426,38 @@ pub fn ocr_test(ctx: &mut Ctx, key: &str) -> Step {
 
 #[cfg(test)]
 mod tests {
-    use super::exact_search;
+    use super::{exact_search, find_label, godly_row};
+    use crate::config::calibration::Rect;
+    use crate::data::recipes::GodlyPotion;
+    use crate::platform::capture::frame_from_png;
+
+    /// The inventory row of a 1920 px wide client with all three: cyan, yellow, red from the left.
+    const GODLY_ROW: &[u8] = include_bytes!("../../tests/fixtures/inventory/godly_potions.png");
+
+    #[test]
+    fn godly_potions_are_found_by_name_colour() {
+        let row = frame_from_png(GODLY_ROW, (791, 412)).unwrap();
+        for (potion, x) in [(GodlyPotion::Poseidon, 848), (GodlyPotion::Zeus, 950), (GodlyPotion::Hades, 1052)] {
+            let (sx, sy) = find_label(&row, potion).unwrap();
+            assert!((sx - x).abs() <= 8 && (sy - 468).abs() <= 12, "{potion:?} at {sx},{sy}");
+        }
+        // The default calibration's first slot gives the same row.
+        let r = godly_row((849, 467), Rect::new(0, 0, 1920, 1017));
+        assert!((r.x - 791).abs() <= 2 && (r.y - 412).abs() <= 2 && (r.w, r.h) == (480, 111), "{r:?}");
+    }
+
+    #[test]
+    fn a_godly_potion_that_is_not_listed_is_not_found() {
+        let mut row = frame_from_png(GODLY_ROW, (0, 0)).unwrap();
+        // Blank everything right of the first two slots, as when no Hades potion is owned.
+        for (i, px) in row.bgra.chunks_exact_mut(4).enumerate() {
+            if i as i32 % row.rect.w >= 212 {
+                px[..3].fill(0);
+            }
+        }
+        assert_eq!(find_label(&row, GodlyPotion::Hades), None);
+        assert!(find_label(&row, GodlyPotion::Zeus).is_some());
+    }
 
     #[test]
     fn exact_search_patterns() {

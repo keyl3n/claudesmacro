@@ -13,6 +13,7 @@
 use std::time::Duration;
 
 use crate::config::calibration::Rect;
+use crate::data::recipes::{GODLY_NAME, GodlyPotion};
 use crate::platform::capture::{self, Frame};
 use crate::platform::fuzzy;
 use crate::platform::input;
@@ -71,7 +72,10 @@ const INVENTORY: Window = Window {
 /// with `exact` a pattern that matches that whole name and nothing longer (see [`ui::exact_search`]).
 pub fn search_text(term: &str, exact: bool) -> String {
     let term = term.trim();
-    if term.is_empty() {
+    if GodlyPotion::from_name(term).is_some() {
+        // The game lists all three as "Godly Potion"; the macro's names with "(Zeus)" find nothing.
+        GODLY_NAME.to_string()
+    } else if term.is_empty() {
         String::new()
     } else if exact {
         ui::exact_search(term)
@@ -342,6 +346,7 @@ mod tests {
         assert_eq!(search_text("  lucky potion ", false), "lucky potion");
         assert_eq!(search_text("lucky potion", true), "^lucky potion$");
         assert_eq!(search_text("   ", true), "");
+        assert_eq!(search_text("Godly Potion (Hades)", true), "Godly Potion");
         let re = regex::Regex::new(&format!("(?i){}", search_text("lucky potion", true))).unwrap();
         assert!(re.is_match("Lucky Potion"));
         assert!(!re.is_match("Lucky Potion XL"));
