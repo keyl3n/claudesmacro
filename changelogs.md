@@ -1,3 +1,6 @@
+## v0.8.6
+- **Unequipping and Aura Storage screenshots no longer scroll the aura list down.** Before opening the Aura Storage or the inventory, the macro zooms the camera out with the mouse wheel. It did that in the middle of the screen, so when the Aura Storage was already open, or opened late, the wheel scrolled its list down instead. Searching doesn't scroll the list back up, so the first slot and the screenshot were wrong until you scrolled up by hand. The wheel now turns over the game world at the right edge of the screen, away from both windows. Not yet tried in the game
+
 ## v0.8.5
 - **Using a Godly Potion works.** The macro searched the inventory for "Godly Potion (Zeus)" (or Poseidon / Hades), which lists nothing. It now searches "Godly Potion" and picks the potion by the color of its name, so their order doesn't matter: yellow for Zeus, cyan for Poseidon, red for Hades. If the one you asked for isn't there, nothing is used. The `/inventory` command finds them too. Checked against a screenshot, not yet tried in the game
 

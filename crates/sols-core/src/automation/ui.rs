@@ -187,10 +187,13 @@ fn aura_is_none(ctx: &Ctx) -> Option<bool> {
 /// Zoom the camera out a little over the middle of the screen. In first person Roblox locks the
 /// cursor to the centre, so every click on a menu would land in the middle of the screen instead.
 /// Wheel-down only ever zooms out, so this can never put the camera into first person.
+/// The wheel turns over the game world at the right edge, not the centre: an open (or late-opening)
+/// Aura Storage or inventory sits over the centre, and the wheel would scroll its list down instead,
+/// and searching doesn't scroll the Aura Storage back up.
 pub(super) fn leave_first_person(ctx: &mut Ctx) -> Step {
     let c = ctx.client()?;
-    let (cx, cy) = c.center();
-    input::smooth_move_to(cx, cy, 4, Duration::from_millis(40));
+    let (x, y) = (c.x + c.w * 92 / 100, c.y + c.h / 2);
+    input::smooth_move_to(x, y, 4, Duration::from_millis(40));
     ctx.scroll(-10, 25)?;
     ctx.sleep_ms(250)
 }
