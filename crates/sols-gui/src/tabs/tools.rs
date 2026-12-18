@@ -1,7 +1,7 @@
 use egui::Ui;
 use sols_core::automation::{TaskKind, paths};
-use sols_core::config::PATH_SLOTS;
 use sols_core::config::calibration::{self, CalKind};
+use sols_core::config::{PATH_SLOTS, path_starts_at_spawn};
 use sols_core::engine::{LogLevel, SharedState};
 use sols_core::tracking::Counters;
 use sols_core::util::{fmt_duration, group_thousands};
@@ -17,8 +17,9 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
         "A path is a recording of the keys you press while walking from spawn. Recording starts with the same \
          reset + camera alignment the macro uses before every walk, so stand still until the status says RECORDING, \
          then walk and press the stop hotkey. The equipped aura is saved with the recording, and a walk warns in the \
-         log when a different aura is equipped (movement auras change walk speed). Defaults for the fishing paths \
-         come from FishSol (VIP speed).",
+         log when a different aura is equipped (movement auras change walk speed). The fishing paths \
+         have defaults, made at VIP speed. The walk from Captain Flarg to the fishing spot is the only one that \
+         doesn't reset you: it starts where you stand, so play \"Spawn -> Captain Flarg\" first.",
     );
     ui.horizontal(|ui| {
         ui.label("Playback speed multiplier");
@@ -72,7 +73,11 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
                 app.engine.run_now(TaskKind::TestCamera { turn_px: turn });
             }
             if ui.button("Record").clicked() {
-                app.engine.run_now(TaskKind::RecordPath { name: file.clone(), camera_turn_px: turn });
+                app.engine.run_now(TaskKind::RecordPath {
+                    name: file.clone(),
+                    camera_turn_px: turn,
+                    from_spawn: path_starts_at_spawn(slot),
+                });
             }
             if ui.button("Play").clicked() {
                 app.engine.run_now(TaskKind::PlayPath { name: slot.to_string() });
@@ -116,7 +121,11 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.add(egui::TextEdit::singleline(&mut app.new_path_name).desired_width(140.0).hint_text("new path name"));
         if ui.button("Record new").clicked() && !app.new_path_name.trim().is_empty() {
-            app.engine.run_now(TaskKind::RecordPath { name: app.new_path_name.trim().to_string(), camera_turn_px: 0 });
+            app.engine.run_now(TaskKind::RecordPath {
+                name: app.new_path_name.trim().to_string(),
+                camera_turn_px: 0,
+                from_spawn: true,
+            });
         }
     });
     ui.horizontal(|ui| {

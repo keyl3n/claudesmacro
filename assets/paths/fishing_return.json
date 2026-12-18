@@ -2,8 +2,8 @@
  "version": 1,
  "name": "fishing_return",
  "vip": true,
- "created": "FishSol v2.1 default",
- "note": "Default from FishSol v2.1 VIP pathing (after reset + camera/zoom normalization). Re-record if it does not fit your spawn.",
+ "created": "ClaudesMacro v1.0.1 default",
+ "note": "Captain Flarg -> the notch in the shore left of the beach (after reset + camera/zoom normalization, VIP speed). Measured in the game on 2026-12-18, after the beach grew. Re-record if it does not fit your spawn.",
  "events": [
   {
    "t": 0.0,
@@ -11,17 +11,17 @@
    "key": "a"
   },
   {
-   "t": 1.4,
-   "type": "key_up",
-   "key": "a"
-  },
-  {
-   "t": 1.475,
+   "t": 1.97,
    "type": "key_down",
    "key": "w"
   },
   {
-   "t": 4.145,
+   "t": 4.07,
+   "type": "key_up",
+   "key": "a"
+  },
+  {
+   "t": 4.44,
    "type": "key_up",
    "key": "w"
   }

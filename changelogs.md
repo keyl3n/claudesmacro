@@ -1,3 +1,15 @@
+## v1.0.1
+- **Fixed fishing pathing not walking to the water.** A map change made the beach bigger, so the default walk ended too far from the ocean. The new spot is the notch in the shore to the left of the beach, past the small tree. If you recorded your own fishing paths, they're still used; delete them on the Paths page to get the new defaults
+  - **Spawn to the water** (`fishing_spot`) is a new, shorter walk. It goes straight there instead of past Captain Flarg, where the character sometimes got stuck on a ledge
+  - **Captain Flarg to the water** (`fishing_return`) ends at the same new spot
+  - Tested in the game with VIP and no aura equipped. Not tested without VIP
+- **Fixed NPC conversations being left open.** A conversation with Captain Flarg, Mari, the Jester or anyone else could stay on the screen after the macro was done with it. It stays there even after a character reset, and gets in the way of the next tasks
+  - The macro now leaves any open conversation before almost every task, and again after the tasks that talk to someone. Before, it only checked around merchant visits and while fishing
+  - Fixed it not noticing a conversation while the NPC was still talking and there were no options yet
+  - Fixed it giving up right after pressing E, when it mistook the text box sliding in for an option button. This made some merchant visits and Delivery quests fail too ("dialogue options never showed up")
+  - Fixed it clicking the middle of the options instead of **Leave** on some backgrounds, where it saw them as one wide button
+- **Fixed the walk from Captain Flarg to the fishing spot starting at spawn.** **Play** and **Record** for **Captain Flarg -> fishing spot** on the Paths page reset the character first, so the walk started at spawn. They now start where you stand, so play **Spawn -> Captain Flarg** first. Selling fish while fishing already did this right
+
 ## v1.0.0
 - **There's a tutorial.** It goes through every main feature in short steps and shows how to set each one up. Each step opens the right page, outlines the part it's about, and lists what you've already set up and what's still missing. You can change settings while you read, skip chapters, and stop at any time
   - On the first startup, the macro asks if you want to take it. If you've used the macro before, it doesn't ask, but you can start it from the new menu

@@ -167,6 +167,8 @@ pub fn turn_camera(ctx: &mut Ctx, px: i32) -> Step {
 pub fn prelude(ctx: &mut Ctx) -> Step {
     ctx.require_in_game()?;
     ctx.focus()?;
+    // The reset doesn't end a conversation, and it would cover what the walk leads to.
+    super::dialogue::close_if_open(ctx, "an NPC")?;
     if ctx.cfg.general.unequip_before_paths {
         // A failed unequip shouldn't stop the walk (Stop/Pause still do).
         match unequip_aura(ctx) {

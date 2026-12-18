@@ -140,7 +140,7 @@ fn find_dialog(ctx: &mut Ctx, cast: (i32, i32), close: Option<(i32, i32)>, ms: u
 fn not_at_water(ctx: &Ctx, cast: (i32, i32), shot: &str) -> String {
     let fix = if ctx.cfg.fishing.walk_to_spot {
         "The walk didn't end at the water: record the 'fishing_spot' path again on the Paths page so it ends \
-         where the Fishing dialog shows up (the default walk comes from FishSol and may not fit)"
+         where the Fishing dialog shows up (the default walk may not fit your spawn)"
     } else {
         "Stand at the water before starting (or turn on walking to the spot)"
     };
@@ -586,6 +586,8 @@ pub fn sell_trip(ctx: &mut Ctx, st: &mut FishingState) -> Step {
     }
     ctx.click_key("fishing_shop_close_button")?;
     ctx.sleep_ms(400)?;
+    // Closing the shop ends the conversation, but if the shop never opened he is still talking.
+    super::dialogue::close_if_open(ctx, "Captain Flarg")?;
     ctx.stat(Stat::FishSellTrip);
     st.casts_since_sell = 0;
     paths::play_named(ctx, "fishing_return").map_err(|e| match e {

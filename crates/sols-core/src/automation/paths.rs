@@ -256,12 +256,25 @@ fn aura_mismatch(path: &str, recorded: Option<&str>, now: Option<&str>) -> Optio
     })
 }
 
-/// Record a path: prelude (so recordings start from the same spot/camera) and the optional camera
-/// turn, then capture physical key presses until the record-stop hotkey (F8) or Stop.
-pub fn record(ctx: &mut Ctx, name: &str, camera_turn_px: i32) -> Step {
+/// Get the character to where a walk starts: spawn, with the camera aligned (see
+/// [`ui::prelude`]), or right where it stands for a walk that carries on from another one's end.
+pub fn go_to_start(ctx: &mut Ctx, from_spawn: bool) -> Step {
+    if from_spawn {
+        return ui::prelude(ctx);
+    }
+    ctx.require_in_game()?;
+    ctx.focus()?;
+    super::dialogue::close_if_open(ctx, "an NPC")?;
+    ctx.log("This walk starts where Spawn -> Captain Flarg ends, so the character isn't reset");
+    Ok(())
+}
+
+/// Record a path: [`go_to_start`] (so recordings start from the same spot/camera) and the optional
+/// camera turn, then capture physical key presses until the record-stop hotkey (F8) or Stop.
+pub fn record(ctx: &mut Ctx, name: &str, camera_turn_px: i32, from_spawn: bool) -> Step {
     use std::sync::atomic::Ordering;
     ctx.require_in_game()?;
-    ui::prelude(ctx)?;
+    go_to_start(ctx, from_spawn)?;
     ui::turn_camera(ctx, camera_turn_px)?;
     let recorded_aura = current_aura(ctx);
     let shared = ctx.shared.clone();

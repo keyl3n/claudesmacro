@@ -4,8 +4,13 @@ use std::time::Instant;
 
 use crossbeam_channel::Sender;
 
+use crate::config::path_starts_at_spawn;
+use crate::events::SessionState;
+
 use super::ctx::{Abort, Ctx, Step, fail};
-use super::{auto_roll, crafting, dailies, items, limbo, merchant, paths, quest_board, relaunch, storage_view, ui};
+use super::{
+    auto_roll, crafting, dailies, dialogue, items, limbo, merchant, paths, quest_board, relaunch, storage_view, ui,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TaskKind {
@@ -82,6 +87,8 @@ pub enum TaskKind {
         name: String,
         /// Camera turn after the alignment (see `ui::turn_camera`); saved into the path file.
         camera_turn_px: i32,
+        /// False for a walk that starts where another one ends (see `config::path_starts_at_spawn`).
+        from_spawn: bool,
     },
     /// Camera alignment + turn without recording, to check which way a recording would face.
     TestCamera {
@@ -192,6 +199,33 @@ impl TaskKind {
         }
     }
 
+    /// Whether an NPC conversation left open would swallow this task's clicks and keys.
+    fn needs_no_dialogue(&self) -> bool {
+        !matches!(
+            self,
+            TaskKind::Relaunch { .. }
+                | TaskKind::PressStart
+                | TaskKind::CloseQuestBoard
+                | TaskKind::TestPoint { .. }
+                | TaskKind::OcrTest { .. }
+        )
+    }
+
+    /// Whether the task presses E, or types next to an NPC, so it may end in a conversation.
+    fn may_start_dialogue(&self) -> bool {
+        matches!(
+            self,
+            TaskKind::MerchantVisit { .. }
+                | TaskKind::QuestBoard
+                | TaskKind::Resonance { .. }
+                | TaskKind::Delivery { .. }
+                | TaskKind::DailyQuest { .. }
+                | TaskKind::Crafting
+                | TaskKind::CraftDue { .. }
+                | TaskKind::PlayPath { .. }
+        )
+    }
+
     /// Whether the character ends up somewhere else afterwards.
     pub fn moves_character(&self) -> bool {
         matches!(
@@ -267,8 +301,27 @@ impl Ord for QueuedTask {
     }
 }
 
-/// Execute a task.
+/// Execute a task, with no NPC conversation open before it and none left open after it.
 pub fn run(ctx: &mut Ctx, kind: &TaskKind) -> Step {
+    if kind.needs_no_dialogue() && ctx.session() == SessionState::InGame {
+        leave_dialogue(dialogue::close_if_open(ctx, "an NPC"))?;
+    }
+    let result = run_kind(ctx, kind);
+    if kind.may_start_dialogue() && matches!(result, Ok(()) | Err(Abort::Failed(_))) {
+        leave_dialogue(ctx.critical(|ctx| dialogue::close_if_opens(ctx, "an NPC", 1500)))?;
+    }
+    result
+}
+
+/// A conversation that can't be closed is no reason to fail the task (Stop and Pause still are).
+fn leave_dialogue(closed: Step<bool>) -> Step {
+    match closed {
+        Err(Abort::Failed(_)) => Ok(()),
+        other => other.map(|_| ()),
+    }
+}
+
+fn run_kind(ctx: &mut Ctx, kind: &TaskKind) -> Step {
     match kind {
         TaskKind::Relaunch { reason } => relaunch::relaunch(ctx, reason),
         TaskKind::PressStart => relaunch::press_start_in_place(ctx),
@@ -308,10 +361,12 @@ pub fn run(ctx: &mut Ctx, kind: &TaskKind) -> Step {
         TaskKind::InventoryShot { search, exact } => storage_view::inventory(ctx, search, *exact),
         TaskKind::PlayPath { name } => {
             ctx.require_in_game()?;
-            ui::prelude(ctx)?;
+            paths::go_to_start(ctx, path_starts_at_spawn(name))?;
             paths::play_named(ctx, name)
         }
-        TaskKind::RecordPath { name, camera_turn_px } => paths::record(ctx, name, *camera_turn_px),
+        TaskKind::RecordPath { name, camera_turn_px, from_spawn } => {
+            paths::record(ctx, name, *camera_turn_px, *from_spawn)
+        }
         TaskKind::TestCamera { turn_px } => {
             ctx.require_in_game()?;
             ui::prelude(ctx)?;

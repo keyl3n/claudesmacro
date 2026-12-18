@@ -1,6 +1,9 @@
 //! NPC dialogue: click through the text, then pick the LAST option button, however many options
 //! the NPC shows (e.g. Jake: "[ Open ]  Who are you?  [ Leave ]" plus any quest option).
 
+use std::time::{Duration, Instant};
+
+use crate::config::calibration::Rect;
 use crate::platform::capture::Frame;
 use crate::platform::fuzzy;
 use crate::platform::ocr::OcrOptions;
@@ -10,11 +13,24 @@ use super::ctx::{Ctx, Step, fail};
 /// Two colors differ when a channel is at least this far apart.
 const DIFFERENT: i32 = 24;
 /// A column counts as a button side when this share of its pixels is the outline (one color
-/// down the column, unlike the pixels 2 px to the side). Outlines reach ~0.88 of the row; letters
-/// and the world behind stay below ~0.8.
+/// down the column, unlike the pixels 2 px to the side). Outlines reach ~0.88 of the row, or ~0.7
+/// where the world behind changes color halfway down; letters and the world behind stay below ~0.8.
 const MIN_SIDE: f32 = 0.6;
 /// How far (px) a found side may be from where the even layout puts it.
 const SIDE_TOLERANCE: i32 = 6;
+/// How many times [`leave`] picks an option before giving up: some NPCs have several lines, each
+/// with its own "..." button, before the conversation is over.
+const LEAVE_ROUNDS: u32 = 8;
+
+/// What an NPC conversation shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Dialogue {
+    Closed,
+    /// The text box without option buttons: the NPC is still talking.
+    Talking,
+    /// The option buttons (screen x ranges, left to right).
+    Options(Vec<(i32, i32)>),
+}
 
 fn diff(a: [u8; 3], b: [u8; 3]) -> i32 {
     (0..3).map(|i| (a[i] as i32 - b[i] as i32).abs()).max().unwrap_or(0)
@@ -44,14 +60,16 @@ fn side_score(f: &Frame, lx: i32) -> f32 {
     n as f32 / h as f32
 }
 
-/// Frame-local x of every column that looks like a button side, neighbors merged into one.
-fn sides(f: &Frame) -> Vec<i32> {
+/// Frame-local x of every column that looks like a button side, neighbors merged into one: the
+/// clear ones (about as good as the best one), then all of them, faint ones included.
+fn sides(f: &Frame) -> (Vec<i32>, Vec<i32>) {
     let scores: Vec<f32> = (0..f.width()).map(|x| side_score(f, x)).collect();
     let best = scores.iter().copied().fold(0.0f32, f32::max);
-    if best < MIN_SIDE {
-        return Vec::new();
-    }
-    let min = (best * 0.88).max(MIN_SIDE);
+    (columns(&scores, (best * 0.88).max(MIN_SIDE)), columns(&scores, MIN_SIDE))
+}
+
+/// The columns scoring at least `min`, neighbors merged into the best of them.
+fn columns(scores: &[f32], min: f32) -> Vec<i32> {
     let mut out: Vec<(i32, f32)> = Vec::new();
     let mut last = i32::MIN;
     for (x, &sc) in scores.iter().enumerate() {
@@ -72,17 +90,18 @@ fn sides(f: &Frame) -> Vec<i32> {
     out.into_iter().map(|(x, _)| x).collect()
 }
 
-/// The buttons that `sides` (sorted) are the outlines of. The game spreads its N option buttons
+/// The buttons that `sides` (sorted) are the outlines of; `all` has the faint sides too, which
+/// count only where a layout expects one. The game spreads its N option buttons
 /// evenly over a fixed row: all the same width, the same gap between them, the first starting at
 /// the left-most side and the last ending at the right-most. The largest N whose sides were
 /// (nearly) all found wins; extra sides (a letter that happened to look like one) don't matter.
 /// The buttons always fill the row, so sides spanning less of `row_w` are something else.
-fn fit_layout(sides: &[i32], row_w: i32) -> Vec<(i32, i32)> {
+fn fit_layout(sides: &[i32], all: &[i32], row_w: i32) -> Vec<(i32, i32)> {
     let (Some(&l), Some(&r)) = (sides.first(), sides.last()) else { return Vec::new() };
     if r - l < row_w * 3 / 4 {
         return Vec::new();
     }
-    let near = |x: f32| sides.iter().any(|&s| (s as f32 - x).abs() <= SIDE_TOLERANCE as f32);
+    let near = |x: f32| all.iter().any(|&s| (s as f32 - x).abs() <= SIDE_TOLERANCE as f32);
     for n in (2..=6).rev() {
         // One side may be missed (washed out by the world behind it) when there are many.
         let may_miss = if n >= 3 { 1 } else { 0 };
@@ -119,30 +138,78 @@ pub fn last_option_x(f: &Frame) -> Option<i32> {
 /// behind them; the world, the "Player will automatically rejoin." text and the letters don't.
 /// (Bright scenery behind the row used to merge all the buttons into one.)
 pub fn option_buttons(f: &Frame) -> Vec<(i32, i32)> {
-    fit_layout(&sides(f), f.width()).into_iter().map(|(s, e)| (f.rect.x + s, f.rect.x + e)).collect()
+    let (clear, all) = sides(f);
+    fit_layout(&clear, &all, f.width()).into_iter().map(|(s, e)| (f.rect.x + s, f.rect.x + e)).collect()
 }
 
-/// Whether an NPC conversation is showing its option buttons (no clicks).
-pub fn is_open(ctx: &mut Ctx) -> bool {
+/// Whether `f`, a strip through the middle of the text box as wide as the options row, shows the
+/// box: its outline runs down both ends of the strip.
+fn box_shown(f: &Frame) -> bool {
+    let (s, near) = (sides(f).1, f.width() / 16);
+    matches!((s.first(), s.last()), (Some(&l), Some(&r)) if l <= near && r >= f.width() - 1 - near)
+}
+
+/// What the options row and the strip through the text box show together.
+fn read(row: Option<&Frame>, text_box: Option<&Frame>) -> Dialogue {
+    let buttons = row.map(option_buttons).unwrap_or_default();
+    if !buttons.is_empty() {
+        Dialogue::Options(buttons)
+    } else if text_box.is_some_and(box_shown) {
+        Dialogue::Talking
+    } else {
+        Dialogue::Closed
+    }
+}
+
+/// The strip of the text box that [`box_shown`] looks at: `row`'s width, around the "click to
+/// skip" point.
+fn box_strip(row: Rect, box_y: i32) -> Rect {
+    Rect::new(row.x, box_y - row.h / 2, row.w, row.h)
+}
+
+/// Look for an NPC conversation (no clicks). `Closed` when the dialogue isn't calibrated.
+/// The text box slides up through the options row when it opens, where its sides look like one
+/// wide button for a moment: only [`wait_options`] returns buttons that are safe to click.
+pub fn look(ctx: &mut Ctx) -> Dialogue {
     if !ctx.has_key("npc_dialogue_options_region") || !ctx.has_key("npc_dialogue_box") {
-        return false;
+        return Dialogue::Closed;
     }
-    let Ok(row) = ctx.region("npc_dialogue_options_region") else { return false };
-    ctx.grab(row).is_some_and(|f| !option_buttons(&f).is_empty())
+    let (Ok(row), Ok((_, box_y))) = (ctx.region("npc_dialogue_options_region"), ctx.point("npc_dialogue_box")) else {
+        return Dialogue::Closed;
+    };
+    let (row, text_box) = (ctx.grab(row), ctx.grab(box_strip(row, box_y)));
+    read(row.as_ref(), text_box.as_ref())
 }
 
-/// End a conversation left open (a stopped or failed visit, a stray E): if option buttons are
-/// showing, pick Leave. Does nothing when no dialogue is open. Returns whether one was open.
+/// Whether an NPC conversation is on screen, with or without option buttons (no clicks).
+pub fn is_open(ctx: &mut Ctx) -> bool {
+    look(ctx) != Dialogue::Closed
+}
+
+/// End a conversation left open (a stopped or failed visit, a stray E). It stays through a
+/// character reset and swallows clicks and keys until someone leaves it. Does nothing when no
+/// conversation is open. Returns whether one was.
 pub fn close_if_open(ctx: &mut Ctx, who: &str) -> Step<bool> {
-    let mut was_open = false;
-    for _ in 0..3 {
-        if !is_open(ctx) {
-            break;
-        }
-        was_open = true;
-        leave(ctx, who)?;
+    if !is_open(ctx) {
+        return Ok(false);
     }
-    Ok(was_open)
+    // Something that isn't Roblox may be on screen there.
+    ctx.focus()?;
+    if !is_open(ctx) {
+        return Ok(false);
+    }
+    leave(ctx, who)?;
+    Ok(true)
+}
+
+/// [`close_if_open`] for a conversation that may still be about to show up: E was pressed a
+/// moment ago, or a shop was just closed. Looks for `ms`.
+pub fn close_if_opens(ctx: &mut Ctx, who: &str, ms: u64) -> Step<bool> {
+    let end = Instant::now() + Duration::from_millis(ms);
+    while !is_open(ctx) && Instant::now() < end {
+        ctx.sleep_ms(100)?;
+    }
+    close_if_open(ctx, who)
 }
 
 /// Click the dialogue box ("Click to skip") until the option buttons show. Returns them (see
@@ -158,7 +225,12 @@ pub fn wait_options(ctx: &mut Ctx, max_clicks: u32) -> Step<Option<Vec<(i32, i32
         if ctx.grab(row).is_some_and(|f| !option_buttons(&f).is_empty()) {
             // Let the buttons finish appearing, then re-read so a late extra option is not missed.
             ctx.sleep_ms(400)?;
-            return Ok(ctx.grab(row).map(|f| option_buttons(&f)).filter(|b| !b.is_empty()));
+            let buttons = ctx.grab(row).map(|f| option_buttons(&f)).unwrap_or_default();
+            if !buttons.is_empty() {
+                return Ok(Some(buttons));
+            }
+            // Not buttons but the text box sliding past on its way up: they are still to come.
+            continue;
         }
         ctx.click_key("npc_dialogue_box")?;
         ctx.sleep_ms(250)?;
@@ -175,7 +247,7 @@ pub fn option_labels(ctx: &mut Ctx, buttons: &[(i32, i32)]) -> Step<Vec<String>>
         .iter()
         .map(|&(s, e)| {
             // Inside the outline: the corner brackets would otherwise read as letters.
-            let inner = crate::config::calibration::Rect::new(s + 8, row.y + 3, (e - s - 16).max(1), row.h - 6);
+            let inner = Rect::new(s + 8, row.y + 3, (e - s - 16).max(1), row.h - 6);
             f.crop(inner)
                 .and_then(|b| ctx.shared.ocr.read(&b, OcrOptions { scale: 2, color_mask: None }).ok())
                 .map(|t| t.replace('\n', " ").trim().to_string())
@@ -208,17 +280,26 @@ pub fn click_option(ctx: &mut Ctx, b: (i32, i32)) -> Step {
 }
 
 /// End the conversation: click through to the options and pick Leave (or the last option when
-/// the labels can't be read).
+/// the labels can't be read), until it's gone.
 pub fn leave(ctx: &mut Ctx, who: &str) -> Step {
-    let Some(buttons) = wait_options(ctx, 16)? else { return Ok(()) };
-    let labels = option_labels(ctx, &buttons)?;
-    let i = pick_option(&labels, &["Leave", "Goodbye", "Bye"]).unwrap_or(buttons.len() - 1);
-    ctx.log(format!(
-        "{who}: leaving the conversation ({})",
-        if labels[i].is_empty() { "last option" } else { &labels[i] }
-    ));
-    click_option(ctx, buttons[i])?;
-    ctx.sleep_ms(600)
+    for _ in 0..LEAVE_ROUNDS {
+        let Some(buttons) = wait_options(ctx, 16)? else { break };
+        let labels = option_labels(ctx, &buttons)?;
+        let i = pick_option(&labels, &["Leave", "Goodbye", "Bye"]).unwrap_or(buttons.len() - 1);
+        ctx.log(format!(
+            "{who}: leaving the conversation ({})",
+            if labels[i].is_empty() { "last option" } else { &labels[i] }
+        ));
+        click_option(ctx, buttons[i])?;
+        ctx.sleep_ms(600)?;
+        if !is_open(ctx) {
+            return Ok(());
+        }
+    }
+    if is_open(ctx) {
+        ctx.warn(format!("{who}: the conversation is still open after trying to leave it"));
+    }
+    Ok(())
 }
 
 /// Click through an NPC conversation that was just opened with E: spam-click the dialogue box
@@ -249,7 +330,6 @@ pub fn talk_pick_last(ctx: &mut Ctx, who: &str) -> Step<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::calibration::Rect;
 
     fn frame(w: i32, h: i32, paint: impl Fn(i32, i32) -> [u8; 3]) -> Frame {
         let mut bgra = Vec::new();
@@ -323,6 +403,45 @@ mod tests {
         }
     }
 
+    /// A crop of the middle of the screen, starting at monitor (540, 653), read as the preset does.
+    fn read_crop(png: &[u8]) -> Dialogue {
+        let shot = crate::platform::capture::frame_from_png(png, (540, 653)).unwrap();
+        let row = Rect::new(540, 880, 840, 48);
+        read(shot.crop(row).as_ref(), shot.crop(box_strip(row, 760)).as_ref())
+    }
+
+    /// The Jester in the live game (2026-12-15) over black and red ground: two of the eight sides
+    /// are faint, which used to make one wide button of the four. "Leave" was then clicked in the
+    /// middle of the row and the conversation stayed open.
+    #[test]
+    fn splits_jesters_options_where_the_ground_changes_color() {
+        let Dialogue::Options(b) = read_crop(include_bytes!("../../tests/fixtures/merchant/jester_dialogue_red.png"))
+        else {
+            panic!("no options")
+        };
+        let centers: Vec<i32> = b.iter().map(|(s, e)| (s + e) / 2).collect();
+        assert_eq!(centers.len(), 4, "{b:?}");
+        for (got, want) in centers.iter().zip([637, 852, 1067, 1282]) {
+            assert!((got - want).abs() <= 6, "{centers:?}");
+        }
+    }
+
+    /// Captain Flarg mid-sentence: the text box is up, the option buttons aren't yet.
+    #[test]
+    fn a_text_box_without_options_is_an_open_conversation() {
+        assert_eq!(read_crop(include_bytes!("../../tests/fixtures/merchant/flarg_talking.png")), Dialogue::Talking);
+        let empty = frame(840, 48, |_, _| [20, 40, 25]);
+        assert_eq!(read(Some(&empty), Some(&empty)), Dialogue::Closed);
+    }
+
+    /// The text box on its way up: its sides cross the options row, so there is a conversation,
+    /// but nothing to click yet ([`wait_options`] looks twice).
+    #[test]
+    fn the_text_box_sliding_in_is_an_open_conversation() {
+        let seen = read_crop(include_bytes!("../../tests/fixtures/merchant/dialogue_sliding_in.png"));
+        assert!(matches!(&seen, Dialogue::Options(b) if b.len() == 1), "{seen:?}");
+    }
+
     /// Lime's single "..." button spans the whole row.
     #[test]
     fn one_wide_button() {
@@ -336,6 +455,27 @@ mod tests {
         // Two sides close together (letters) are not a button row.
         let g = frame(840, 48, |x, _| if x == 300 || x == 420 { [200, 200, 200] } else { [20, 20, 30] });
         assert!(option_buttons(&g).is_empty());
+    }
+
+    /// Prints what the detector sees in every full screenshot of a folder (monitor shots and
+    /// shots of the game window): `DIALOGUE_SHOTS=dir cargo test -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn screenshot_folder() {
+        let Ok(dir) = std::env::var("DIALOGUE_SHOTS") else { return };
+        let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).collect();
+        files.sort();
+        for path in files.iter().filter(|p| p.extension().is_some_and(|e| e == "png")) {
+            let Some(shot) = std::fs::read(path).ok().and_then(|b| {
+                let top = if image::load_from_memory(&b).ok()?.height() < 1080 { 23 } else { 0 };
+                crate::platform::capture::frame_from_png(&b, (0, top))
+            }) else {
+                continue;
+            };
+            let row = Rect::new(540, 880, 840, 48);
+            let seen = read(shot.crop(row).as_ref(), shot.crop(box_strip(row, 760)).as_ref());
+            println!("{} {seen:?}", path.file_name().unwrap().to_string_lossy());
+        }
     }
 
     /// Checks the detector against a real screenshot: `DIALOGUE_SHOT=path cargo test -- --ignored`.

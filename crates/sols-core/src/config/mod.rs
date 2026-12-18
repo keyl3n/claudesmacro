@@ -827,6 +827,12 @@ pub const PATH_SLOTS: &[(&str, &str)] = &[
     ("obby", "Spawn -> through the obby to the finish (daily quest)"),
 ];
 
+/// Whether the walk in `slot` starts at spawn, after a character reset. The other one carries on
+/// from where "Spawn -> Captain Flarg" ended.
+pub fn path_starts_at_spawn(slot: &str) -> bool {
+    slot != "fishing_return"
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct PathsConfig {

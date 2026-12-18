@@ -141,7 +141,8 @@ The tutorial walks you through all of this inside the macro (menu in the top lef
    `jake` for quest helpers.
    - When you press Record, the macro first resets your character and aligns the camera (the same prelude it
      uses before every walk). When the status shows **RECORDING**, walk the route and press **F8** to finish.
-   - The fishing paths ship with FishSol's VIP defaults, which may not fit your server. Re-record them if the
+     Only `fishing_return` (Captain Flarg to the fishing spot) starts where you stand: play `fishing_sell` first.
+   - The fishing paths ship with defaults made at VIP speed, which may not fit your server. Re-record them if the
      log says the Fishing dialog isn't on screen after the walk.
 
 ## Hotkeys
@@ -263,7 +264,7 @@ Setup (**Discord bot** page):
 
 ## Sources
 
-- FishSol v2.1: fishing, selling, paths
+- FishSol v2.1: fishing, selling, the walk to Captain Flarg
 - J.JARAM: merchant asset ids, the hosts trick, chat OCR colors, webhook rate limits
 - EndSol and Noteab: calibration presets, quest board, crafting, reconnect, aura detection
 - The Sol's RNG wiki: biomes, quests, auras, items, and what the merchants sell
