@@ -589,6 +589,33 @@ mod tests {
         }
     }
 
+    /// Prints every full screenshot of a folder (the game window or the monitor, 1920 px wide) that
+    /// shows a result window, the Fishing dialog or the minigame:
+    /// `FISHING_SHOTS=<folder> cargo test -p sols-core scan_screenshots -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn scan_screenshots() {
+        let dir = std::env::var("FISHING_SHOTS").expect("set FISHING_SHOTS");
+        let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).collect();
+        files.sort();
+        for path in files.iter().filter(|p| p.extension().is_some_and(|e| e == "png")) {
+            let Ok(img) = image::open(path) else { continue };
+            let img = img.to_rgb8();
+            if img.width() != 1920 {
+                continue;
+            }
+            let mut bgra = Vec::new();
+            for p in img.pixels() {
+                bgra.extend_from_slice(&[p[2], p[1], p[0], 255]);
+            }
+            let top = if img.height() >= 1080 { -23 } else { 0 };
+            let f = Frame { rect: Rect::new(0, top, img.width() as i32, img.height() as i32), bgra };
+            let (x, button) = (result_close(&f, (1108, 314)), button_state(&f, CAST));
+            let reel = reel_icon(&f, NEW_PROBE).is_some() && locate_bar(&f, NEW_BAR).is_some();
+            println!("{} x={x:?} button={button:?} reel={reel}", path.file_name().unwrap().to_string_lossy());
+        }
+    }
+
     #[test]
     fn result_window_close_button() {
         // Calibrated close point from the windowed preset (client coordinates); the X is at 1109,315.

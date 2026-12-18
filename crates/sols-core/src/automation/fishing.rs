@@ -7,6 +7,9 @@
 //! stays open and hides the Fishing dialog. A catch counts when the progress bar reached its red
 //! line. What each of these looks like on screen is described in
 //! [`super::fishing_vision`].
+//!
+//! Another task can take over at almost any point of a cast. [`clear_screen`] runs before it and
+//! puts away what the cast left on screen.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -126,6 +129,95 @@ pub fn close_leftover_result(ctx: &mut Ctx) -> Step<bool> {
     close_result(ctx, close)
 }
 
+/// Wait for the result window, which opens about a second after the minigame closes. Returns whether
+/// it did (not when the Fish button came back instead). Other tasks wait too: [`clear_screen`] can't
+/// close a window that isn't there yet, so it would open on top of the task.
+fn wait_result(ctx: &mut Ctx, at: &Spots) -> Step<bool> {
+    ctx.critical(|ctx| {
+        let end = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < end {
+            if result_x(at.close).is_some() {
+                return Ok(true);
+            }
+            if dialog(at.cast) == Dialog::Fish {
+                return Ok(false);
+            }
+            ctx.sleep_ms(100)?;
+        }
+        Ok(false)
+    })
+}
+
+/// Whether the reel minigame is open.
+fn minigame_open(at: &Spots) -> bool {
+    capture::grab(vision::reel_rect(at.icon, at.bar))
+        .is_some_and(|f| vision::reel_icon(&f, at.icon).is_some() && vision::locate_bar(&f, at.bar).is_some())
+}
+
+/// Put away what a cast left on screen, before a task that needs the screen: close the result
+/// window, and reel in a line that is still out. A fish biting during the task would open the
+/// minigame and then the result window on top of whatever the task has open.
+pub fn clear_screen(ctx: &mut Ctx) -> Step {
+    if !REQUIRED.iter().all(|k| ctx.has_key(k)) {
+        return close_leftover_result(ctx).map(|_| ());
+    }
+    let at = Spots::read(ctx)?;
+    let in_the_way = |at: &Spots| result_x(at.close).is_some() || dialog(at.cast) == Dialog::Exit || minigame_open(at);
+    if !in_the_way(&at) {
+        return Ok(());
+    }
+    // Something that isn't Roblox may be on screen there.
+    ctx.focus()?;
+    if !in_the_way(&at) {
+        return Ok(());
+    }
+    ctx.status("Fishing: clearing the screen for the next task");
+    match ctx.critical(|ctx| put_away(ctx, &at)) {
+        Err(Abort::Failed(m)) => {
+            ctx.warn(format!("Fishing: {m}"));
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+fn put_away(ctx: &mut Ctx, at: &Spots) -> Step {
+    let mut clicked: Option<Instant> = None;
+    let end = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < end {
+        if close_result(ctx, at.close)? {
+            ctx.log("Fishing: closed the result window before the next task");
+            return Ok(());
+        }
+        if minigame_open(at) {
+            // A fish bit first. Reeling it in takes a few seconds and gets rid of the minigame.
+            let cfg = ctx.cfg.fishing.clone();
+            let caught = reel(ctx, &cfg, at, false)?.caught();
+            if caught {
+                ctx.stat(Stat::FishCaught(1));
+            }
+            ctx.log(format!(
+                "Fishing: {} before the next task",
+                if caught { "caught a fish" } else { "the fish got away" }
+            ));
+            if wait_result(ctx, at)? {
+                close_result(ctx, at.close)?;
+            }
+            return Ok(());
+        }
+        match dialog(at.cast) {
+            Dialog::Fish => return Ok(()),
+            Dialog::Exit if clicked.is_none_or(|t| t.elapsed() >= Duration::from_millis(1500)) => {
+                ctx.click_xy(at.cast.0, at.cast.1)?;
+                clicked = Some(Instant::now());
+            }
+            _ => {}
+        }
+        ctx.sleep_ms(100)?;
+    }
+    Ok(())
+}
+
 /// The Fishing dialog, after closing a result window left open in front of it (e.g. by a cast that
 /// was given up). Waits up to `ms` for the dialog.
 fn find_dialog(ctx: &mut Ctx, cast: (i32, i32), close: Option<(i32, i32)>, ms: u64) -> Step<Dialog> {
@@ -195,16 +287,21 @@ pub fn setup(ctx: &mut Ctx, st: &mut FishingState) -> Step {
 
 /// Click Fish and check that the button turned into Exit (the line is out).
 fn cast_line(ctx: &mut Ctx, cast: (i32, i32)) -> Step {
-    for attempt in 0..2 {
-        ctx.click_xy(cast.0, cast.1)?;
-        if wait_dialog(ctx, cast, 2500, |d| d != Dialog::Fish)? != Dialog::Fish {
-            return Ok(());
+    ctx.ensure_focus()?;
+    // The button still reads Fish for a moment after the click, and a task starting then couldn't
+    // tell that the line is going out (see [`clear_screen`]).
+    ctx.critical(|ctx| {
+        for attempt in 0..2 {
+            ctx.click_xy(cast.0, cast.1)?;
+            if wait_dialog(ctx, cast, 2500, |d| d != Dialog::Fish)? != Dialog::Fish {
+                return Ok(());
+            }
+            if attempt == 0 {
+                ctx.warn("Fishing: the Fish button didn't react to the click; clicking it again");
+            }
         }
-        if attempt == 0 {
-            ctx.warn("Fishing: the Fish button didn't react to the click; clicking it again");
-        }
-    }
-    fail("clicking the Fish button did nothing twice; check 'Fish / cast button' on the Calibration page")
+        fail("clicking the Fish button did nothing twice; check 'Fish / cast button' on the Calibration page")
+    })
 }
 
 /// Wait until the reel minigame is open (its icon and its bar are both on screen).
@@ -480,7 +577,21 @@ pub fn cycle(ctx: &mut Ctx, st: &mut FishingState) -> Step<bool> {
     }
 
     ctx.status("Fishing: waiting for a bite");
-    let waited = wait_bite(ctx, st, &cfg, &at)?;
+    let waited = match wait_bite(ctx, st, &cfg, &at) {
+        Err(Abort::Preempted) => {
+            // Between the bite and the minigame neither the button nor the minigame shows, and
+            // `clear_screen` would take that for no cast at all.
+            ctx.critical(|ctx| {
+                let end = Instant::now() + Duration::from_millis(1500);
+                while dialog(at.cast) == Dialog::Hidden && !minigame_open(&at) && Instant::now() < end {
+                    ctx.sleep_ms(50)?;
+                }
+                Ok(())
+            })?;
+            return Err(Abort::Preempted);
+        }
+        other => other?,
+    };
     // Record the reel when a recording may be saved (one per 30 min), in case the fish gets away.
     let record = st.shots.get("reel").is_none_or(|t| t.elapsed() >= Duration::from_secs(30 * 60));
     let reel = ctx.critical(|ctx| reel(ctx, &cfg, &at, record))?;
@@ -518,14 +629,10 @@ pub fn cycle(ctx: &mut Ctx, st: &mut FishingState) -> Step<bool> {
         st.consecutive_misses += 1;
     }
 
-    // The result window opens a moment after the minigame and stays until its X is clicked.
-    let end = Instant::now() + Duration::from_secs(5);
-    let mut closed = false;
-    while !closed && Instant::now() < end && dialog(at.cast) != Dialog::Fish {
-        closed = close_result(ctx, at.close)?;
-        if !closed {
-            ctx.sleep_ms(100)?;
-        }
+    // The result window stays until its X is clicked. When another task is waiting, this stops at
+    // the click and `clear_screen` closes the window.
+    if wait_result(ctx, &at)? {
+        close_result(ctx, at.close)?;
     }
     if wait_dialog(ctx, at.cast, 2500, |d| d == Dialog::Fish)? != Dialog::Fish
         && let Some((x, y)) = at.close

@@ -212,7 +212,7 @@ impl Ctx {
         fail("could not bring Roblox to the foreground")
     }
 
-    fn ensure_focus(&mut self) -> Step {
+    pub(super) fn ensure_focus(&mut self) -> Step {
         let w = self.window()?;
         if !w.is_foreground() {
             self.focus()?;

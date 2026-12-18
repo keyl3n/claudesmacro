@@ -9,7 +9,8 @@ use crate::events::SessionState;
 
 use super::ctx::{Abort, Ctx, Step, fail};
 use super::{
-    auto_roll, crafting, dailies, dialogue, items, limbo, merchant, paths, quest_board, relaunch, storage_view, ui,
+    auto_roll, crafting, dailies, dialogue, fishing, items, limbo, merchant, paths, quest_board, relaunch,
+    storage_view, ui,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -199,8 +200,8 @@ impl TaskKind {
         }
     }
 
-    /// Whether an NPC conversation left open would swallow this task's clicks and keys.
-    fn needs_no_dialogue(&self) -> bool {
+    /// Whether an NPC conversation or a fishing result window left open would be in this task's way.
+    fn needs_clear_screen(&self) -> bool {
         !matches!(
             self,
             TaskKind::Relaunch { .. }
@@ -301,20 +302,22 @@ impl Ord for QueuedTask {
     }
 }
 
-/// Execute a task, with no NPC conversation open before it and none left open after it.
+/// Execute a task, with no NPC conversation or fishing result window open before it and no
+/// conversation left open after it.
 pub fn run(ctx: &mut Ctx, kind: &TaskKind) -> Step {
-    if kind.needs_no_dialogue() && ctx.session() == SessionState::InGame {
-        leave_dialogue(dialogue::close_if_open(ctx, "an NPC"))?;
+    if kind.needs_clear_screen() && ctx.session() == SessionState::InGame {
+        allow_failure(dialogue::close_if_open(ctx, "an NPC"))?;
+        allow_failure(fishing::clear_screen(ctx))?;
     }
     let result = run_kind(ctx, kind);
     if kind.may_start_dialogue() && matches!(result, Ok(()) | Err(Abort::Failed(_))) {
-        leave_dialogue(ctx.critical(|ctx| dialogue::close_if_opens(ctx, "an NPC", 1500)))?;
+        allow_failure(ctx.critical(|ctx| dialogue::close_if_opens(ctx, "an NPC", 1500)))?;
     }
     result
 }
 
-/// A conversation that can't be closed is no reason to fail the task (Stop and Pause still are).
-fn leave_dialogue(closed: Step<bool>) -> Step {
+/// Something left open that can't be closed is no reason to fail the task (Stop still is).
+fn allow_failure<T>(closed: Step<T>) -> Step {
     match closed {
         Err(Abort::Failed(_)) => Ok(()),
         other => other.map(|_| ()),

@@ -85,7 +85,7 @@ can break every recorded path. `data/paths` overrides the defaults in `assets/pa
 
 The compiler points out `priority()`, `label()` and `run_kind()`. It doesn't point out these:
 
-- `preemptible`, `needs_no_dialogue`, `may_start_dialogue` and `moves_character` in `tasks.rs` are `matches!` lists.
+- `preemptible`, `needs_clear_screen`, `may_start_dialogue` and `moves_character` in `tasks.rs` are `matches!` lists.
   `moves_character` makes the idle activity walk back to its place.
 - Interval tasks: `Scheduler::start`, `due_tasks` and `retry_soon` in `engine.rs`
 - Run now: `run_now_actions` (`tabs/status.rs`), and `RUN_ACTIONS` with `run_action` (`discord/bot/commands.rs`)

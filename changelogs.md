@@ -1,3 +1,9 @@
+## v1.0.2
+- **Fixed the fish caught / Fishing Failed window being left open.** When another task came up during a cast, the window could stay open in front of it, for example in the picture from the Discord bot's `/inventory`
+  - Fixed tasks starting in the moment between the end of the reel and the window opening. They now wait until it has opened (about a second), and it's closed first
+  - Fixed the line staying in the water when a task started while waiting for a bite. A fish could bite during the task, and the window opened on top of it. The macro now reels the line in first
+  - Almost every task now closes a leftover window before it starts, also when you run it while the macro is stopped. Before, only merchant visits and fishing itself did
+
 ## v1.0.1
 - **Fixed fishing pathing not walking to the water.** A map change made the beach bigger, so the default walk ended too far from the ocean. The new spot is the notch in the shore to the left of the beach, past the small tree. If you recorded your own fishing paths, they're still used; delete them on the Paths page to get the new defaults
   - **Spawn to the water** (`fishing_spot`) is a new, shorter walk. It goes straight there instead of past Captain Flarg, where the character sometimes got stuck on a ledge
