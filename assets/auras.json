@@ -189,6 +189,11 @@
   "native_rarity": null,
   "native_biome": null
  },
+ "Ashraem": {
+  "rarity": null,
+  "native_rarity": null,
+  "native_biome": "Blood Rain"
+ },
  "Astraios": {
   "rarity": null,
   "native_rarity": 1750000000,
@@ -251,7 +256,7 @@
  },
  "Attorney": {
   "rarity": null,
-  "native_rarity": null,
+  "native_rarity": 270000,
   "native_biome": "The Citadel Of Orders"
  },
  "Aviator": {
@@ -609,12 +614,27 @@
   "native_rarity": 165200236,
   "native_biome": "Cyberspace"
  },
+ "Death": {
+  "rarity": null,
+  "native_rarity": null,
+  "native_biome": "Blood Rain"
+ },
  "Deathkeeper": {
   "rarity": null,
   "native_rarity": null,
   "native_biome": null
  },
  "Deepwoken": {
+  "rarity": null,
+  "native_rarity": null,
+  "native_biome": null
+ },
+ "Dementor": {
+  "rarity": null,
+  "native_rarity": null,
+  "native_biome": "Graveyard"
+ },
+ "Devotee": {
   "rarity": null,
   "native_rarity": null,
   "native_biome": null
@@ -794,6 +814,11 @@
   "native_rarity": 445000,
   "native_biome": "Pumpkin Moon"
  },
+ "Entropy": {
+  "rarity": 30000000,
+  "native_rarity": 15000000,
+  "native_biome": "Lost Forest"
+ },
  "Eostre": {
   "rarity": null,
   "native_rarity": null,
@@ -828,6 +853,11 @@
   "rarity": null,
   "native_rarity": null,
   "native_biome": "Aurora"
+ },
+ "Exanimatus": {
+  "rarity": null,
+  "native_rarity": null,
+  "native_biome": null
  },
  "Exotic": {
   "rarity": 99999,
@@ -1054,6 +1084,11 @@
   "native_rarity": null,
   "native_biome": null
  },
+ "GraftShifter": {
+  "rarity": null,
+  "native_rarity": null,
+  "native_biome": "Graveyard"
+ },
  "Graveborn": {
   "rarity": null,
   "native_rarity": null,
@@ -1078,6 +1113,11 @@
   "rarity": 6666666,
   "native_rarity": 1111111,
   "native_biome": "Hell"
+ },
+ "Hallow Treat": {
+  "rarity": null,
+  "native_rarity": null,
+  "native_biome": "Pumpkin Moon"
  },
  "Hallucination": {
   "rarity": null,
@@ -1169,6 +1209,16 @@
   "native_rarity": null,
   "native_biome": null
  },
+ "Hellhound": {
+  "rarity": null,
+  "native_rarity": null,
+  "native_biome": "Blood Rain"
+ },
+ "Hollow": {
+  "rarity": null,
+  "native_rarity": null,
+  "native_biome": "Graveyard"
+ },
  "Honey": {
   "rarity": 8335,
   "native_rarity": null,
@@ -1183,6 +1233,11 @@
   "rarity": 1111,
   "native_rarity": null,
   "native_biome": null
+ },
+ "Hylophobia": {
+  "rarity": null,
+  "native_rarity": null,
+  "native_biome": "Pumpkin Moon"
  },
  "Hyper-Volt": {
   "rarity": 7500000,
@@ -1494,6 +1549,11 @@
   "native_rarity": null,
   "native_biome": null
  },
+ "Memphis": {
+  "rarity": null,
+  "native_rarity": null,
+  "native_biome": "Pumpkin Moon"
+ },
  "Meta": {
   "rarity": null,
   "native_rarity": 10000,
@@ -1508,6 +1568,11 @@
   "rarity": null,
   "native_rarity": 3000000000,
   "native_biome": "Corruption"
+ },
+ "Monstruo": {
+  "rarity": null,
+  "native_rarity": 19000,
+  "native_biome": null
  },
  "Moonchild": {
   "rarity": null,
@@ -1543,6 +1608,11 @@
   "rarity": 1000,
   "native_rarity": null,
   "native_biome": null
+ },
+ "Nightlight": {
+  "rarity": null,
+  "native_rarity": null,
+  "native_biome": "Pumpkin Moon"
  },
  "Nightmare Sky": {
   "rarity": null,
@@ -1608,6 +1678,11 @@
   "rarity": 23233340,
   "native_rarity": 4646668,
   "native_biome": "Heaven"
+ },
+ "Odo": {
+  "rarity": null,
+  "native_rarity": 24000,
+  "native_biome": null
  },
  "Oni": {
   "rarity": null,
@@ -2029,6 +2104,11 @@
   "native_rarity": 3325,
   "native_biome": "Null"
  },
+ "Show": {
+  "rarity": null,
+  "native_rarity": 28000,
+  "native_biome": null
+ },
  "Shucks": {
   "rarity": null,
   "native_rarity": null,
@@ -2043,6 +2123,16 @@
   "rarity": null,
   "native_rarity": null,
   "native_biome": "Pumpkin Moon"
+ },
+ "Sinister : P": {
+  "rarity": null,
+  "native_rarity": null,
+  "native_biome": null
+ },
+ "Sinister : S": {
+  "rarity": null,
+  "native_rarity": null,
+  "native_biome": null
  },
  "Sirius": {
   "rarity": 14000000,
@@ -2374,6 +2464,11 @@
   "native_rarity": null,
   "native_biome": "The Limbo"
  },
+ "Usseewa": {
+  "rarity": null,
+  "native_rarity": 43000,
+  "native_biome": null
+ },
  "Vacation": {
   "rarity": null,
   "native_rarity": null,
@@ -2406,7 +2501,7 @@
  },
  "Verdict": {
   "rarity": null,
-  "native_rarity": null,
+  "native_rarity": 700000,
   "native_biome": "The Citadel Of Orders"
  },
  "Very Small Sewage Rat That's About 3.082 Studs Long": {
@@ -2453,6 +2548,11 @@
   "rarity": null,
   "native_rarity": null,
   "native_biome": "Pumpkin Moon"
+ },
+ "Vivarium": {
+  "rarity": null,
+  "native_rarity": 20500,
+  "native_biome": null
  },
  "Volcanic": {
   "rarity": 480000000,
@@ -2538,6 +2638,11 @@
   "rarity": 4100000,
   "native_rarity": null,
   "native_biome": null
+ },
+ "Wraith : Phasmophobia": {
+  "rarity": null,
+  "native_rarity": null,
+  "native_biome": "Graveyard"
  },
  "Wraithlight": {
   "rarity": null,

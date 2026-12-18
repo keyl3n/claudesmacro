@@ -18,8 +18,11 @@ fn read_state(ctx: &mut Ctx) -> Step<Option<bool>> {
     })
 }
 
+/// Calibration entries the Auto Roll guard can't run without.
+pub const REQUIRED: &[&str] = &["autoroll_status_region", "autoroll_toggle_button"];
+
 pub fn check(ctx: &mut Ctx) -> Step {
-    if !(ctx.has_key("autoroll_status_region") && ctx.has_key("autoroll_toggle_button")) {
+    if !REQUIRED.iter().all(|k| ctx.has_key(k)) {
         ctx.log("Auto Roll guard: calibrate 'autoroll_status_region' and 'autoroll_toggle_button' first");
         return Ok(());
     }

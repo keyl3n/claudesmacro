@@ -100,11 +100,12 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.detect.outputs.version }}
-          EVENT: ${{ github.event_name }}
         run: |
           cargo_v=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "sols-gui") | .version')
-          if [ "$EVENT" = push ] && [ -n "$VERSION" ] && [ "$VERSION" != "$cargo_v" ]; then
-            echo "::error::changelogs.md has a new '## v$VERSION' entry but Cargo.toml is at $cargo_v. Bump the version so they match."
+          # The program compares its own version with the releases: if they differed, it would keep
+          # offering an update that is already installed.
+          if [ -n "$VERSION" ] && [ "$VERSION" != "$cargo_v" ]; then
+            echo "::error::The release is v$VERSION but Cargo.toml is at $cargo_v. Make the changelog heading (or the version you typed in) and Cargo.toml match."
             exit 1
           fi
           v="${VERSION:-$cargo_v}"

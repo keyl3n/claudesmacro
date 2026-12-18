@@ -2189,7 +2189,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2778,6 +2778,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha2"
+version = "0.11.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
+dependencies = [
+ "cfg-if",
+ "cpufeatures",
+ "digest",
+]
+
+[[package]]
 name = "sharded-slab"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2929,7 +2940,7 @@ dependencies = [
 
 [[package]]
 name = "sols-core"
-version = "0.8.6"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -2943,8 +2954,10 @@ dependencies = [
  "parking_lot 0.13.0",
  "regex",
  "reqwest",
+ "semver",
  "serde",
  "serde_json",
+ "sha2",
  "strsim",
  "thiserror 2.0.21",
  "tracing",
@@ -2955,7 +2968,7 @@ dependencies = [
 
 [[package]]
 name = "sols-gui"
-version = "0.8.6"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "chrono",

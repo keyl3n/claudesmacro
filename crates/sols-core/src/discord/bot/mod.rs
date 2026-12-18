@@ -89,30 +89,46 @@ fn wanted_token(engine: &Engine) -> Option<String> {
     (cfg.bot.enabled && !t.is_empty()).then(|| t.to_string())
 }
 
-/// Sleep up to `d`; true when the token / enabled switch changed meanwhile.
-fn wait_or_changed(engine: &Engine, token: &str, d: Duration) -> bool {
+/// The user asked for a reconnect this many times (see [`Engine::reconnect_bot`]).
+fn reconnects(engine: &Engine) -> u64 {
+    engine.shared().bot_reconnects.load(Ordering::SeqCst)
+}
+
+/// Sleep up to `d`, or until `changed`.
+fn wait_unless(changed: &dyn Fn() -> bool, d: Duration) {
     let end = std::time::Instant::now() + d;
-    while std::time::Instant::now() < end {
-        if wanted_token(engine).as_deref() != Some(token) {
-            return true;
-        }
+    while std::time::Instant::now() < end && !changed() {
         std::thread::sleep(Duration::from_millis(250));
     }
-    false
 }
 
 /// The bot thread: follows the Discord bot settings, connects, reconnects and shuts down.
 pub(crate) fn run(engine: Engine) {
     let shared = engine.shared().clone();
-    // A token Discord rejected; not retried until the token changes.
+    // A token Discord rejected; not retried until it changes or the user asks for a reconnect.
     let mut rejected: Option<String> = None;
     let mut app: Option<(String, rest::AppInfo)> = None;
     let mut registered_for: Option<String> = None;
     let mut resume: Option<gateway::Resume> = None;
     let mut failures = 0u32;
     let mut announced_for: Option<String> = None;
+    let mut reconnects_done = 0;
+    // The user pressed Reconnect and hasn't been told yet how it went.
+    let mut asked = false;
     loop {
+        if reconnects(&engine) != reconnects_done {
+            reconnects_done = reconnects(&engine);
+            asked = true;
+            (resume, rejected, app, announced_for) = (None, None, None, None);
+            failures = 0;
+        }
+        let tell = |asked: &mut bool, text: String| {
+            if std::mem::take(asked) {
+                shared.notice(format!("Discord bot: {text}"));
+            }
+        };
         let Some(token) = wanted_token(&engine) else {
+            asked = false;
             set_status(&engine, BotStatus::Off);
             resume = None;
             rejected = None;
@@ -123,6 +139,9 @@ pub(crate) fn run(engine: Engine) {
             std::thread::sleep(Duration::from_millis(500));
             continue;
         }
+        // The token or the enabled switch changed, or the user asked for a reconnect.
+        let stop =
+            || wanted_token(&engine).as_deref() != Some(token.as_str()) || reconnects(&engine) != reconnects_done;
         if app.as_ref().is_none_or(|(t, _)| *t != token) {
             resume = None;
             set_status(&engine, BotStatus::Connecting);
@@ -130,14 +149,16 @@ pub(crate) fn run(engine: Engine) {
                 Ok(info) => app = Some((token.clone(), info)),
                 Err(rest::ApiError::Unauthorized) => {
                     shared.warn("Discord bot: Discord rejected the bot token");
+                    tell(&mut asked, TOKEN_REJECTED.into());
                     set_status(&engine, BotStatus::Error(TOKEN_REJECTED.into()));
-                    rejected = Some(token);
+                    rejected = Some(token.clone());
                     continue;
                 }
                 Err(e) => {
                     failures += 1;
+                    tell(&mut asked, format!("can't reach Discord ({e}); trying again"));
                     set_status(&engine, BotStatus::Retrying(format!("can't reach Discord: {e}")));
-                    wait_or_changed(&engine, &token, backoff(failures));
+                    wait_unless(&stop, backoff(failures));
                     continue;
                 }
             }
@@ -159,12 +180,12 @@ pub(crate) fn run(engine: Engine) {
             app_id: info.id.clone(),
             owners: info.owners.clone(),
         });
-        let stop = || wanted_token(&engine).as_deref() != Some(token.as_str());
         // The app quitting waits for this to go false (see `Engine::shutdown`).
         shared.bot_connected.store(true, Ordering::SeqCst);
         let session = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             gateway::run(&ctx, &token, &mut resume, &stop, &mut |name| {
                 set_status(&engine, BotStatus::Online { name: name.to_string(), app_id: info.id.clone() });
+                tell(&mut asked, format!("online as {name}"));
                 if announced_for.as_deref() != Some(token.as_str()) {
                     shared.info(format!("Discord bot: online as {name}"));
                     announced_for = Some(token.clone());
@@ -183,14 +204,16 @@ pub(crate) fn run(engine: Engine) {
             }
             gateway::End::AuthFailed => {
                 shared.warn("Discord bot: Discord rejected the bot token");
+                tell(&mut asked, TOKEN_REJECTED.into());
                 set_status(&engine, BotStatus::Error(TOKEN_REJECTED.into()));
-                rejected = Some(token);
+                rejected = Some(token.clone());
                 app = None;
             }
             gateway::End::Fatal(why) => {
                 shared.warn(format!("Discord bot: {why}"));
+                tell(&mut asked, why.clone());
                 set_status(&engine, BotStatus::Error(why));
-                rejected = Some(token);
+                rejected = Some(token.clone());
             }
             gateway::End::Lost(why) => {
                 tracing::info!("Discord bot connection lost: {why}");
@@ -201,9 +224,10 @@ pub(crate) fn run(engine: Engine) {
                 if failures >= 3 {
                     shared.warn(format!("Discord bot: can't stay connected ({why})"));
                 }
+                tell(&mut asked, format!("can't connect ({why}); trying again"));
                 set_status(&engine, BotStatus::Retrying(why));
                 let wait = if failures == 0 { Duration::from_millis(500) } else { backoff(failures) };
-                wait_or_changed(&engine, &token, wait);
+                wait_unless(&stop, wait);
             }
         }
     }

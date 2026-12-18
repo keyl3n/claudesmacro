@@ -8,9 +8,13 @@
 
 mod app;
 mod diff;
+mod menu;
 mod tabs;
 mod theme;
+mod tutorial;
+mod update;
 mod widgets;
+mod windows;
 
 use std::sync::Arc;
 
@@ -19,8 +23,8 @@ use sols_core::engine::Engine;
 /// Tell the user that the macro is already open (a second copy would fight it for the mouse).
 #[cfg(windows)]
 fn already_running() {
-    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
-    use windows::core::w;
+    use ::windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
+    use ::windows::core::w;
     unsafe {
         MessageBoxW(None, w!("ClaudesMacro is already running."), w!("ClaudesMacro"), MB_OK | MB_ICONINFORMATION);
     }
@@ -57,7 +61,7 @@ fn main() {
         std::process::exit(sols_core::engine::run_hosts_helper(&args[2]));
     }
 
-    let Some(_instance) = sols_core::platform::single_instance::acquire("Local\\ClaudesMacro") else {
+    let Some(instance) = sols_core::platform::single_instance::acquire("Local\\ClaudesMacro") else {
         already_running();
         return;
     };
@@ -99,4 +103,10 @@ fn main() {
         tracing::error!("GUI error: {e}");
     }
     engine.shutdown();
+    let new_version = engine.shared().restart_with.lock().take();
+    if let Some(new_version) = new_version {
+        // It refuses to start while this one counts as running.
+        drop(instance);
+        new_version.restart();
+    }
 }

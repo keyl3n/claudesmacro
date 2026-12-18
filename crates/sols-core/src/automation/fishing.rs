@@ -30,6 +30,18 @@ pub struct FishingState {
     shots: HashMap<&'static str, Instant>,
 }
 
+/// Calibration entries fishing can't run without (see [`Spots::read`]).
+pub const REQUIRED: &[&str] = &["fishing_click_position", "fishing_detect_pixel", "fishing_bar_region"];
+/// Calibration entries selling at Captain Flarg can't run without.
+pub const SELL_REQUIRED: &[&str] = &[
+    "fishing_flarg_dialogue_box",
+    "fishing_shop_open_button",
+    "fishing_shop_first_fish",
+    "fishing_shop_sell_all_button",
+    "fishing_confirm_sell_all_button",
+    "fishing_shop_close_button",
+];
+
 /// Calibrated screen positions for one cast.
 struct Spots {
     cast: (i32, i32),
@@ -527,14 +539,7 @@ pub fn cycle(ctx: &mut Ctx, st: &mut FishingState) -> Step<bool> {
 
 /// Reset, walk to Captain Flarg, sell, walk back.
 pub fn sell_trip(ctx: &mut Ctx, st: &mut FishingState) -> Step {
-    for k in [
-        "fishing_flarg_dialogue_box",
-        "fishing_shop_open_button",
-        "fishing_shop_first_fish",
-        "fishing_shop_sell_all_button",
-        "fishing_confirm_sell_all_button",
-        "fishing_shop_close_button",
-    ] {
+    for k in SELL_REQUIRED {
         if !ctx.has_key(k) {
             return fail(format!("selling needs '{k}' calibrated"));
         }

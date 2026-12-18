@@ -5,9 +5,16 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// The running executable. Looked up once: an update moves this file away while the app still runs,
+/// and Linux would then answer with the new place.
+pub fn exe_path() -> Option<&'static Path> {
+    static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+    PATH.get_or_init(|| std::env::current_exe().ok()).as_deref()
+}
+
 /// Directory containing the running executable (falls back to the current directory).
 pub fn exe_dir() -> PathBuf {
-    std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."))
+    exe_path().and_then(Path::parent).unwrap_or(Path::new(".")).to_path_buf()
 }
 
 static DATA_DIR_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();

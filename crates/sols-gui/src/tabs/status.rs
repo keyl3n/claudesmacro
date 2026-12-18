@@ -3,9 +3,28 @@ use sols_core::automation::TaskKind;
 use sols_core::engine::SharedState;
 
 use crate::app::App;
+use crate::tutorial::{self, Spot};
 use crate::widgets::section_title;
 
+/// What the "Run now" buttons here and in the menu do.
+pub fn run_now_actions() -> [(&'static str, TaskKind); 11] {
+    [
+        ("Claim daily quests", TaskKind::Dailies),
+        ("Claim season pass", TaskKind::SeasonPass),
+        ("Claim daily login reward", TaskKind::DailyReward),
+        ("Quest board", TaskKind::QuestBoard),
+        ("Craft at Stella", TaskKind::Crafting),
+        ("Unequip aura", TaskKind::UnequipAura),
+        ("Auto Roll check", TaskKind::AutoRollCheck),
+        ("Visit merchant", TaskKind::MerchantVisit { merchant: String::new(), arrived_at: 0 }),
+        ("Reset character", TaskKind::ResetCharacter),
+        ("Enter Limbo", TaskKind::LimboEnter),
+        ("Relaunch Roblox", TaskKind::Relaunch { reason: "requested from the GUI".into() }),
+    ]
+}
+
 pub fn ui(app: &mut App, ui: &mut Ui, st: &SharedState) {
+    let top = tutorial::top(ui);
     section_title(ui, "Status");
     egui::Grid::new("status_grid").num_columns(2).striped(true).show(ui, |ui| {
         ui.label("Roblox");
@@ -58,6 +77,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, st: &SharedState) {
         });
         ui.end_row();
     });
+    tutorial::mark(ui, Spot::StatusTable, top);
 
     let hk_errors = app.engine.hotkey_errors();
     if !hk_errors.is_empty() || !st.fflag_warnings.is_empty() {
@@ -67,28 +87,17 @@ pub fn ui(app: &mut App, ui: &mut Ui, st: &SharedState) {
         }
     }
 
+    let top = tutorial::top(ui);
     section_title(ui, "Run now");
     ui.horizontal_wrapped(|ui| {
-        let tasks = [
-            ("Claim daily quests", TaskKind::Dailies),
-            ("Claim season pass", TaskKind::SeasonPass),
-            ("Claim daily login reward", TaskKind::DailyReward),
-            ("Quest board", TaskKind::QuestBoard),
-            ("Craft at Stella", TaskKind::Crafting),
-            ("Unequip aura", TaskKind::UnequipAura),
-            ("Auto Roll check", TaskKind::AutoRollCheck),
-            ("Visit merchant", TaskKind::MerchantVisit { merchant: String::new(), arrived_at: 0 }),
-            ("Reset character", TaskKind::ResetCharacter),
-            ("Enter Limbo", TaskKind::LimboEnter),
-            ("Relaunch Roblox", TaskKind::Relaunch { reason: "requested from the GUI".into() }),
-        ];
-        for (label, kind) in tasks {
+        for (label, kind) in run_now_actions() {
             if ui.button(label).clicked() {
                 app.engine.run_now(kind);
             }
         }
     });
     crate::widgets::help(ui, "Run-now actions work even while the macro is stopped. Press Stop to cancel one.");
+    tutorial::mark(ui, Spot::RunNow, top);
 
     if !st.active_quests.is_empty() {
         section_title(

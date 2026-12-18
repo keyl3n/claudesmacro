@@ -36,6 +36,7 @@ const LABELS: &[(&str, &str)] = &[
     ("vip", "I own VIP"),
     ("verify_with_ocr", "Check the first slot with OCR"),
     ("anti_afk", "Anti-AFK"),
+    ("check_updates", "Check for updates on startup"),
     ("biome_items", "Biome items"),
     ("interval_rules", "Interval rule"),
     ("jobs", "Craft"),

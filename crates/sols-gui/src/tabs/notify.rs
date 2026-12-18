@@ -6,10 +6,12 @@ use sols_core::engine::SharedState;
 use sols_core::util::fmt_rarity;
 
 use crate::app::App;
+use crate::tutorial::{self, Spot};
 use crate::widgets::{biome_checklist, csv_editor, help, ping_editor, section_title};
 
 pub fn webhook(app: &mut App, ui: &mut Ui) {
     let c = &mut app.draft.webhook;
+    let top = tutorial::top(ui);
     section_title(ui, "Discord webhooks");
     help(ui, "Every message is sent to each webhook, so you can post to several channels or servers.");
     let mut remove = None;
@@ -41,7 +43,9 @@ pub fn webhook(app: &mut App, ui: &mut Ui) {
         }
         help(ui, "The test goes to every saved webhook: press Save settings first.");
     });
+    tutorial::mark(ui, Spot::Webhooks, top);
     ui.add_space(6.0);
+    let top = tutorial::top(ui);
     ui.checkbox(&mut c.status_messages, "Status messages (start/stop, disconnects, relaunches, task results)");
     ui.checkbox(&mut c.screenshot_rare_biomes, "Attach a screenshot when a rare biome starts");
     ui.horizontal(|ui| {
@@ -49,10 +53,12 @@ pub fn webhook(app: &mut App, ui: &mut Ui) {
         ui.add(egui::DragValue::new(&mut c.stats_every_min).range(0..=1440));
         ui.label("minutes (0 = off)");
     });
+    tutorial::mark(ui, Spot::WebhookOptions, top);
 }
 
 pub fn bot(app: &mut App, ui: &mut Ui, st: &SharedState) {
     let c = &mut app.draft.bot;
+    let top = tutorial::top(ui);
     section_title(ui, "Discord bot (remote control)");
     help(
         ui,
@@ -82,7 +88,9 @@ pub fn bot(app: &mut App, ui: &mut Ui, st: &SharedState) {
         });
     }
     help(ui, "The switch and the token take effect when you press Save settings.");
+    tutorial::mark(ui, Spot::BotLogin, top);
 
+    let top = tutorial::top(ui);
     section_title(ui, "Who can use it");
     help(
         ui,
@@ -91,10 +99,10 @@ pub fn bot(app: &mut App, ui: &mut Ui, st: &SharedState) {
     );
     egui::Grid::new("bot_access").num_columns(2).show(ui, |ui| {
         ui.label("Users");
-        csv_editor(ui, &mut c.allowed_users, "Discord user IDs, comma-separated", 380.0);
+        csv_editor(ui, "bot_users", &mut c.allowed_users, "Discord user IDs, comma-separated", 380.0);
         ui.end_row();
         ui.label("Roles");
-        csv_editor(ui, &mut c.allowed_roles, "Discord role IDs, comma-separated", 380.0);
+        csv_editor(ui, "bot_roles", &mut c.allowed_roles, "Discord role IDs, comma-separated", 380.0);
         ui.end_row();
     });
     help(
@@ -103,7 +111,9 @@ pub fn bot(app: &mut App, ui: &mut Ui, st: &SharedState) {
          and pick Copy ID.",
     );
     ui.checkbox(&mut c.private_replies, "Private replies (only the person who used a command sees the reply)");
+    tutorial::mark(ui, Spot::BotAccess, top);
 
+    let top = tutorial::top(ui);
     section_title(ui, "Commands");
     egui::Grid::new("bot_commands").num_columns(2).striped(true).show(ui, |ui| {
         for (cmd, what) in [
@@ -122,6 +132,7 @@ pub fn bot(app: &mut App, ui: &mut Ui, st: &SharedState) {
             ui.end_row();
         }
     });
+    tutorial::mark(ui, Spot::BotCommands, top);
 
     section_title(ui, "Setup");
     for step in [
@@ -142,6 +153,7 @@ pub fn bot(app: &mut App, ui: &mut Ui, st: &SharedState) {
 
 pub fn biomes(app: &mut App, ui: &mut Ui) {
     let c = &mut app.draft.biomes;
+    let top = tutorial::top(ui);
     section_title(ui, "Biome notifications");
     ui.checkbox(&mut c.enabled, "Send biome notifications");
     ui.checkbox(&mut c.include_link, "Include the private server link");
@@ -154,7 +166,9 @@ pub fn biomes(app: &mut App, ui: &mut Ui) {
     ui.checkbox(&mut c.rare_ping_everyone, "Ping @everyone for rare biomes");
     biome_checklist(ui, &mut c.rare_biomes);
     help(ui, "Default rare list: Glitched, Dreamspace, Cyberspace, Singularity, The Radiant Forest.");
+    tutorial::mark(ui, Spot::RareBiomes, top);
     ui.add_space(6.0);
+    let top = tutorial::top(ui);
     ui.strong("Per-biome settings");
     egui::Grid::new("biome_rules").num_columns(4).striped(true).show(ui, |ui| {
         ui.weak("Biome");
@@ -182,10 +196,12 @@ pub fn biomes(app: &mut App, ui: &mut Ui) {
             ui.end_row();
         }
     });
+    tutorial::mark(ui, Spot::BiomeRules, top);
 }
 
 pub fn merchants(app: &mut App, ui: &mut Ui, st: &SharedState) {
     let c = &mut app.draft.merchants;
+    let top = tutorial::top(ui);
     section_title(ui, "Merchant notifications");
     ui.checkbox(&mut c.enabled, "Send merchant notifications");
     ui.horizontal(|ui| {
@@ -215,10 +231,14 @@ pub fn merchants(app: &mut App, ui: &mut Ui, st: &SharedState) {
             ui.end_row();
         }
     });
+    tutorial::mark(ui, Spot::MerchantAlerts, top);
 
+    let top = tutorial::top(ui);
     auto_buy(app, ui);
+    tutorial::mark(ui, Spot::AutoBuy, top);
     let c = &mut app.draft.merchants;
 
+    let top = tutorial::top(ui);
     section_title(ui, "Log detection (hosts-file trick)");
     help(
         ui,
@@ -253,6 +273,7 @@ pub fn merchants(app: &mut App, ui: &mut Ui, st: &SharedState) {
             app.engine.refresh_hosts_status();
         }
     });
+    tutorial::mark(ui, Spot::HostsTrick, top);
     ui.add_space(4.0);
     ui.strong("Asset id -> merchant");
     let mut remove: Option<String> = None;
@@ -309,7 +330,12 @@ fn auto_buy(app: &mut App, ui: &mut Ui) {
     ui.checkbox(&mut ab.enabled, "Visit merchants when they arrive and buy the items ticked below");
     help(
         ui,
-        "Needs a Merchant Teleporter (the game's Robux shop) and merchant detection (Detect from, above; it runs          even with notifications off). When a merchant arrives, the macro resets, uses the teleporter, talks to the          merchant and buys in the shop. Each item's name, price and stock are read before buying: an item whose          price doesn't match this list is skipped, and the log says why. One visit per arrival. Without a          teleporter, or when no merchant is there (a false detection), the macro carries on. The Merchants group          on the Calibration page has to be set (the 1920x1080 windowed preset has it).",
+        "Needs a Merchant Teleporter (the game's Robux shop) and merchant detection (Detect from, above; it runs \
+         even with notifications off). When a merchant arrives, the macro resets, uses the teleporter, talks to \
+         the merchant and buys in the shop. Each item's name, price and stock are read before buying: an item \
+         whose price doesn't match this list is skipped, and the log says why. One visit per arrival. Without a \
+         teleporter, or when no merchant is there (a false detection), the macro carries on. The Merchants group \
+         on the Calibration page has to be set (the 1920x1080 windowed preset has it).",
     );
     ui.horizontal(|ui| {
         ui.checkbox(&mut ab.webhook_summary, "Post what was bought to the webhook");
@@ -377,6 +403,7 @@ fn auto_buy(app: &mut App, ui: &mut Ui) {
 
 pub fn auras(app: &mut App, ui: &mut Ui) {
     let c = &mut app.draft.auras;
+    let top = tutorial::top(ui);
     section_title(ui, "Aura roll detection");
     help(
         ui,
@@ -402,7 +429,9 @@ pub fn auras(app: &mut App, ui: &mut Ui) {
         ui.add(egui::DragValue::new(&mut c.seed_window_s).range(0..=120));
         ui.label("s after joining");
     });
+    tutorial::mark(ui, Spot::AuraAlerts, top);
     ui.add_space(6.0);
+    let top = tutorial::top(ui);
     ui.horizontal(|ui| {
         ui.label(format!("Aura database: {} auras", auras::db().len()));
         let busy = app.aura_fetch.is_some();
@@ -411,9 +440,10 @@ pub fn auras(app: &mut App, ui: &mut Ui) {
             .on_hover_text("Download the wiki's aura list and review what changes before anything is saved")
             .clicked()
         {
-            app.aura_fetch = Some(app.engine.fetch_aura_update());
+            app.download_auras();
         }
     });
+    tutorial::mark(ui, Spot::AuraData, top);
 }
 
 /// A wiki download waiting for the user to approve or reject its changes.
@@ -457,6 +487,9 @@ pub fn aura_update_window(app: &mut App, ctx: &egui::Context) {
             Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => app.aura_fetch = None,
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
         }
+    }
+    if app.aura_window_in != app.here {
+        return;
     }
     let Some(review) = &mut app.aura_review else { return };
     let mut open = true;

@@ -209,6 +209,17 @@ pub fn unequip_aura(ctx: &mut Ctx) -> Step {
     super::aura_storage::unequip(ctx)
 }
 
+/// Calibration entries using an item can't run without.
+pub const ITEM_REQUIRED: &[&str] = &[
+    "inventory_menu",
+    "items_tab",
+    "search_bar",
+    "first_item_inventory_slot_pos",
+    "amount_box",
+    "use_button",
+    "inventory_close_button",
+];
+
 /// Open the inventory, search `item`, verify the first slot by OCR, set `amount`, press Use.
 /// Returns false when the item was not found (verification mismatch).
 /// The Godly Potions share a name, so theirs is the slot whose name has the right colour.
@@ -220,15 +231,7 @@ pub fn use_item(ctx: &mut Ctx, item: &str, amount: u32) -> Step<bool> {
 /// the Items page, and treats a slot that can't be checked as not found (the Merchant Teleporter
 /// has to be there before the macro goes looking for the merchant).
 pub fn use_item_checked(ctx: &mut Ctx, item: &str, amount: u32, must_verify: bool) -> Step<bool> {
-    for key in [
-        "inventory_menu",
-        "items_tab",
-        "search_bar",
-        "first_item_inventory_slot_pos",
-        "amount_box",
-        "use_button",
-        "inventory_close_button",
-    ] {
+    for key in ITEM_REQUIRED {
         if !ctx.has_key(key) {
             return fail(format!("item use needs '{key}' calibrated"));
         }

@@ -7,6 +7,7 @@ use sols_core::tracking::Counters;
 use sols_core::util::{fmt_duration, group_thousands};
 
 use crate::app::App;
+use crate::tutorial::{self, Spot};
 use crate::widgets::{help, section_title};
 
 pub fn paths(app: &mut App, ui: &mut Ui) {
@@ -31,6 +32,7 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
          change it before recording. About 360 px = half a turn at Roblox camera sensitivity 1; use Test to check \
          (it resets your character and turns the camera without recording).",
     );
+    let top = tutorial::top(ui);
     egui::Grid::new("path_slots").num_columns(7).striped(true).show(ui, |ui| {
         ui.weak("Slot");
         ui.weak("File");
@@ -84,6 +86,7 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
         }
         help(ui, &format!("or press {} in game", app.engine.config().hotkeys.record_stop));
     });
+    tutorial::mark(ui, Spot::PathTable, top);
 
     section_title(ui, "Saved paths");
     let saved = paths::list();
@@ -136,6 +139,7 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
 pub fn calibration(app: &mut App, ui: &mut Ui, st: &SharedState) {
     let live = app.engine.config();
     let cal = &live.calibration;
+    let top = tutorial::top(ui);
     section_title(ui, "Calibration");
     help(
         ui,
@@ -159,6 +163,7 @@ pub fn calibration(app: &mut App, ui: &mut Ui, st: &SharedState) {
     if !cal.preset.is_empty() {
         help(ui, &format!("Last preset: {}", cal.preset));
     }
+    tutorial::mark(ui, Spot::Preset, top);
     if let Some(p) = &st.pick {
         ui.horizontal(|ui| {
             ui.strong(format!("Picking '{}' - press {} in Roblox", p.key, live.hotkeys.pick));
@@ -167,6 +172,7 @@ pub fn calibration(app: &mut App, ui: &mut Ui, st: &SharedState) {
             }
         });
     }
+    let top = tutorial::top(ui);
     for group in calibration::groups() {
         let keys: Vec<_> = calibration::KEYS.iter().filter(|k| k.group == group).collect();
         let set = keys.iter().filter(|k| cal.is_set(k.key)).count();
@@ -201,6 +207,7 @@ pub fn calibration(app: &mut App, ui: &mut Ui, st: &SharedState) {
                 });
             });
     }
+    tutorial::mark(ui, Spot::Positions, top);
 }
 
 fn counters_grid(ui: &mut Ui, c: &Counters) {
@@ -250,6 +257,7 @@ pub fn stats(app: &mut App, ui: &mut Ui) {
 }
 
 pub fn logs(app: &mut App, ui: &mut Ui) {
+    let top = tutorial::top(ui);
     section_title(ui, "Logs");
     ui.horizontal(|ui| {
         ui.add(egui::TextEdit::singleline(&mut app.log_filter).desired_width(200.0).hint_text("filter"));
@@ -283,6 +291,7 @@ pub fn logs(app: &mut App, ui: &mut Ui) {
         }
     });
     help(ui, "Replay runs a log file through the detectors (no webhooks) to check what would be detected.");
+    tutorial::mark(ui, Spot::Logs, top);
     ui.separator();
     let filter = app.log_filter.to_lowercase();
     let lines = app.engine.shared().log_lines();

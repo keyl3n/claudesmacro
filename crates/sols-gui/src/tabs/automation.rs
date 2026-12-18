@@ -9,10 +9,12 @@ use sols_core::engine::SharedState;
 use sols_core::roblox::links;
 
 use crate::app::App;
+use crate::tutorial::{self, Spot};
 use crate::widgets::{biome_checklist, csv_editor, drag_list, help, item_field, section_title};
 
 pub fn general(app: &mut App, ui: &mut Ui) {
     let g = &mut app.draft.general;
+    let top = tutorial::top(ui);
     section_title(ui, "Private server");
     ui.add(
         egui::TextEdit::singleline(&mut g.private_server_link)
@@ -33,7 +35,9 @@ pub fn general(app: &mut App, ui: &mut Ui) {
         &mut g.launch_roblox_on_start,
         "Launch Roblox into the private server when the macro starts and Roblox is closed",
     );
+    tutorial::mark(ui, Spot::ServerLink, top);
 
+    let top = tutorial::top(ui);
     section_title(ui, "Idle activity");
     ui.horizontal(|ui| {
         ui.radio_value(&mut g.idle_activity, IdleActivity::None, "Stay put (anti-AFK)");
@@ -41,7 +45,9 @@ pub fn general(app: &mut App, ui: &mut Ui) {
         ui.radio_value(&mut g.idle_activity, IdleActivity::Limbo, "Limbo");
     });
     help(ui, "What the macro does between tasks. Fishing and Limbo are configured on their own pages.");
+    tutorial::mark(ui, Spot::Idle, top);
 
+    let top = tutorial::top(ui);
     section_title(ui, "Behaviour");
     ui.checkbox(&mut g.vip, "I own VIP (walk speed for recorded paths)");
     ui.checkbox(&mut g.unequip_before_paths, "Unequip my aura before walking any path");
@@ -62,7 +68,9 @@ pub fn general(app: &mut App, ui: &mut Ui) {
         ui.add(egui::DragValue::new(&mut g.anti_afk.interval_s).range(30..=1100));
         ui.label("s when nothing else ran");
     });
+    tutorial::mark(ui, Spot::Behaviour, top);
 
+    let top = tutorial::top(ui);
     section_title(ui, "Hotkeys");
     let h = &mut app.draft.hotkeys;
     egui::Grid::new("hotkeys").num_columns(2).show(ui, |ui| {
@@ -79,6 +87,15 @@ pub fn general(app: &mut App, ui: &mut Ui) {
         }
     });
     help(ui, "Use keys the game does not need (F1-F12).");
+    tutorial::mark(ui, Spot::Hotkeys, top);
+
+    section_title(ui, "Updates");
+    ui.checkbox(&mut app.draft.general.check_updates, "Check for updates on startup");
+    help(
+        ui,
+        "Asks GitHub for a newer version and shows what's new. Nothing is installed unless you say so. You can also \
+         check at any time from the menu in the top left corner.",
+    );
 
     section_title(ui, "Data");
     ui.horizontal(|ui| {
@@ -92,6 +109,7 @@ pub fn general(app: &mut App, ui: &mut Ui) {
 
 pub fn items(app: &mut App, ui: &mut Ui) {
     let c = &mut app.draft.items;
+    let top = tutorial::top(ui);
     section_title(ui, "Use items when a biome starts");
     help(
         ui,
@@ -129,6 +147,7 @@ pub fn items(app: &mut App, ui: &mut Ui) {
                 ui.horizontal(|ui| {
                     if ui.small_button("Edit items").clicked() {
                         app.biome_window = Some(s.biome.clone());
+                        app.biome_window_in = app.here;
                     }
                     if ui.small_button("Remove").clicked() {
                         remove = Some(i);
@@ -169,13 +188,16 @@ pub fn items(app: &mut App, ui: &mut Ui) {
                     ..BiomeItems::default()
                 });
                 app.biome_window = Some(app.new_biome.clone());
+                app.biome_window_in = app.here;
             }
         });
         if free.is_empty() {
             ui.weak("Every biome is in the list.");
         }
     });
+    tutorial::mark(ui, Spot::BiomeItems, top);
 
+    let top = tutorial::top(ui);
     section_title(ui, "Use items on an interval");
     help(ui, "Drag the dots on the left to change the order.");
     let mut remove = None;
@@ -190,7 +212,7 @@ pub fn items(app: &mut App, ui: &mut Ui) {
         ui.label("every");
         ui.add(egui::DragValue::new(&mut r.every_min).range(0.5..=1440.0).speed(0.5));
         ui.label("min, only in");
-        csv_editor(ui, &mut r.only_in_biomes, "any biome", 140.0);
+        csv_editor(ui, ("interval_biomes", i), &mut r.only_in_biomes, "any biome", 140.0);
         if ui.small_button("Remove").clicked() {
             remove = Some(i);
         }
@@ -219,7 +241,9 @@ pub fn items(app: &mut App, ui: &mut Ui) {
     });
     ui.add_space(6.0);
     ui.checkbox(&mut c.verify_with_ocr, "Check the first inventory slot with OCR before pressing Use");
+    tutorial::mark(ui, Spot::TimedItems, top);
 
+    let top = tutorial::top(ui);
     section_title(ui, "Test");
     ui.horizontal(|ui| {
         item_field(ui, &mut app.test_item, 200.0);
@@ -228,10 +252,15 @@ pub fn items(app: &mut App, ui: &mut Ui) {
             app.engine.run_now(TaskKind::UseItem { item: app.test_item.clone(), amount: app.test_amount });
         }
     });
+    tutorial::mark(ui, Spot::TestItem, top);
 }
 
-/// The "<biome>: items" window opened from the Items page (shown on every page while open).
+/// The "<biome>: items" window opened from the Items page. It stays open on every page of the window
+/// it was opened in.
 pub fn biome_items_window(app: &mut App, ctx: &egui::Context) {
+    if app.biome_window_in != app.here {
+        return;
+    }
     let Some(name) = app.biome_window.clone() else { return };
     let Some(set) = app.draft.items.biome_items.iter_mut().find(|s| s.biome == name) else {
         // Removed, or the settings were reverted.
@@ -284,6 +313,7 @@ pub fn biome_items_window(app: &mut App, ctx: &egui::Context) {
 
 pub fn limbo(app: &mut App, ui: &mut Ui) {
     let c = &mut app.draft.limbo;
+    let top = tutorial::top(ui);
     section_title(ui, "Limbo mode");
     help(
         ui,
@@ -301,10 +331,12 @@ pub fn limbo(app: &mut App, ui: &mut Ui) {
     if ui.button("Enter Limbo now").clicked() {
         app.engine.run_now(TaskKind::LimboEnter);
     }
+    tutorial::mark(ui, Spot::Limbo, top);
 }
 
 pub fn fishing(app: &mut App, ui: &mut Ui) {
     let c = &mut app.draft.fishing;
+    let top = tutorial::top(ui);
     section_title(ui, "Fishing");
     help(
         ui,
@@ -338,9 +370,11 @@ pub fn fishing(app: &mut App, ui: &mut Ui) {
         ui.add(egui::DragValue::new(&mut c.pathing_failsafe_s).range(10..=600));
         ui.end_row();
     });
+    tutorial::mark(ui, Spot::Fishing, top);
 }
 
 pub fn quests(app: &mut App, ui: &mut Ui, st: &SharedState) {
+    let top = tutorial::top(ui);
     section_title(ui, "Daily quests");
     {
         let d = &mut app.draft.dailies;
@@ -398,6 +432,8 @@ pub fn quests(app: &mut App, ui: &mut Ui, st: &SharedState) {
             }
         }
     }
+    tutorial::mark(ui, Spot::Dailies, top);
+    let top = tutorial::top(ui);
     section_title(ui, "Season pass");
     {
         let s = &mut app.draft.season_pass;
@@ -412,6 +448,8 @@ pub fn quests(app: &mut App, ui: &mut Ui, st: &SharedState) {
         });
         help(ui, "Calibrate the Season Pass button, Claim All and close button first.");
     }
+    tutorial::mark(ui, Spot::SeasonPass, top);
+    let top = tutorial::top(ui);
     section_title(ui, "Daily login reward");
     {
         let d = &mut app.draft.daily_reward;
@@ -430,6 +468,8 @@ pub fn quests(app: &mut App, ui: &mut Ui, st: &SharedState) {
              calibration group.",
         );
     }
+    tutorial::mark(ui, Spot::LoginReward, top);
+    let top = tutorial::top(ui);
     section_title(ui, "Quest board");
     {
         let q = &mut app.draft.quest_board;
@@ -475,7 +515,7 @@ pub fn quests(app: &mut App, ui: &mut Ui, st: &SharedState) {
                     });
                 }
                 let tiers = q.allowed_tiers.entry(t.id.to_string()).or_default();
-                csv_editor(ui, tiers, "I, II, ...", 120.0);
+                csv_editor(ui, ("quest_tiers", t.id), tiers, "I, II, ...", 120.0);
                 ui.end_row();
             }
         });
@@ -487,6 +527,8 @@ pub fn quests(app: &mut App, ui: &mut Ui, st: &SharedState) {
             ));
         }
     }
+    tutorial::mark(ui, Spot::QuestBoard, top);
+    let top = tutorial::top(ui);
     section_title(ui, "Auto Roll guard");
     {
         let a = &mut app.draft.auto_roll;
@@ -501,10 +543,12 @@ pub fn quests(app: &mut App, ui: &mut Ui, st: &SharedState) {
         ui.label("Turn Auto Roll OFF during:");
         biome_checklist(ui, &mut a.off_in_biomes);
     }
+    tutorial::mark(ui, Spot::AutoRoll, top);
 }
 
 pub fn crafting(app: &mut App, ui: &mut Ui) {
     let c = &mut app.draft.crafting;
+    let top = tutorial::top(ui);
     section_title(ui, "Stella's cauldron");
     help(
         ui,
@@ -566,10 +610,12 @@ pub fn crafting(app: &mut App, ui: &mut Ui) {
     if ui.button("Add craft").clicked() {
         c.jobs.push(CraftJob::default());
     }
+    tutorial::mark(ui, Spot::Crafting, top);
 }
 
 pub fn relaunch(app: &mut App, ui: &mut Ui, st: &SharedState) {
     let c = &mut app.draft.relaunch;
+    let top = tutorial::top(ui);
     section_title(ui, "Auto-relaunch");
     help(
         ui,
@@ -597,6 +643,7 @@ pub fn relaunch(app: &mut App, ui: &mut Ui, st: &SharedState) {
     if ui.button("Relaunch now").clicked() {
         app.engine.run_now(TaskKind::Relaunch { reason: "requested from the GUI".into() });
     }
+    tutorial::mark(ui, Spot::Relaunch, top);
     if !st.fflag_warnings.is_empty() {
         section_title(ui, "FFlag warnings");
         for w in &st.fflag_warnings {

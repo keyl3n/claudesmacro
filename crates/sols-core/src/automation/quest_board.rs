@@ -260,14 +260,17 @@ pub fn close_board(ctx: &mut Ctx) -> Step {
     fail("the Quest Board is still open after clicking close 3 times; check its 'Close button' calibration")
 }
 
+/// Calibration entries a visit can't run without.
+pub const REQUIRED: &[&str] = &[
+    "quest_board_ocr_region",
+    "quest_board_accept_button",
+    "quest_board_dismiss_button",
+    "quest_board_right_arrow",
+    "quest_board_close_button",
+];
+
 pub fn run(ctx: &mut Ctx) -> Step {
-    for k in [
-        "quest_board_ocr_region",
-        "quest_board_accept_button",
-        "quest_board_dismiss_button",
-        "quest_board_right_arrow",
-        "quest_board_close_button",
-    ] {
+    for k in REQUIRED {
         if !ctx.has_key(k) {
             return fail(format!("quest board needs '{k}' calibrated"));
         }

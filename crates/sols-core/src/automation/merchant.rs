@@ -61,7 +61,7 @@ const TABS: i32 = 5;
 /// Item button clicks per window, at most (rescans after a purchase included).
 const MAX_TAB_CLICKS: u32 = 30;
 
-const REQUIRED: &[&str] = &[
+pub const REQUIRED: &[&str] = &[
     "npc_dialogue_box",
     "npc_dialogue_options_region",
     "npc_name_ocr_region",

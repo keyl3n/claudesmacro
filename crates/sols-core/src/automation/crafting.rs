@@ -123,18 +123,21 @@ pub fn run_due(ctx: &mut Ctx, due: &[(String, usize)]) -> Step {
     craft(ctx, jobs)
 }
 
+/// Calibration entries crafting can't run without.
+pub const REQUIRED: &[&str] = &[
+    "potion_search_bar",
+    "potion_first_potion_slot_pos",
+    "potion_recipe_button",
+    "potion_add_everything_button",
+    "potion_craft_button",
+];
+
 /// Walk to the cauldron and craft `jobs` (also used for "Craft <potion>" daily quests).
 pub fn craft(ctx: &mut Ctx, jobs: Vec<CraftJob>) -> Step {
     if jobs.is_empty() {
         return Ok(());
     }
-    for k in [
-        "potion_search_bar",
-        "potion_first_potion_slot_pos",
-        "potion_recipe_button",
-        "potion_add_everything_button",
-        "potion_craft_button",
-    ] {
+    for k in REQUIRED {
         if !ctx.has_key(k) {
             return fail(format!("crafting needs '{k}' calibrated"));
         }

@@ -75,11 +75,25 @@ pub fn item_field(ui: &mut Ui, value: &mut String, width: f32) {
     });
 }
 
-/// Comma-separated text editor for a Vec<String>.
-pub fn csv_editor(ui: &mut Ui, list: &mut Vec<String>, hint: &str, width: f32) {
-    let mut text = list.join(", ");
+/// Comma-separated text editor for a Vec<String>. `key` names the list: every box for the same list
+/// (the page can be open in several tabs) shows the same text.
+pub fn csv_editor(
+    ui: &mut Ui,
+    key: impl std::hash::Hash + std::fmt::Debug,
+    list: &mut Vec<String>,
+    hint: &str,
+    width: f32,
+) {
+    let parse = |text: &str| -> Vec<String> {
+        text.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+    };
+    // Keep the text as it was typed. Rebuilding it from the list would remove a comma at the end.
+    let id = egui::Id::unique(("csv_text", key));
+    let typed: Option<String> = ui.data(|d| d.get_temp(id));
+    let mut text = typed.filter(|t| parse(t) == *list).unwrap_or_else(|| list.join(", "));
     if ui.add(egui::TextEdit::singleline(&mut text).desired_width(width).hint_text(hint)).changed() {
-        *list = text.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        *list = parse(&text);
+        ui.data_mut(|d| d.insert_temp(id, text));
     }
 }
 
@@ -183,7 +197,7 @@ pub fn section_title(ui: &mut Ui, text: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{drag_list, move_item};
+    use super::{csv_editor, drag_list, move_item};
 
     /// Drag row `from`'s handle to `to_y` with simulated mouse input; returns the new order.
     fn drag(from: usize, to_y: impl Fn(&[egui::Rect]) -> f32) -> String {
@@ -236,6 +250,43 @@ mod tests {
         assert_eq!(drag(1, |h| h[1].center().y + 2.0), "abcd");
         // Released far away from the list: cancelled.
         assert_eq!(drag(0, |_| 390.0), "abcd");
+    }
+
+    /// Click into the box and type one key at a time; returns the list after each key.
+    fn type_list(start: &[&str], text: &str) -> Vec<Vec<String>> {
+        let ctx = egui::Context::default();
+        let mut list: Vec<String> = start.iter().map(|s| s.to_string()).collect();
+        let mut end = egui::Pos2::ZERO;
+        let mut frame = |events: Vec<egui::Event>, list: &mut Vec<String>| {
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
+                csv_editor(ui, "test", list, "", 300.0);
+                end = ui.min_rect().right_center() - egui::vec2(10.0, 0.0);
+            });
+            out.textures_delta.clear();
+            end
+        };
+        let pos = frame(vec![], &mut list);
+        for pressed in [true, false] {
+            let button = egui::PointerButton::Primary;
+            let click = egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+            frame(vec![egui::Event::PointerMoved(pos), click], &mut list);
+        }
+        text.chars()
+            .map(|c| {
+                frame(vec![egui::Event::Text(c.to_string())], &mut list);
+                list.clone()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn typing_a_comma_separated_list() {
+        let typed = type_list(&[], "Hell, Null");
+        assert_eq!(typed.last().unwrap(), &["Hell", "Null"], "{typed:?}");
+        // A comma at the end isn't an entry yet.
+        assert_eq!(typed[4], ["Hell"]);
+        assert_eq!(type_list(&["Hell"], ",Null,").last().unwrap(), &["Hell", "Null"]);
     }
 
     #[test]

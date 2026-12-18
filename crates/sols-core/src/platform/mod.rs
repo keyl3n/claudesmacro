@@ -60,3 +60,14 @@ pub fn open_folder(dir: &std::path::Path) {
     let program = "xdg-open";
     let _ = std::process::Command::new(program).arg(dir).spawn();
 }
+
+/// Open a web page in the browser.
+pub fn open_web_page(url: &str) {
+    let url = url.to_string();
+    // On Linux this waits for `xdg-open`.
+    std::thread::spawn(move || {
+        if let Err(e) = sys::open_url(&url) {
+            tracing::warn!("{url} couldn't be opened: {e:#}");
+        }
+    });
+}

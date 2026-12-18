@@ -81,6 +81,8 @@ pub struct GeneralConfig {
     pub anti_afk: AntiAfkConfig,
     /// Launch Roblox into the private server when Start is pressed and Roblox is not running.
     pub launch_roblox_on_start: bool,
+    /// Look for a newer version of ClaudesMacro on every startup.
+    pub check_updates: bool,
 }
 
 impl Default for GeneralConfig {
@@ -95,6 +97,7 @@ impl Default for GeneralConfig {
             user_idle_secs: 3.0,
             anti_afk: AntiAfkConfig::default(),
             launch_roblox_on_start: true,
+            check_updates: true,
         }
     }
 }
@@ -872,6 +875,9 @@ pub struct Config {
     pub hotkeys: HotkeyConfig,
     pub paths: PathsConfig,
     pub calibration: Calibration,
+    /// Ask about the tutorial at startup: only set on a brand-new install, until it's answered.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub offer_tutorial: bool,
 }
 
 impl Config {
@@ -896,7 +902,7 @@ impl Config {
 
     /// Defaults for a brand-new install.
     pub fn first_run() -> Config {
-        let mut cfg = Config { season_pass: IntervalTask::every(60.0), ..Default::default() };
+        let mut cfg = Config { season_pass: IntervalTask::every(60.0), offer_tutorial: true, ..Default::default() };
         cfg.calibration.pending_preset = Some(calibration::DEFAULT_PRESET.to_string());
         cfg.normalize();
         cfg
@@ -1020,6 +1026,10 @@ mod tests {
         // Old/partial configs load with defaults.
         let partial: Config = serde_json::from_str(r#"{"webhook":{"status_messages":true}}"#).unwrap();
         assert!(partial.webhook.urls.is_empty());
+        // Only a brand-new install asks about the tutorial, and the answer is remembered.
+        assert!(back.offer_tutorial && !partial.offer_tutorial);
+        let answered = serde_json::to_string(&Config { offer_tutorial: false, ..cfg }).unwrap();
+        assert!(!serde_json::from_str::<Config>(&answered).unwrap().offer_tutorial);
         assert!(partial.webhook.status_messages);
         assert_eq!(partial.fishing.casts_before_sell, 15);
     }

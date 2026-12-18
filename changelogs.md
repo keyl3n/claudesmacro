@@ -1,3 +1,31 @@
+## v1.0.0
+- **There's a tutorial.** It goes through every main feature in short steps and shows how to set each one up. Each step opens the right page, outlines the part it's about, and lists what you've already set up and what's still missing. You can change settings while you read, skip chapters, and stop at any time
+  - On the first startup, the macro asks if you want to take it. If you've used the macro before, it doesn't ask, but you can start it from the new menu
+- **There's a menu in the top left corner** (the button with three lines) with the tutorial and things you need often:
+  - **Start**, **Pause**, **Stop** and **Exit**. Exit does the same as closing the window, so it asks about unsaved changes first
+  - **Run now**, with the same actions as the Status page
+  - **Test webhooks**, **Reconnect to Discord** and **Download aura data**. Reconnecting logs the Discord bot out and back in, and the bar at the bottom says how it went. It also tries again after Discord refused the bot's token, which until now took a restart or turning the bot off and on
+  - **Check for updates** (below)
+- **The macro can update itself.** **Check for updates** in the new menu looks for a newer release on GitHub. If there is one, it shows your version, the new version, what's new in every version since yours, and a link to the release. **Download and install** does the rest: the macro restarts as the new version, and your settings, paths and stats stay as they are
+  - It also checks on every startup, and only says something when there is an update. Turn that off with **Check for updates on startup** on the General page or in the prompt
+  - The download is compared with the size and checksum GitHub lists before anything is replaced. If the update fails, or the new version doesn't start, you keep the version you have
+  - With unsaved changes, it asks about them before the restart. If you cancel, the new version starts the next time you open the macro, or with **Restart to update** in the menu
+  - The program keeps its file name and place, so shortcuts still work. Pre-releases are only offered if you're already using one
+  - On macOS, you may have to allow the three permissions again after an update. Nobody has tried updating on a Mac yet
+- **Pages open in tabs.** Right-click a page on the left and pick **Open in new tab** (middle click and Ctrl+click work too), or use the + button next to the tabs. A normal click changes the current tab, so without extra tabs it works as before. Drag tabs to change their order
+  - **Tabs can have their own window.** Drag a tab out of the window, or right-click it and pick **Open in new window**, for example to keep the Logs page on another screen. Drop a tab on another ClaudesMacro window to move it there. These windows have tabs and the Save settings bar too
+  - The same page can be open more than once, and all copies stay the same, even before you save. Moving or closing a tab or an extra window never throws away changes
+  - The macro always starts with one Status tab. On Linux with Wayland, a tab can't be dropped on another window, but **Move to main window** in its right-click menu works
+- **The built-in aura list is up to date with the wiki** (537 auras). 21 are new: Entropy, the Halloween 2026 auras and the Ado collaboration auras, among others. Attorney and Verdict now have their rarities, which the wiki writes as "1/270,000" instead of "1 in 270,000"
+- **The latest auras are downloaded on the first startup.** When the macro has never saved aura data, it gets the wiki's list in the background without showing anything. Without internet it keeps the built-in list and tries again on the next start. Since nobody reviews this download, it only adds auras and updates rarities. It never removes an aura or a known rarity (the wiki blanks them when an event ends). **Update from the wiki** still shows you everything first
+- If you already updated from the wiki, your saved list is kept, and auras that are new in the built-in list are added to it
+- **Closing the app shows that it's disconnecting from Discord.** With the Discord bot connected, the window used to freeze for a moment while the bot went offline. Now a popup with a spinner says so, and the window closes as soon as the bot has disconnected. If Discord doesn't answer, it closes after 3 seconds (it could take 6 before)
+- **What the macro is doing moved to the top row**, after the Roblox status, and the tabs have the row below it. If the text doesn't fit, point at it to read all of it
+- Closing a minimized window from the taskbar asks about unsaved changes too. It used to close without asking, and the changes were lost
+- The page list on the left scrolls when the window is too small for it. It was cut off below Paths
+- **You can type a comma in comma-separated lists.** The boxes for allowed Discord users and roles, quest tiers and the biomes of an interval item removed a comma as soon as you typed it, so a second entry only worked when pasted
+- ★, ★★ and ★★★ are separate auras again. The macro treated all three as ★★★ (1 in 10,000)
+
 ## v0.8.6
 - **Unequipping and Aura Storage screenshots no longer scroll the aura list down.** Before opening the Aura Storage or the inventory, the macro zooms the camera out with the mouse wheel. It did that in the middle of the screen, so when the Aura Storage was already open, or opened late, the wheel scrolled its list down instead. Searching doesn't scroll the list back up, so the first slot and the screenshot were wrong until you scrolled up by hand. The wheel now turns over the game world at the right edge of the screen, away from both windows. Not yet tried in the game
 

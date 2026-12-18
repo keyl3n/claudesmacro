@@ -13,8 +13,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -40,6 +40,7 @@ use crate::roblox::logs::{LogTailer, logs_dir};
 use crate::roblox::parser::{line_timestamp, parse_line};
 use crate::roblox::{fflags, hosts, links, process};
 use crate::tracking::stats::{Stat, Stats};
+use crate::update;
 use crate::util::fmt_duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +145,12 @@ pub struct Shared {
     pub bot_shutdown: AtomicBool,
     /// True while the Discord bot has a Gateway connection open (or is opening one).
     pub bot_connected: AtomicBool,
+    /// Counts the reconnects the user asked for (see [`Engine::reconnect_bot`]).
+    pub bot_reconnects: AtomicU64,
+    /// When quitting stops waiting for the Discord bot (set by [`Engine::begin_shutdown`]).
+    bot_close_by: OnceLock<Instant>,
+    /// The update to start after the app has closed (see [`crate::update`]).
+    pub restart_with: Mutex<Option<update::Installed>>,
     /// Held while the saved config is read, changed and stored (GUI, Discord bot, calibration).
     config_lock: Mutex<()>,
     task_tx: Sender<QueuedTask>,
@@ -271,7 +278,8 @@ impl Engine {
     pub fn start() -> Result<Engine> {
         let config = Config::load().unwrap_or_else(|e| {
             tracing::error!("config could not be loaded ({e}); using defaults");
-            Config::first_run()
+            // Not a new install, so don't ask about the tutorial.
+            Config { offer_tutorial: false, ..Config::first_run() }
         });
         let (task_tx, task_rx) = unbounded();
         let (event_tx, event_rx) = unbounded();
@@ -293,6 +301,9 @@ impl Engine {
             last_macro_input_ms: AtomicU64::new(0),
             bot_shutdown: AtomicBool::new(false),
             bot_connected: AtomicBool::new(false),
+            bot_reconnects: AtomicU64::new(0),
+            bot_close_by: OnceLock::new(),
+            restart_with: Mutex::new(None),
             config_lock: Mutex::new(()),
             task_tx,
             task_seq: AtomicU64::new(0),
@@ -320,6 +331,11 @@ impl Engine {
             biomes::verify_icons(&s.http);
             s.state.write().hosts = hosts::status();
         });
+        spawn("update-clean-up", update::clean_up);
+        if auras::never_saved() {
+            let s = shared.clone();
+            spawn("first-aura-update", move || first_aura_update(&s.http));
+        }
         let engine = Engine { shared };
         let e = engine.clone();
         spawn("discord-bot", move || crate::discord::bot::run(e));
@@ -459,6 +475,21 @@ impl Engine {
         });
     }
 
+    /// Drop the Discord bot's connection and log in again with a new session. Also retries a token or
+    /// setup that Discord refused. The outcome is shown as a notice.
+    pub fn reconnect_bot(&self) {
+        self.shared.notice("Discord bot: reconnecting...");
+        self.shared.info("Discord bot: reconnecting (requested)");
+        self.shared.bot_reconnects.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The user answered the first startup's question about the tutorial: don't ask again.
+    pub fn tutorial_answered(&self) {
+        if let Err(e) = self.shared.modify_config(|c| c.offer_tutorial = false) {
+            self.shared.warn(format!("Saving the settings failed: {e:#}"));
+        }
+    }
+
     /// Start a calibration pick: the user hovers the spot in Roblox and presses the pick hotkey.
     pub fn begin_pick(&self, key: &str) {
         let Some(info) = calibration::key_info(key) else { return };
@@ -527,6 +558,46 @@ impl Engine {
         match hosts::clear_rbx_storage() {
             Ok(n) => self.shared.notice(format!("Cleared Roblox asset cache ({n} entries).")),
             Err(e) => self.shared.notice(format!("Clearing the cache failed: {e}")),
+        }
+    }
+
+    /// Look for a newer version in the background. The receiver gets `None` when this is the newest.
+    pub fn check_for_updates(&self) -> std::sync::mpsc::Receiver<Result<Option<update::Update>, String>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let s = self.shared.clone();
+        std::thread::spawn(move || {
+            let result = update::check(&s.http).map_err(|e| format!("{e:#}"));
+            match &result {
+                Ok(None) => tracing::info!("update check: this is the newest version"),
+                Ok(Some(u)) => s.info(format!("Update available: v{} (you have v{})", u.version, crate::APP_VERSION)),
+                Err(e) => tracing::warn!("update check failed: {e}"),
+            }
+            let _ = tx.send(result);
+            s.repaint();
+        });
+        rx
+    }
+
+    /// Download an update in the background. It isn't used until [`update::Staged::install`].
+    pub fn download_update(&self, update: &update::Update) -> update::Download {
+        let (tx, result) = std::sync::mpsc::channel();
+        let progress = Arc::new(update::Progress::default());
+        let (s, p, update) = (self.shared.clone(), progress.clone(), update.clone());
+        std::thread::spawn(move || {
+            let result = update::download(&s.http, &update, &p).map_err(|e| format!("{e:#}"));
+            if let Err(e) = &result {
+                tracing::warn!("update: downloading v{} failed: {e}", update.version);
+            }
+            let _ = tx.send(result);
+            s.repaint();
+        });
+        update::Download { progress, result }
+    }
+
+    /// Turn the update check on startup on or off, and save only that.
+    pub fn set_check_updates(&self, on: bool) {
+        if let Err(e) = self.shared.modify_config(|c| c.general.check_updates = on) {
+            self.shared.warn(format!("Saving the settings failed: {e:#}"));
         }
     }
 
@@ -599,24 +670,36 @@ impl Engine {
         self.shared.listener.errors.lock().clone()
     }
 
+    /// Stop everything and wait (at most [`BOT_CLOSE_WAIT`]) for the Discord bot to disconnect.
     pub fn shutdown(&self) {
-        stop_macro(&self.shared);
-        self.shared.stats.lock().save();
-        self.close_discord_bot();
-    }
-
-    /// Close the Discord bot's Gateway connection the proper way (close code 1000), so Discord
-    /// shows the bot offline right away instead of after its heartbeat times out (about a
-    /// minute). Waits at most a few seconds.
-    fn close_discord_bot(&self) {
-        self.shared.bot_shutdown.store(true, Ordering::SeqCst);
-        let until = Instant::now() + BOT_CLOSE_WAIT;
-        while self.shared.bot_connected.load(Ordering::SeqCst) && Instant::now() < until {
+        self.begin_shutdown();
+        while self.bot_disconnecting() {
             std::thread::sleep(Duration::from_millis(20));
         }
-        if self.shared.bot_connected.load(Ordering::SeqCst) {
+        if self.bot_connected() {
             tracing::warn!("Discord bot: the connection didn't close in time");
         }
+    }
+
+    /// The part of [`Engine::shutdown`] that doesn't wait: stop the macro, save the stats and tell
+    /// the Discord bot to close its Gateway connection the proper way (close code 1000), so Discord
+    /// shows the bot offline right away instead of after its heartbeat times out (about a minute).
+    pub fn begin_shutdown(&self) {
+        stop_macro(&self.shared);
+        self.shared.stats.lock().save();
+        self.shared.bot_shutdown.store(true, Ordering::SeqCst);
+        self.shared.bot_close_by.get_or_init(|| Instant::now() + BOT_CLOSE_WAIT);
+    }
+
+    /// The Discord bot has a connection open (or is opening one). Never true while it is off.
+    pub fn bot_connected(&self) -> bool {
+        self.shared.bot_connected.load(Ordering::SeqCst)
+    }
+
+    /// After [`Engine::begin_shutdown`]: the Discord bot is still closing its connection, and
+    /// quitting should keep waiting for it.
+    pub fn bot_disconnecting(&self) -> bool {
+        self.bot_connected() && self.shared.bot_close_by.get().is_some_and(|t| Instant::now() < *t)
     }
 }
 
@@ -630,6 +713,27 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
             tracing::error!("thread '{n}' panicked");
         }
     });
+}
+
+/// First startup: replace the bundled aura data with the wiki's current list. Nothing is shown to the
+/// user, so only changes that lose nothing are applied. When it fails (no internet, wiki down), the
+/// bundled data stays in use and the next startup tries again.
+fn first_aura_update(http: &reqwest::blocking::Client) {
+    let result = auras::fetch_from_wiki(http).and_then(|wiki| {
+        // The user may have finished a manual update meanwhile; keep what they picked.
+        if !auras::never_saved() {
+            return Ok(());
+        }
+        let mut changes = auras::diff(&auras::db().entries(), &wiki);
+        changes.retain(auras::AuraChange::is_safe);
+        // Saved even without changes, so this runs once.
+        let n = auras::apply_changes(&changes)?;
+        tracing::info!("first startup: applied {} aura changes from the wiki ({n} auras)", changes.len());
+        Ok(())
+    });
+    if let Err(e) = result {
+        tracing::warn!("first startup: the aura data could not be updated from the wiki: {e:#}");
+    }
 }
 
 fn start_macro(shared: &Arc<Shared>) {

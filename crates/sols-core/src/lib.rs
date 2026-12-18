@@ -9,6 +9,7 @@
 //!   Windows, Linux (X11, for the Sober client) and macOS.
 //! - [`automation`]: in-game action flows and the task scheduler.
 //! - [`tracking`]: persistent statistics.
+//! - [`update`]: updating the program from its GitHub releases.
 //! - [`engine`]: ties everything together behind [`engine::EngineHandle`] for the GUI.
 
 pub mod automation;
@@ -20,6 +21,7 @@ pub mod events;
 pub mod platform;
 pub mod roblox;
 pub mod tracking;
+pub mod update;
 pub mod util;
 
 pub const APP_NAME: &str = "ClaudesMacro";

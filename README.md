@@ -17,8 +17,8 @@ It runs on **Windows** (the Roblox client), **Linux** (the [Sober](https://sober
 - **Automatic merchant purchasing**: when a merchant arrives, uses your Merchant Teleporter and buys the items you
   ticked (Mari, Jester, Rin), after exchanging biome items at the Jester if you want. Every item's name, price and
   stock are checked on screen before and after buying.
-- **Aura roll detection**: detected from the game's auto-equip in the Roblox log. Rarities come from the wiki,
-  and a ping threshold can be set.
+- **Aura roll detection**: detected from the game's auto-equip in the Roblox log. Rarities come from the wiki
+  (downloaded on the first startup, and with **Update from the wiki** after that), and a ping threshold can be set.
 - **Auto-fishing** with selling at Captain Flarg. Before each cast it checks that the Fishing dialog is on
   screen, then plays the reel minigame by keeping the bar's tip on the moving target zone.
 - **Limbo mode**: idles in Limbo via the Portable Crack, resets to Sol's Island when a chosen biome starts, and
@@ -37,6 +37,14 @@ It runs on **Windows** (the Roblox client), **Linux** (the [Sober](https://sober
 - **Auto Roll guard**, **anti-AFK**, **stats** (session and lifetime), and a **log replay** tool.
 - **Discord bot remote control** (optional): slash commands to check the status and stats, start / pause / stop,
   run any Run now action, use items, take screenshots, read the log and change settings.
+- **Tutorial**: goes through every main feature on the real settings pages and shows what's already set up. The
+  macro offers it on the first startup, and the menu in the top left corner starts it at any time. That menu also
+  has Start, Pause, Stop and Exit, the Run now actions, a webhook test, reconnecting the Discord bot, downloading
+  aura data, and the update check.
+- **Updates**: on every startup (can be turned off) and from the menu, the macro looks for a newer release on GitHub,
+  shows what's new since your version, and downloads and installs it if you want. Settings, paths and stats are kept.
+- **Tabs and windows**: every page can be open in its own tab, and a tab can be dragged out into its own window. The
+  same page shows the same settings everywhere, also before they're saved.
 
 ## Build
 
@@ -47,6 +55,9 @@ cargo build --release
 The program is `target\release\ClaudesMacro.exe` (`target/release/ClaudesMacro` on Linux and macOS). Settings,
 stats, recorded paths and logs are stored in a `data` folder next to it. On Windows you need Windows 10/11 with the
 English OCR language (installed by default on English Windows).
+
+To publish a release, add a `## vX.Y.Z` section to `changelogs.md`, set the same version in `Cargo.toml` and push to
+`main`. The update check shows the entries that start in **bold** as that version's highlights.
 
 Each release has a build for every system: the `.exe` for Windows, a `.tar.gz` for Linux (x64) and a zipped
 `ClaudesMacro.app` for macOS (Apple Silicon and Intel).
@@ -88,6 +99,8 @@ The same macro, with the same pages and settings. What differs is how it reaches
 - Nobody has run the macOS build on a Mac: it compiles and passes its tests, nothing more. The Linux build was
   tested with a stand-in for Sober (finding the window, reading the screen, clicking, typing, hotkeys, reading the
   log), not with the game itself.
+- Updating from inside the macro was tested on Windows and Linux with test releases. On a Mac it's untested, and
+  macOS may ask for the three permissions again after an update.
 - The calibration preset was measured on the Windows client at 1920x1080. Check every group with **Test** and re-pick
   what's off. The fishing paths were recorded on Windows too.
 - Tesseract reads Roblox's font less reliably than Windows OCR does (it can read "Mari" as "Mori", or "II" as "I").
@@ -96,6 +109,8 @@ The same macro, with the same pages and settings. What differs is how it reaches
   client log the failed download the way the Windows client does is unknown. Chat OCR doesn't depend on it.
 
 ## First-time setup
+
+The tutorial walks you through all of this inside the macro (menu in the top left corner > **Tutorial**). In short:
 
 1. **Start Roblox** in your private server, windowed and maximized (your setup: 1920x1080 at 100% scale), then
    start ClaudesMacro. The default click positions (the 1920x1080 windowed preset) are applied to the Roblox
