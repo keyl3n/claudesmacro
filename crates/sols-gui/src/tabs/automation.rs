@@ -3,6 +3,7 @@ use sols_core::automation::TaskKind;
 use sols_core::config::{AutoAddState, BiomeItems, CraftJob, IdleActivity, IntervalItemRule, ItemUse};
 use sols_core::data::biomes;
 use sols_core::data::daily_quests::{self, DailyAction};
+use sols_core::data::fishing_shop;
 use sols_core::data::quests::{self, QuestAction};
 use sols_core::data::recipes::STELLA_CRAFTABLES;
 use sols_core::engine::SharedState;
@@ -371,6 +372,53 @@ pub fn fishing(app: &mut App, ui: &mut Ui) {
         ui.end_row();
     });
     tutorial::mark(ui, Spot::Fishing, top);
+    let top = tutorial::top(ui);
+    buy_from_flarg(app, ui);
+    tutorial::mark(ui, Spot::FishingShop, top);
+}
+
+/// Fishing page: what to buy with Fish Points every day.
+fn buy_from_flarg(app: &mut App, ui: &mut Ui) {
+    let c = &mut app.draft.fishing.auto_buy;
+    section_title(ui, "Buy from Captain Flarg");
+    ui.checkbox(&mut c.enabled, "Buy the items ticked below every day");
+    help(
+        ui,
+        "Walks to Captain Flarg after the daily reset, 00:00 UTC (7 pm EST, 8 pm EDT), and about 5 minutes after the \
+         macro starts if something is still missing that day. Also buys right after selling fish. Items with a daily \
+         stock come first: if your Fish Points don't reach for one, the macro saves up and buys nothing else until \
+         then. Each item's name, price and total are read before buying, and an item whose price doesn't match this \
+         list is skipped. It works with any idle activity. Uses the 'fishing_sell' path and the Shop and Confirm \
+         Purchase entries in the Fishing calibration group (the 1920x1080 windowed preset has them).",
+    );
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut c.webhook_summary, "Post what was bought to the webhook");
+        ui.checkbox(&mut c.screenshot, "with a screenshot of the shop");
+    });
+    ui.horizontal(|ui| {
+        if ui.button("Buy now").clicked() {
+            app.engine.run_now(TaskKind::FishingShop);
+        }
+        ui.weak("buys what's still missing today (uses the saved settings)");
+    });
+    egui::Grid::new("fishing_shop_items").num_columns(4).striped(true).show(ui, |ui| {
+        ui.weak("Buy");
+        ui.weak("How many per day");
+        ui.weak("Price each");
+        ui.weak("Daily stock");
+        ui.end_row();
+        for item in fishing_shop::ITEMS {
+            let r = c.items.entry(item.name.to_string()).or_default();
+            ui.checkbox(&mut r.buy, item.name);
+            ui.add(egui::DragValue::new(&mut r.per_day).range(1..=item.max_per_day()));
+            ui.label(fishing_shop::points(item.price));
+            match item.daily_stock {
+                Some(n) => ui.label(n.to_string()),
+                None => ui.weak("no limit"),
+            };
+            ui.end_row();
+        }
+    });
 }
 
 pub fn quests(app: &mut App, ui: &mut Ui, st: &SharedState) {

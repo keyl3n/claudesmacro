@@ -20,7 +20,8 @@ const COMMAND: u64 = 2;
 const AUTOCOMPLETE: u64 = 4;
 const EPHEMERAL: u64 = 64;
 
-/// `/run` choices: the Run now actions (Status, Quests, Crafting, Merchants, Limbo and Relaunch pages).
+/// `/run` choices: the Run now actions (Status, Quests, Crafting, Merchants, Fishing, Limbo and Relaunch
+/// pages).
 const RUN_ACTIONS: &[(&str, &str)] = &[
     ("dailies", "Claim daily quests"),
     ("season_pass", "Claim season pass"),
@@ -31,6 +32,7 @@ const RUN_ACTIONS: &[(&str, &str)] = &[
     ("unequip_aura", "Unequip aura"),
     ("auto_roll", "Auto Roll check"),
     ("merchant", "Visit merchant"),
+    ("fishing_shop", "Buy from Captain Flarg"),
     ("reset_character", "Reset character"),
     ("enter_limbo", "Enter Limbo"),
     ("relaunch", "Relaunch Roblox"),
@@ -47,6 +49,7 @@ fn run_action(id: &str) -> Option<TaskKind> {
         "unequip_aura" => TaskKind::UnequipAura,
         "auto_roll" => TaskKind::AutoRollCheck,
         "merchant" => TaskKind::MerchantVisit { merchant: String::new(), arrived_at: 0 },
+        "fishing_shop" => TaskKind::FishingShop,
         "reset_character" => TaskKind::ResetCharacter,
         "enter_limbo" => TaskKind::LimboEnter,
         "relaunch" => TaskKind::Relaunch { reason: "requested from Discord".into() },

@@ -45,6 +45,7 @@ pub enum Spot {
     TestItem,
     Limbo,
     Fishing,
+    FishingShop,
     Dailies,
     SeasonPass,
     LoginReward,

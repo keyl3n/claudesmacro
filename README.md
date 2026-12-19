@@ -21,6 +21,8 @@ It runs on **Windows** (the Roblox client), **Linux** (the [Sober](https://sober
   (downloaded on the first startup, and with **Update from the wiki** after that), and a ping threshold can be set.
 - **Auto-fishing** with selling at Captain Flarg. Before each cast it checks that the Fishing dialog is on
   screen, then plays the reel minigame by keeping the bar's tip on the moving target zone.
+- **Buying from Captain Flarg**: spends your Fish Points on the items you ticked, up to a number per day for each.
+  Every item's name, price and total are checked on screen before buying, and your points after it.
 - **Limbo mode**: idles in Limbo via the Portable Crack, resets to Sol's Island when a chosen biome starts, and
   goes back afterwards.
 - **Item rules**: per biome, a list of items and amounts to use (in an order you drag into place) when it
@@ -164,7 +166,7 @@ You can change these on the General page.
   Roblox is in the background.
 - **Task order**: one thread owns the mouse and keyboard and runs tasks by priority: relaunch > Limbo >
   biome items > aura unequip > daily login reward > interval items > Auto Roll > crafting / quest board / dailies /
-  season pass.
+  season pass / buying from Captain Flarg.
   When nothing is due, it runs the idle activity.
 - **Waiting for you**: before clicking anything, the macro waits until you've stopped using the mouse and
   keyboard for a few seconds. You can turn this off on the General page.
@@ -218,6 +220,29 @@ merchant is on the island.
 The windows are found through the **Merchants** calibration group, which the 1920x1080 windowed preset includes. The
 Item Exchanger entries come from the wiki's screenshot of it: test them the first time the Jester comes.
 
+## Buying from Captain Flarg
+
+On the Fishing page, turn on **Buy the items ticked below every day**, tick what to buy with your Fish Points and set how
+many per day. The list is the **Buy** tab of Captain Flarg's Fishing Shop. Potion of Bound (2), Warp Potion (1) and
+Heavenly Potion (1) have a daily stock, which comes back at the daily reset (00:00 UTC). The others have no limit, and
+the macro splits more than 1,000 into several purchases.
+
+It works with any idle activity. The macro goes to the shop after the daily reset, and about 5 minutes after you start it
+if something is still missing that day. When it sells fish, it also buys there. At the shop, it:
+
+1. opens the **Buy** tab, clicks an item and reads its name,
+2. presses **Purchase** and reads the price for one. If that doesn't match the list, it doesn't buy the item,
+3. sets the amount (never more than the daily stock that's left or your points allow), checks the total, and buys,
+4. checks that your Fish Points went down by the total, then posts what it bought to the webhook.
+
+Items with a daily stock come first, then the rest from cheap to expensive. When your points don't reach for the next
+item, the macro stops buying there and carries on after it has sold fish, or the next day. What was bought today is kept in
+`data/fishing_shop.json`, so a restart doesn't buy it again. Purchases you make yourself aren't counted. **Buy now** (or
+**Run now** and `/run` in Discord) goes there right away, also while the macro is stopped.
+
+The walk is the `fishing_sell` path. The shop's places are in the **Fishing** calibration group, and only the 1920x1080
+windowed preset includes them.
+
 ## Discord bot (remote control)
 
 An optional bot, hosted by ClaudesMacro itself, that lets you control the macro with slash commands. It connects
@@ -267,6 +292,6 @@ Setup (**Discord bot** page):
 - FishSol v2.1: fishing, selling, the walk to Captain Flarg
 - J.JARAM: merchant asset ids, the hosts trick, chat OCR colors, webhook rate limits
 - EndSol and Noteab: calibration presets, quest board, crafting, reconnect, aura detection
-- The Sol's RNG wiki: biomes, quests, auras, items, and what the merchants sell
+- The Sol's RNG wiki: biomes, quests, auras, items, and what the merchants and Captain Flarg sell
 - Noteab (and its forks): the merchant visit sequence (teleporter, E, dialogue, shop item buttons)
 - `timeless-rng`: biome colors and icons

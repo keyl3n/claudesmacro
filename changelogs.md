@@ -1,3 +1,15 @@
+## v1.1.0
+- **Added automatic purchasing from Captain Flarg.** On the Fishing page, tick what to buy with your Fish Points and how many per day. The macro goes to his shop after the daily reset, and also buys when it's there to sell fish. Tried in the game with one Lucky Potion. Not yet tried there: several at once, the items further down the list, and sold-out ones
+  - Potion of Bound, Warp Potion and Heavenly Potion have a daily stock, so they're bought first. If your points don't reach for one, the macro buys nothing else until they do
+  - The other items have no limit. More than 1,000 of one is split into several purchases
+  - It reads the name, the price and the total before it buys, and checks afterwards that your points went down. An item whose price doesn't match the list is skipped
+  - **Buy now** on the Fishing page, **Run now** and the Discord bot's `/run` go there right away
+  - What was bought is posted to the webhook (can be turned off) and counted on the Stats page
+  - It needs the new Shop and Confirm Purchase places in the Fishing calibration group. The 1920x1080 windowed preset has them. With another preset, pick them yourself
+- **Fixed Limbo being listed as a biome.** It's a separate dimension, so it's gone from every list of biomes: Biomes, item rules, Auto Roll, and the biomes that end Limbo mode. Limbo mode itself works as before
+  - An interval item that was set to only run in Limbo is turned off. It never ran, and without a biome it would run in all of them
+- Fixed the Fishing Shop being left open when another task took over in the middle of selling fish
+
 ## v1.0.2
 - **Fixed the fish caught / Fishing Failed window being left open.** When another task came up during a cast, the window could stay open in front of it, for example in the picture from the Discord bot's `/inventory`
   - Fixed tasks starting in the moment between the end of the reel and the window opening. They now wait until it has opened (about a second), and it's closed first

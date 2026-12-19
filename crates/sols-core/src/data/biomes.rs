@@ -60,7 +60,6 @@ pub const BIOMES: &[BiomeInfo] = &[
     BiomeInfo { name: "Blazing Sun", aliases: &[], color: Some(0xffe389), rare: false, duration_s: None },
     BiomeInfo { name: "Incinerator", aliases: &[], color: Some(0xd3593b), rare: false, duration_s: Some(200) },
     BiomeInfo { name: "Eggland", aliases: &[], color: None, rare: false, duration_s: None },
-    BiomeInfo { name: "Limbo", aliases: &["The Limbo"], color: None, rare: false, duration_s: None },
 ];
 
 /// Default rare-biome list (pings @everyone; Limbo mode exits on these).
@@ -98,6 +97,12 @@ fn title_case(s: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Limbo is a separate dimension, not a biome, although the wiki lists it as one: the island's
+/// biome carries on while the character is in there.
+pub fn is_limbo(name: &str) -> bool {
+    matches!(key(name).as_str(), "limbo" | "thelimbo")
 }
 
 /// Same biome? (case/space-insensitive, alias-aware).
@@ -175,6 +180,13 @@ mod tests {
         assert_eq!(canonical_name("SOME NEW BIOME"), "Some New Biome");
         assert!(lookup("GLITCHED").unwrap().rare);
         assert!(same_biome("glitched", "GLITCHED"));
+    }
+
+    #[test]
+    fn limbo_is_not_a_biome() {
+        assert!(!all_names().iter().any(|n| is_limbo(n)));
+        assert!(lookup("Limbo").is_none() && lookup("The Limbo").is_none());
+        assert!(is_limbo("LIMBO") && is_limbo("The Limbo") && !is_limbo("Normal") && !is_limbo(""));
     }
 
     #[test]

@@ -17,6 +17,8 @@ pub struct Counters {
     pub auras_by_name: BTreeMap<String, u64>,
     pub fish_caught: u64,
     pub fish_sell_trips: u64,
+    /// Items bought with Fish Points at Captain Flarg's Fishing Shop.
+    pub fishing_shop_bought: BTreeMap<String, u64>,
     pub items_used: BTreeMap<String, u64>,
     pub quests_accepted: u64,
     pub quests_dismissed: u64,
@@ -41,13 +43,14 @@ impl Counters {
     }
 
     /// The totals shown on the Stats page and by the Discord bot's `/stats` (uptime is separate).
-    pub fn totals(&self) -> [(&'static str, u64); 19] {
+    pub fn totals(&self) -> [(&'static str, u64); 20] {
         [
             ("Biomes seen", self.biomes.values().sum()),
             ("Merchants", self.merchants.values().sum()),
             ("Auras rolled", self.auras),
             ("Fish caught", self.fish_caught),
             ("Sell trips", self.fish_sell_trips),
+            ("Bought from Captain Flarg", self.fishing_shop_bought.values().sum()),
             ("Items used", self.items_used.values().sum()),
             ("Quests accepted", self.quests_accepted),
             ("Quests dismissed", self.quests_dismissed),
@@ -90,6 +93,7 @@ pub enum Stat<'a> {
     Aura(&'a str),
     FishCaught(u64),
     FishSellTrip,
+    FishingShopBought(&'a str, u64),
     ItemUsed(&'a str, u64),
     QuestAccepted,
     QuestDismissed,
@@ -135,6 +139,7 @@ impl Stats {
                 }
                 Stat::FishCaught(n) => c.fish_caught += n,
                 Stat::FishSellTrip => c.fish_sell_trips += 1,
+                Stat::FishingShopBought(i, n) => Counters::bump(&mut c.fishing_shop_bought, i, *n),
                 Stat::ItemUsed(i, n) => Counters::bump(&mut c.items_used, i, *n),
                 Stat::QuestAccepted => c.quests_accepted += 1,
                 Stat::QuestDismissed => c.quests_dismissed += 1,

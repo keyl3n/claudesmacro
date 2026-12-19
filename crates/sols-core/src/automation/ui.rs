@@ -28,6 +28,7 @@ pub fn reset_character(ctx: &mut Ctx) -> Step {
         ctx.log("A merchant window was left open; closing it before resetting");
         ctx.critical(super::merchant::close_leftover_window)?;
     }
+    super::fishing_shop::close_leftover(ctx)?;
     ctx.status("Resetting character");
     ctx.critical(|ctx| {
         // If the chat box has the keyboard (someone clicked into it), Esc would only release it,

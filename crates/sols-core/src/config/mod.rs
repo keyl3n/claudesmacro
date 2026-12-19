@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 pub use calibration::Calibration;
 
-use crate::data::{biomes, daily_quests, merchants, quests};
+use crate::data::{biomes, daily_quests, fishing_shop, merchants, quests};
 
 /// Who to mention in a Discord message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -533,6 +533,56 @@ impl Default for LimboConfig {
     }
 }
 
+/// What to buy of one item at Captain Flarg's Fishing Shop.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct DailyBuyRule {
+    pub buy: bool,
+    pub per_day: u32,
+}
+
+/// Buying at Captain Flarg's Fishing Shop with Fish Points, once a day (see
+/// `automation::fishing_shop`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct FishingShopConfig {
+    pub enabled: bool,
+    /// Post what was bought to the webhook.
+    pub webhook_summary: bool,
+    /// Attach a screenshot of the shop to that message.
+    pub screenshot: bool,
+    /// Item -> rule (every item the shop sells).
+    pub items: BTreeMap<String, DailyBuyRule>,
+}
+
+impl Default for FishingShopConfig {
+    fn default() -> Self {
+        let mut c = Self { enabled: false, webhook_summary: true, screenshot: false, items: BTreeMap::new() };
+        c.normalize();
+        c
+    }
+}
+
+impl FishingShopConfig {
+    /// One rule per item the shop sells (and nothing else), with an amount the shop can sell.
+    fn normalize(&mut self) {
+        self.items.retain(|name, _| fishing_shop::lookup(name).is_some());
+        for i in fishing_shop::ITEMS {
+            let rule = self.items.entry(i.name.to_string()).or_default();
+            rule.per_day = if rule.per_day == 0 { i.default_per_day() } else { rule.per_day.min(i.max_per_day()) };
+        }
+    }
+
+    /// How many of `item` to buy per day (0 = not ticked).
+    pub fn per_day(&self, item: &fishing_shop::FishingShopItem) -> u32 {
+        self.items.get(item.name).filter(|r| r.buy).map_or(0, |r| r.per_day.min(item.max_per_day()))
+    }
+
+    pub fn wants_to_buy(&self) -> bool {
+        fishing_shop::ITEMS.iter().any(|i| self.per_day(i) > 0)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct FishingConfig {
@@ -552,6 +602,8 @@ pub struct FishingConfig {
     pub bite_timeout_s: u32,
     /// Seconds without a bite before resetting and walking back.
     pub pathing_failsafe_s: u32,
+    /// Buy items from Captain Flarg with the Fish Points from selling.
+    pub auto_buy: FishingShopConfig,
 }
 
 impl Default for FishingConfig {
@@ -566,6 +618,7 @@ impl Default for FishingConfig {
             reel_max_s: 20.0,
             bite_timeout_s: 31,
             pathing_failsafe_s: 61,
+            auto_buy: FishingShopConfig::default(),
         }
     }
 }
@@ -942,6 +995,7 @@ impl Config {
         }
         // Drop settings for biomes that are no longer in the table (e.g. removed entries).
         self.biomes.per_biome.retain(|name, _| biomes::BIOMES.iter().any(|b| b.name == name.as_str()));
+        self.drop_limbo_biome();
         for b in biomes::BIOMES {
             self.biomes
                 .per_biome
@@ -952,6 +1006,7 @@ impl Config {
             self.merchants.rules.entry(m.name.to_string()).or_default();
         }
         self.merchants.auto_buy.normalize();
+        self.fishing.auto_buy.normalize();
         for q in quests::QUEST_TYPES {
             self.quest_board.actions.entry(q.id.to_string()).or_insert(q.default_action);
             self.quest_board.allowed_tiers.entry(q.id.to_string()).or_default();
@@ -961,6 +1016,23 @@ impl Config {
         }
         for (slot, _) in PATH_SLOTS {
             self.paths.slots.entry(slot.to_string()).or_insert_with(|| slot.to_string());
+        }
+    }
+
+    /// Up to v1.0.2 Limbo could be picked wherever a biome is chosen. It's never the biome, so those
+    /// entries did nothing; take them out of the lists.
+    fn drop_limbo_biome(&mut self) {
+        for list in [&mut self.biomes.rare_biomes, &mut self.limbo.exit_biomes, &mut self.auto_roll.off_in_biomes] {
+            list.retain(|b| !biomes::is_limbo(b));
+        }
+        self.items.biome_items.retain(|s| !biomes::is_limbo(&s.biome));
+        for r in &mut self.items.interval_rules {
+            let before = r.only_in_biomes.len();
+            r.only_in_biomes.retain(|b| !biomes::is_limbo(b));
+            if before > 0 && r.only_in_biomes.is_empty() {
+                // An empty list means any biome: switch the rule off instead of letting it start.
+                r.enabled = false;
+            }
         }
     }
 
@@ -1006,6 +1078,9 @@ impl Config {
         let ab = &self.merchants.auto_buy;
         if ab.enabled && !merchants::MERCHANTS.iter().any(|m| ab.wants_visit(m.name)) {
             out.push("Merchants: automatic purchasing is on, but no item is ticked to buy or exchange.".into());
+        }
+        if self.fishing.auto_buy.enabled && !self.fishing.auto_buy.wants_to_buy() {
+            out.push("Fishing: buying from Captain Flarg is on, but no item is ticked.".into());
         }
         if self.bot.enabled && self.bot.token.trim().is_empty() {
             out.push("Discord bot: paste the bot token (or turn the bot off).".into());
@@ -1075,6 +1150,32 @@ mod tests {
         let mut again = d.clone();
         again.normalize();
         assert_eq!(again, d);
+    }
+
+    #[test]
+    fn fishing_shop_has_one_rule_per_item() {
+        let mut cfg: Config = serde_json::from_str(
+            r#"{"fishing":{"casts_before_sell":180,"auto_buy":{"enabled":true,"items":{
+            "Potion of Bound":{"buy":true,"per_day":9},"Lucky Potion":{"buy":true,"per_day":2500},
+            "Warp Potion":{"buy":true},"Old Boot":{"buy":true}}}}}"#,
+        )
+        .unwrap();
+        cfg.normalize();
+        assert_eq!(cfg.fishing.casts_before_sell, 180);
+        let shop = &cfg.fishing.auto_buy;
+        assert_eq!(shop.items.len(), fishing_shop::ITEMS.len());
+        assert!(!shop.items.contains_key("Old Boot"));
+        let per_day = |name: &str| shop.per_day(fishing_shop::lookup(name).unwrap());
+        // Never more than the daily stock; items without one take any amount.
+        assert_eq!((per_day("Potion of Bound"), per_day("Lucky Potion"), per_day("Warp Potion")), (2, 2500, 1));
+        assert_eq!(per_day("Heavenly Potion"), 0);
+        // Off with nothing ticked by default, and saying so when it's turned on that way.
+        let mut d = Config::first_run();
+        assert!(!d.fishing.auto_buy.enabled && !d.fishing.auto_buy.wants_to_buy());
+        d.fishing.auto_buy.enabled = true;
+        assert!(d.validate().iter().any(|w| w.contains("Captain Flarg")));
+        d.fishing.auto_buy.items.get_mut("Icicle").unwrap().buy = true;
+        assert!(d.validate().is_empty(), "{:?}", d.validate());
     }
 
     #[test]
@@ -1160,6 +1261,28 @@ mod tests {
         assert!(!cfg.biomes.per_biome.contains_key("The Truth"));
         assert!(cfg.biomes.per_biome.contains_key("Windy"));
         assert!(crate::data::biomes::lookup("The Truth").is_none());
+    }
+
+    #[test]
+    fn limbo_is_dropped_from_the_biome_lists() {
+        let mut cfg: Config = serde_json::from_str(
+            r#"{"biomes":{"rare_biomes":["Glitched","Limbo"],"per_biome":{"Limbo":{"notify_start":true}}},
+            "limbo":{"exit_biomes":["Limbo","Glitched"]},"auto_roll":{"off_in_biomes":["Limbo"]},
+            "items":{"biome_items":[{"biome":"Limbo"},{"biome":"Hell"}],"interval_rules":[
+                {"item":"A","only_in_biomes":["Limbo"]},{"item":"B","only_in_biomes":["Limbo","Hell"]},{"item":"C"}]}}"#,
+        )
+        .unwrap();
+        cfg.normalize();
+        assert!(!cfg.biomes.per_biome.contains_key("Limbo"));
+        assert_eq!(cfg.biomes.rare_biomes, ["Glitched"]);
+        assert_eq!(cfg.limbo.exit_biomes, ["Glitched"]);
+        assert!(cfg.auto_roll.off_in_biomes.is_empty());
+        assert_eq!(cfg.items.biome_items.iter().map(|s| s.biome.as_str()).collect::<Vec<_>>(), ["Hell"]);
+        let rules: Vec<_> = cfg.items.interval_rules.iter().map(|r| (r.enabled, r.only_in_biomes.len())).collect();
+        // "Only in Limbo" never ran, and must not turn into "in any biome".
+        assert_eq!(rules, [(false, 0), (true, 1), (true, 0)]);
+        // Limbo mode isn't touched.
+        assert_eq!(cfg.limbo.reenter_delay_s, 3);
     }
 
     #[test]

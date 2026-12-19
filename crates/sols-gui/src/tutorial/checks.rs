@@ -1,7 +1,7 @@
 //! The tutorial's "Your setup" list: what is already set up for the feature a step explains. Uses
 //! the saved settings, because unsaved ones don't do anything yet.
 
-use sols_core::automation::{auto_roll, crafting, dailies, fishing, merchant, paths, quest_board, ui};
+use sols_core::automation::{auto_roll, crafting, dailies, fishing, fishing_shop, merchant, paths, quest_board, ui};
 use sols_core::config::{Config, IdleActivity, MerchantSource};
 use sols_core::discord::bot::BotStatus;
 use sols_core::engine::SharedState;
@@ -153,6 +153,7 @@ pub fn positions(app: &App, _: &SharedState) -> Vec<Check> {
         ("Using items", ui::ITEM_REQUIRED),
         ("Fishing", fishing::REQUIRED),
         ("Selling fish", fishing::SELL_REQUIRED),
+        ("Buying from Captain Flarg", fishing_shop::REQUIRED),
         ("Buying from merchants", merchant::REQUIRED),
         ("Daily quests", dailies::CLAIM_REQUIRED),
         ("Daily login reward", dailies::DAILY_REWARD_REQUIRED),
@@ -177,6 +178,17 @@ pub fn fishing(app: &App, _: &SharedState) -> Vec<Check> {
         out.push(path(&cfg, "fishing_sell", "Captain Flarg"));
     }
     out
+}
+
+pub fn fishing_shop(app: &App, _: &SharedState) -> Vec<Check> {
+    let cfg = app.engine.config();
+    let shop = &cfg.fishing.auto_buy;
+    vec![
+        check(shop.enabled, "Buying is turned on", "Buying is turned off"),
+        check(shop.wants_to_buy(), "You ticked something to buy", "Nothing is ticked yet"),
+        places(&cfg, "Buying", fishing_shop::REQUIRED),
+        path(&cfg, "fishing_sell", "Captain Flarg"),
+    ]
 }
 
 pub fn limbo(app: &App, _: &SharedState) -> Vec<Check> {

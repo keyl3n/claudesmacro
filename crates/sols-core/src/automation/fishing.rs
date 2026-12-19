@@ -22,7 +22,7 @@ use crate::tracking::stats::Stat;
 
 use super::ctx::{Abort, Ctx, Step, fail};
 use super::fishing_vision::{self as vision, Dialog};
-use super::{paths, ui};
+use super::{fishing_shop, paths, ui};
 
 #[derive(Default)]
 pub struct FishingState {
@@ -156,8 +156,10 @@ fn minigame_open(at: &Spots) -> bool {
 
 /// Put away what a cast left on screen, before a task that needs the screen: close the result
 /// window, and reel in a line that is still out. A fish biting during the task would open the
-/// minigame and then the result window on top of whatever the task has open.
+/// minigame and then the result window on top of whatever the task has open. Also closes the Fishing
+/// Shop when this task took over in the middle of a sale.
 pub fn clear_screen(ctx: &mut Ctx) -> Step {
+    fishing_shop::close_leftover(ctx)?;
     if !REQUIRED.iter().all(|k| ctx.has_key(k)) {
         return close_leftover_result(ctx).map(|_| ());
     }
@@ -644,7 +646,27 @@ pub fn cycle(ctx: &mut Ctx, st: &mut FishingState) -> Step<bool> {
     Ok(caught)
 }
 
-/// Reset, walk to Captain Flarg, sell, walk back.
+/// Walk from spawn to Captain Flarg and open his shop. Nothing here checks that it opened.
+pub(super) fn walk_to_shop(ctx: &mut Ctx) -> Step {
+    ui::prelude(ctx)?;
+    ctx.shared.state.write().in_limbo = false;
+    paths::play_named(ctx, "fishing_sell")?; // ends with E next to Flarg
+    ctx.sleep_ms(1000)?;
+    pick_shop_option(ctx)
+}
+
+/// Click through what Captain Flarg says, then his first option, which opens the shop.
+pub(super) fn pick_shop_option(ctx: &mut Ctx) -> Step {
+    ctx.click_key("fishing_flarg_dialogue_box")?;
+    ctx.sleep_ms(80)?;
+    ctx.click_key("fishing_flarg_dialogue_box")?;
+    ctx.sleep_ms(250)?;
+    ctx.shared.state.write().fishing_shop_open = true;
+    ctx.click_key("fishing_shop_open_button")?;
+    ctx.sleep_ms(900)
+}
+
+/// Reset, walk to Captain Flarg, sell, buy what's on today's list, walk back.
 pub fn sell_trip(ctx: &mut Ctx, st: &mut FishingState) -> Step {
     for k in SELL_REQUIRED {
         if !ctx.has_key(k) {
@@ -660,15 +682,7 @@ pub fn sell_trip(ctx: &mut Ctx, st: &mut FishingState) -> Step {
             false,
         );
     }
-    ui::prelude(ctx)?;
-    paths::play_named(ctx, "fishing_sell")?; // ends with E next to Flarg
-    ctx.sleep_ms(1000)?;
-    ctx.click_key("fishing_flarg_dialogue_box")?;
-    ctx.sleep_ms(80)?;
-    ctx.click_key("fishing_flarg_dialogue_box")?;
-    ctx.sleep_ms(250)?;
-    ctx.click_key("fishing_shop_open_button")?;
-    ctx.sleep_ms(900)?;
+    walk_to_shop(ctx)?;
     if ctx.has_key("fishing_shop_sell_tab") {
         ctx.click_key("fishing_shop_sell_tab")?;
         ctx.sleep_ms(500)?;
@@ -691,7 +705,9 @@ pub fn sell_trip(ctx: &mut Ctx, st: &mut FishingState) -> Step {
             continue;
         }
     }
+    fishing_shop::buy_while_open(ctx)?;
     ctx.click_key("fishing_shop_close_button")?;
+    ctx.shared.state.write().fishing_shop_open = false;
     ctx.sleep_ms(400)?;
     // Closing the shop ends the conversation, but if the shop never opened he is still talking.
     super::dialogue::close_if_open(ctx, "Captain Flarg")?;

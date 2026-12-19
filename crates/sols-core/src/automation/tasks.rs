@@ -9,8 +9,8 @@ use crate::events::SessionState;
 
 use super::ctx::{Abort, Ctx, Step, fail};
 use super::{
-    auto_roll, crafting, dailies, dialogue, fishing, items, limbo, merchant, paths, quest_board, relaunch,
-    storage_view, ui,
+    auto_roll, crafting, dailies, dialogue, fishing, fishing_shop, items, limbo, merchant, paths, quest_board,
+    relaunch, storage_view, ui,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -44,6 +44,8 @@ pub enum TaskKind {
     /// Claim and close the Daily Rewards window if it is open (after the daily reset).
     DailyReward,
     QuestBoard,
+    /// Walk to Captain Flarg and buy what's on today's list (see `automation::fishing_shop`).
+    FishingShop,
     Resonance {
         biome: String,
     },
@@ -134,6 +136,7 @@ impl TaskKind {
             TaskKind::Dailies
             | TaskKind::SeasonPass
             | TaskKind::QuestBoard
+            | TaskKind::FishingShop
             | TaskKind::Delivery { .. }
             | TaskKind::DailyQuest { .. }
             | TaskKind::Crafting
@@ -149,6 +152,7 @@ impl TaskKind {
             TaskKind::Dailies
                 | TaskKind::SeasonPass
                 | TaskKind::QuestBoard
+                | TaskKind::FishingShop
                 | TaskKind::Delivery { .. }
                 | TaskKind::DailyQuest { .. }
                 | TaskKind::Crafting
@@ -173,6 +177,7 @@ impl TaskKind {
             TaskKind::SeasonPass => "Claim season pass".into(),
             TaskKind::DailyReward => "Claim daily login reward".into(),
             TaskKind::QuestBoard => "Quest board".into(),
+            TaskKind::FishingShop => "Buy from Captain Flarg".into(),
             TaskKind::Resonance { biome } => format!("Resonance offering ({biome})"),
             TaskKind::Delivery { quest } => format!("Hand in {quest}"),
             TaskKind::Crafting => "Stella crafting".into(),
@@ -218,6 +223,7 @@ impl TaskKind {
             self,
             TaskKind::MerchantVisit { .. }
                 | TaskKind::QuestBoard
+                | TaskKind::FishingShop
                 | TaskKind::Resonance { .. }
                 | TaskKind::Delivery { .. }
                 | TaskKind::DailyQuest { .. }
@@ -235,6 +241,7 @@ impl TaskKind {
                 | TaskKind::LimboExit { .. }
                 | TaskKind::LimboEnter
                 | TaskKind::QuestBoard
+                | TaskKind::FishingShop
                 | TaskKind::Resonance { .. }
                 | TaskKind::Delivery { .. }
                 | TaskKind::DailyQuest { .. }
@@ -338,6 +345,7 @@ fn run_kind(ctx: &mut Ctx, kind: &TaskKind) -> Step {
         TaskKind::SeasonPass => dailies::claim_season_pass(ctx),
         TaskKind::DailyReward => dailies::claim_daily_reward(ctx),
         TaskKind::QuestBoard => quest_board::run(ctx),
+        TaskKind::FishingShop => fishing_shop::visit(ctx),
         TaskKind::CloseQuestBoard => {
             ctx.require_in_game()?;
             ctx.focus()?;

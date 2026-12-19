@@ -25,7 +25,7 @@ use parking_lot::{Mutex, RwLock};
 
 use crate::automation::fishing::{self, FishingState};
 use crate::automation::tasks::{self, QueuedTask, TaskKind, TaskUpdate};
-use crate::automation::{Abort, Control, Ctx, RunState, merchant_ocr};
+use crate::automation::{Abort, Control, Ctx, RunState, fishing_shop, merchant_ocr};
 use crate::config::calibration::{self, CalKind, Rect};
 use crate::config::{Config, IdleActivity, MerchantSource as CfgMerchantSource, Ping, settings};
 use crate::data::{auras, biomes};
@@ -103,6 +103,9 @@ pub struct SharedState {
     /// A merchant's shop / Item Exchanger is open (a visit was stopped halfway); the next character
     /// reset closes it first.
     pub merchant_window_open: bool,
+    /// Captain Flarg's shop may be open (a sale or a purchase didn't get to close it); the next task
+    /// or character reset closes it first.
+    pub fishing_shop_open: bool,
     /// When each merchant was last visited (talked to), so one arrival gets one visit.
     pub merchant_visits: HashMap<String, Instant>,
     pub unmatched_assets: VecDeque<String>,
@@ -1343,6 +1346,9 @@ const DAILY_REWARD_AFTER_RESET: [Duration; 3] =
     [Duration::from_secs(20), Duration::from_secs(120), Duration::from_secs(300)];
 /// The window can also open on joining a server; checked this long after starting or rejoining.
 const DAILY_REWARD_AFTER_JOIN: Duration = Duration::from_secs(20);
+/// When a trip to the Fishing Shop didn't get everything on today's list, the next one is this long
+/// after it.
+const FISHING_SHOP_RETRY: Duration = Duration::from_secs(60 * 60);
 
 impl Scheduler {
     fn new() -> Self {
@@ -1366,6 +1372,7 @@ impl Scheduler {
         self.due.insert("season_pass".into(), now + Duration::from_secs(120));
         self.due.insert("quest_board".into(), now + Duration::from_secs(180));
         self.due.insert("auto_roll".into(), now + Duration::from_secs(10));
+        self.due.insert("fishing_shop".into(), now + Duration::from_secs(300));
         self.daily_reward_checks.push(now + DAILY_REWARD_AFTER_JOIN);
         for i in 0..cfg.items.interval_rules.len() {
             if let Some((item, nth)) = cfg.items.interval_ref(i) {
@@ -1435,6 +1442,15 @@ impl Scheduler {
                 &mut self.due,
             );
         }
+        // Once a day, so there's usually nothing to do. A new day (new stock) is noticed within a minute.
+        let shop_due = self.due.entry("fishing_shop".into()).or_insert(now + Duration::from_secs(5));
+        if now >= *shop_due {
+            let go = fishing_shop::due_now(&cfg.fishing.auto_buy);
+            *shop_due = now + if go { FISHING_SHOP_RETRY } else { Duration::from_secs(60) };
+            if go {
+                out.push(TaskKind::FishingShop);
+            }
+        }
         // Each craft job has its own interval; the ones due now go in one task (one trip).
         let mut craft_due = Vec::new();
         if cfg.crafting.enabled {
@@ -1470,6 +1486,7 @@ impl Scheduler {
                 return;
             }
             TaskKind::QuestBoard => "quest_board".into(),
+            TaskKind::FishingShop => "fishing_shop".into(),
             TaskKind::AutoRollCheck => "auto_roll".into(),
             TaskKind::IntervalItem { item, nth } => item_key(item, *nth),
             TaskKind::CraftDue { jobs } => {

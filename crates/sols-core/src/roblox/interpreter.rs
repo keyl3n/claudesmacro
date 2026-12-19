@@ -4,6 +4,7 @@
 //! - The RPC repeats; only changes matter.
 //! - In the main menu the RPC always reports NORMAL, so biomes are only tracked while in game.
 //! - A biome ends when a different biome is reported.
+//! - Limbo isn't a biome: if it's ever reported as one, the biome stays what it was.
 //! - Right after a join the RPC goes `Equipped _None_` -> saved aura and reports the current biome;
 //!   changes inside the seeding window are flagged so they are not announced as rolls/spawns.
 
@@ -100,7 +101,7 @@ impl LogInterpreter {
                     }
                 }
                 if self.session == SessionState::InGame
-                    && let Some(raw) = biome
+                    && let Some(raw) = biome.filter(|b| !biomes::is_limbo(b))
                 {
                     let name = biomes::canonical_name(&raw);
                     let same = self.biome.as_ref().map(|(b, _)| *b == name).unwrap_or(false);
@@ -188,6 +189,20 @@ mod tests {
             matches!(&ev[..], [GameEvent::BiomeEnded { biome, .. }, GameEvent::BiomeStarted { biome: b2, at_join: false, .. }] if biome == "Windy" && b2 == "Glitched")
         );
         assert_eq!(i.current_biome().map(|(b, _)| b), Some("Glitched"));
+    }
+
+    #[test]
+    fn limbo_is_not_taken_for_a_biome() {
+        let mut i = LogInterpreter::new(15);
+        i.feed(Joining { job_id: "j".into() }, t(0));
+        i.feed(rpc("WINDY", "Equipped \"Eden\""), t(20));
+        for name in ["LIMBO", "THE LIMBO"] {
+            assert!(i.feed(rpc(name, "Equipped \"Eden\""), t(100)).is_empty());
+            assert_eq!(i.current_biome(), Some(("Windy", t(20))));
+        }
+        // The aura in the same report still counts.
+        let ev = i.feed(rpc("LIMBO", "Equipped \"Gaze\""), t(110));
+        assert!(matches!(ev[..], [GameEvent::AuraChanged { seeding: false, .. }]));
     }
 
     #[test]

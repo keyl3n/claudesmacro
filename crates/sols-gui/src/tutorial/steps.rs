@@ -349,7 +349,9 @@ pub const CHAPTERS: &[Chapter] = &[
                     Bullet("**Stay put (anti-AFK)**: your character stands still and keeps rolling."),
                     Bullet("**Fishing**: catches and sells fish."),
                     Bullet("**Limbo**: waits in Limbo and comes out for the biomes you choose."),
-                    Text("The next two steps explain fishing and Limbo. Not using them? Press **Skip chapter**."),
+                    Text(
+                        "The next steps explain fishing, spending Fish Points, and Limbo. Not using them? Press **Skip chapter**.",
+                    ),
                 ],
                 checks: NO_CHECKS,
             },
@@ -372,6 +374,25 @@ pub const CHAPTERS: &[Chapter] = &[
                     ),
                 ],
                 checks: checks::fishing,
+            },
+            Step {
+                title: "Spend your Fish Points",
+                section: Section::Fishing,
+                spots: &[Spot::FishingShop],
+                body: &[
+                    Text(
+                        "Captain Flarg sells potions and other items for the Fish Points you get for your fish. The \
+                         macro can buy from him every day.",
+                    ),
+                    Numbered("Tick **Buy the items ticked below every day**."),
+                    Numbered("Tick what to buy and set how many per day."),
+                    Numbered("Save, then try it with **Buy now** while Roblox is open. This spends your points."),
+                    Text(
+                        "The last three items have a daily stock. They're bought first, and the macro saves your \
+                         points for them.",
+                    ),
+                ],
+                checks: checks::fishing_shop,
             },
             Step {
                 title: "Limbo",

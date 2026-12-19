@@ -133,7 +133,8 @@ fn inside(ctx: &mut Ctx, w: &Window, search: &str) -> Step {
     ctx.sleep_ms(300)?;
     set_search(ctx, w, search)?;
     ctx.sleep_ms(500)?;
-    scroll_to_top(ctx, w)?;
+    let list = ctx.region(w.list)?;
+    scroll_to_end(ctx, list, true, w.name)?;
     // Off the list (no hover tooltip in the picture), onto the game world right of the window.
     let c = ctx.client()?;
     input::smooth_move_to(c.x + c.w * 92 / 100, c.y + c.h / 2, 6, Duration::from_millis(100));
@@ -275,9 +276,9 @@ fn grab(r: Rect) -> Step<Frame> {
     capture::grab(r).ok_or_else(|| Abort::Failed("screen capture failed".into()))
 }
 
-/// Wheel up over the list in bursts until a burst no longer moves it (see the module docs).
-fn scroll_to_top(ctx: &mut Ctx, w: &Window) -> Step {
-    let r = ctx.region(w.list)?;
+/// Wheel up (or down) over the list at `r` in bursts until a burst no longer moves it (see the
+/// module docs).
+pub(super) fn scroll_to_end(ctx: &mut Ctx, r: Rect, up: bool, name: &str) -> Step {
     let (cx, cy) = r.center();
     input::smooth_move_to(cx, cy, 6, Duration::from_millis(100));
     ctx.sleep_ms(400)?;
@@ -286,7 +287,7 @@ fn scroll_to_top(ctx: &mut Ctx, w: &Window) -> Step {
     let mut prev = grab(r)?;
     let threshold = moved_threshold(changed_share(&a, &prev));
     for _ in 0..MAX_BURSTS {
-        ctx.scroll(BURST, 30)?;
+        ctx.scroll(if up { BURST } else { -BURST }, 30)?;
         ctx.sleep_ms(250)?;
         let cur = grab(r)?;
         let moved = changed_share(&prev, &cur) >= threshold;
@@ -295,7 +296,8 @@ fn scroll_to_top(ctx: &mut Ctx, w: &Window) -> Step {
             return Ok(());
         }
     }
-    ctx.warn(format!("The {} list still moved after {MAX_BURSTS} wheel bursts; it may not be at the top", w.name));
+    let end = if up { "top" } else { "bottom" };
+    ctx.warn(format!("The {name} list still moved after {MAX_BURSTS} wheel bursts; it may not be at the {end}"));
     Ok(())
 }
 

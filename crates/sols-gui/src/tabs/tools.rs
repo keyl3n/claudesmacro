@@ -259,6 +259,7 @@ pub fn stats(app: &mut App, ui: &mut Ui) {
     map_list(ui, "Merchants", &c.merchants);
     map_list(ui, "Auras", &c.auras_by_name);
     map_list(ui, "Items used", &c.items_used);
+    map_list(ui, "Bought from Captain Flarg", &c.fishing_shop_bought);
     ui.add_space(8.0);
     if ui.button("Reset lifetime stats").clicked() {
         app.engine.reset_stats();

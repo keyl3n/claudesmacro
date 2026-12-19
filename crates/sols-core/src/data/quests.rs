@@ -227,7 +227,7 @@ fn known_names() -> &'static Vec<String> {
             v.push(format!("Resonance of {w}"));
         }
         for b in crate::data::biomes::BIOMES {
-            if !matches!(b.name, "Normal" | "Limbo") {
+            if b.name != "Normal" {
                 v.push(format!("{} Breakthrough", b.name));
             }
         }

@@ -135,6 +135,7 @@ pub fn relaunch(ctx: &mut Ctx, reason: &str) -> Step {
         {
             let mut st = ctx.shared.state.write();
             st.in_limbo = false;
+            st.fishing_shop_open = false;
         }
         let launch_time = SystemTime::now() - Duration::from_secs(1);
         let timeout = Duration::from_secs(ctx.cfg.relaunch.process_timeout_s.max(20) as u64);

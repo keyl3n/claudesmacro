@@ -9,6 +9,7 @@ pub mod ctx;
 pub mod dailies;
 pub mod dialogue;
 pub mod fishing;
+pub mod fishing_shop;
 pub mod fishing_vision;
 pub mod items;
 pub mod limbo;
