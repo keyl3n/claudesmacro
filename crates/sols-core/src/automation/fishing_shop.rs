@@ -7,7 +7,8 @@
 //!
 //! Everything is checked on screen before points are spent: the left side has to name the item, the
 //! Confirm Purchase window has to show its known price for one, and then the right total for the
-//! amount. Afterwards the points have to have gone down by that total.
+//! amount. Only the buy button taking the click and the points going down by exactly that total
+//! count as a purchase.
 //!
 //! What it looks like (1920x1080, Roblox windowed): `tests/fixtures/fishing/shop_*.png`. The items
 //! are cards in rows of 4, two rows at a time. Clicking one shows it on the left, with a Purchase
@@ -22,15 +23,17 @@ use serde::{Deserialize, Serialize};
 use crate::config::FishingShopConfig;
 use crate::config::calibration::{Rect, key_info};
 use crate::data::fishing_shop::{self as shop, COLUMNS, FishingShopItem, ITEMS, MAX_PER_PURCHASE};
-use crate::data::merchants::first_number;
+use crate::platform::capture::Frame;
 use crate::platform::fuzzy;
 use crate::platform::ocr::OcrOptions;
+use crate::roblox::links;
 use crate::tracking::stats::Stat;
-use crate::util::{atomic_write, data_dir, data_subdir, group_thousands};
+use crate::util::{atomic_write, data_dir, group_thousands};
 
 use super::ctx::{Abort, Ctx, Step, fail};
+use super::game_digits::{self, Ink};
 use super::merchant::ocr_text;
-use super::{dialogue, fishing, storage_view, ui};
+use super::{TaskKind, dialogue, fishing, storage_view, ui};
 
 /// Calibration entries buying can't run without.
 pub const REQUIRED: &[&str] = &[
@@ -56,6 +59,9 @@ const PURCHASE: &str = "fishing_shop_sell_all_button";
 /// Trips made for shopping alone per day, at most: something that goes wrong every time shouldn't
 /// keep the macro walking to Captain Flarg.
 const MAX_TRIPS: u32 = 4;
+/// Rejoins per day because of a buy button that stopped working, at most. Once is enough, unless you break
+/// it again by hand.
+const MAX_REJOINS: u32 = 2;
 /// Walks per trip, at most: the walk to Captain Flarg sometimes gets stuck below his platform.
 const WALKS: u32 = 3;
 /// The shop counts as reset this long after 00:00 UTC, in case the PC's clock is a little ahead: the
@@ -64,6 +70,8 @@ const RESET_MARGIN_MIN: i64 = 3;
 
 /// The Fish Points blue (#50DAFF), also matching its dimmed version behind Confirm Purchase.
 const BLUE: Option<([u8; 3], u8)> = Some(([80, 218, 255], 110));
+/// The buy button's blue while it isn't dimmed. It goes dark for half a second when it takes a click.
+const BUTTON_BLUE: ([u8; 3], u8) = ([80, 218, 255], 40);
 const WHITE: Option<([u8; 3], u8)> = Some(([255, 255, 255], 55));
 
 const fn read(scale: u32, color_mask: Option<([u8; 3], u8)>) -> OcrOptions {
@@ -76,6 +84,8 @@ const LIMIT_READS: &[OcrOptions] = &[read(2, None), read(3, None), read(4, None)
 /// Prices and points. A single read can be wrong ("goo" for 900, "4000" for 2,000).
 const NUMBER_READS: &[OcrOptions] =
     &[read(2, None), read(3, None), read(4, None), read(2, BLUE), read(3, BLUE), read(4, BLUE)];
+/// How many of [`NUMBER_READS`], from the start, are without a color filter.
+const PLAIN_READS: usize = 3;
 
 // ---------------------------------------------------------------------------------------------
 // What was bought today
@@ -94,6 +104,8 @@ struct Day {
     out_of_points: bool,
     /// Trips made for shopping alone.
     trips: u32,
+    /// Rejoins because the buy button stopped working.
+    rejoins: u32,
 }
 
 fn today() -> String {
@@ -180,6 +192,12 @@ fn trip(ctx: &mut Ctx) -> Step {
     if let Err(e) = ctx.shared.ocr.status() {
         return fail(format!("the prices are read with OCR, which isn't working ({e})"));
     }
+    // A shop window from before would pass for the one opened after the walk, but the game doesn't sell
+    // anything once the character has left Captain Flarg.
+    ctx.focus()?;
+    if is_open(ctx)? {
+        ctx.critical(close)?;
+    }
     for walk in 1.. {
         ctx.status("Walking to Captain Flarg's shop");
         fishing::walk_to_shop(ctx)?;
@@ -187,7 +205,7 @@ fn trip(ctx: &mut Ctx) -> Step {
             break;
         }
         if walk == WALKS {
-            let shot = save_shot(ctx, "not-open");
+            let shot = ctx.save_shot("fishing-shop", "not-open");
             return fail(format!(
                 "the Fishing Shop didn't open after {WALKS} walks to Captain Flarg. Check the 'fishing_sell' path \
                  (Paths page).{shot}"
@@ -209,6 +227,7 @@ fn trip(ctx: &mut Ctx) -> Step {
 pub fn buy_while_open(ctx: &mut Ctx) -> Step {
     let cfg = ctx.cfg.fishing.auto_buy.clone();
     if !cfg.enabled
+        || ctx.shared.state.read().fishing_shop_stuck
         || wanted(&cfg, &load(), false).is_empty()
         || !REQUIRED.iter().all(|k| ctx.has_key(k))
         || ctx.shared.ocr.status().is_err()
@@ -269,7 +288,24 @@ fn says(reads: &[String], title: &str) -> bool {
 }
 
 fn numbers(reads: &[String]) -> impl Iterator<Item = u64> {
-    reads.iter().filter_map(|r| first_number(r))
+    reads.iter().filter_map(|r| shop::parse_points(r))
+}
+
+/// The number the [`NUMBER_READS`] agree on. The color filter makes a 6 look like an 8 and a 3 like a
+/// 9 (33,635 was read as 33,835 by all three filtered reads), so it's only asked when the plain reads
+/// don't settle it.
+fn number(reads: &[String]) -> Option<u64> {
+    let plain = &reads[..PLAIN_READS.min(reads.len())];
+    shop::agreed(numbers(plain)).or_else(|| shop::agreed(numbers(reads)))
+}
+
+/// Your Fish Points in one look; see [`read_points`].
+fn look_at_points(ctx: &mut Ctx) -> Step<Option<u64>> {
+    let r = ctx.region("fishing_shop_points_region")?;
+    let Some(f) = ctx.grab(r) else { return fail("screen capture failed") };
+    // OCR only helps where the digits are too small to tell apart by their shapes.
+    Ok(game_digits::read_number(&f, Ink::Blue)
+        .or_else(|| number(&NUMBER_READS.iter().map(|o| ocr_text(&ctx.shared.ocr, &f, *o)).collect::<Vec<_>>())))
 }
 
 /// Is the shop's window open (also behind Confirm Purchase)?
@@ -288,7 +324,7 @@ fn read_points(ctx: &mut Ctx) -> Step<Option<u64>> {
         if attempt > 0 {
             ctx.sleep_ms(300)?;
         }
-        let points = shop::agreed(numbers(&reads(ctx, "fishing_shop_points_region", NUMBER_READS)?));
+        let points = look_at_points(ctx)?;
         if points.is_some() {
             return Ok(points);
         }
@@ -363,17 +399,6 @@ pub fn close_leftover(ctx: &mut Ctx) -> Step {
     ctx.critical(close)
 }
 
-/// Save a screenshot of Roblox to the logs folder; returns a note for the log line.
-fn save_shot(ctx: &mut Ctx, why: &str) -> String {
-    let Some(png) = ctx.screenshot_png() else { return String::new() };
-    let name = format!("fishing-shop-{}-{why}.png", chrono::Local::now().format("%Y%m%d-%H%M%S"));
-    let path = data_subdir("logs").join(name);
-    match std::fs::write(&path, png) {
-        Ok(()) => format!(" Screenshot: {}", path.display()),
-        Err(_) => String::new(),
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // The list of items
 
@@ -413,6 +438,25 @@ impl Slot {
         };
         (list.x + (93 + 182 * self.col as i32) * list.w / 731, list.y + y * list.h / 470)
     }
+
+    /// The part of the card that "[ Sold Out ]" is drawn over.
+    fn card(&self, list: Rect) -> Rect {
+        let ((x, y), (w, h)) = (self.center(list), (160 * list.w / 731, 100 * list.h / 470));
+        Rect::new(x - w / 2, y - h / 4, w, h)
+    }
+}
+
+/// Does the red "[ Sold Out ]" lie across this card? Such a card can't be selected.
+fn sold_out(card: &Frame) -> bool {
+    card.count_color([255, 80, 80], 40) as i32 * 60 > card.width() * card.height()
+}
+
+/// How looking for an item in the list went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Found {
+    Selected,
+    SoldOut,
+    Missing,
 }
 
 /// What is known about the list on this visit.
@@ -440,12 +484,21 @@ impl List {
     }
 
     /// Click `item`'s card, so the left side shows it.
-    fn select(&mut self, ctx: &mut Ctx, item: &'static FishingShopItem) -> Step<bool> {
-        if selected(ctx)? == Some(item) {
-            return Ok(true);
-        }
+    fn select(&mut self, ctx: &mut Ctx, item: &'static FishingShopItem) -> Step<Found> {
         let index = ITEMS.iter().position(|i| i == item).unwrap_or(0);
-        for slot in slots_from(index) {
+        let slots = slots_from(index);
+        if item.daily_stock.is_some() {
+            // An item that was just sold out stays on the left side, so its card is checked first.
+            self.scroll(ctx, slots[0].bottom)?;
+            let list = ctx.region("fishing_shop_items_region")?;
+            if ctx.grab(slots[0].card(list)).is_some_and(|f| sold_out(&f)) {
+                return Ok(Found::SoldOut);
+            }
+        }
+        if selected(ctx)? == Some(item) {
+            return Ok(Found::Selected);
+        }
+        for slot in slots {
             if self.seen.get(&slot).is_some_and(|s| *s != Some(item)) {
                 continue;
             }
@@ -461,12 +514,12 @@ impl List {
             }
             self.seen.insert(slot, shown);
             if shown == Some(item) {
-                return Ok(true);
+                return Ok(Found::Selected);
             }
         }
         // Look again from the start next time: a card may have been missed.
         self.seen.clear();
-        Ok(false)
+        Ok(Found::Missing)
     }
 }
 
@@ -484,6 +537,8 @@ enum Outcome {
     Bought(u32),
     SoldOut,
     OutOfPoints,
+    /// The shop doesn't sell anything right now. The other items would go the same way.
+    Refused,
     /// Something didn't look right (the log says what); leave this item for now.
     Skipped,
 }
@@ -514,6 +569,7 @@ fn buy_all(ctx: &mut Ctx, cfg: &FishingShopConfig, report: &mut Report) -> Step 
                     out_of_points = true;
                     break 'items;
                 }
+                Outcome::Refused => break 'items,
                 Outcome::Skipped => break,
             }
         }
@@ -533,7 +589,7 @@ fn buy_once(
     ctx.status(format!("Fishing Shop: buying {}", item.name));
     // After a purchase, what's left is known even if it can't be read.
     let Some(points) = read_points(ctx)?.or(report.points_left) else {
-        let shot = save_shot(ctx, "no-points");
+        let shot = ctx.save_shot("fishing-shop", "no-points");
         ctx.warn(format!(
             "Captain Flarg: couldn't read your Fish Points, so nothing is bought. That's normal with less than 10 \
              points.{shot}"
@@ -551,13 +607,17 @@ fn buy_once(
         ));
         return Ok(Outcome::OutOfPoints);
     }
-    if !list.select(ctx, item)? {
-        let shot = save_shot(ctx, "not-found");
-        ctx.warn(format!("Captain Flarg: couldn't find {} in the shop; skipping it.{shot}", item.name));
-        return Ok(Outcome::Skipped);
+    match list.select(ctx, item)? {
+        Found::Selected => {}
+        Found::SoldOut => return Ok(Outcome::SoldOut),
+        Found::Missing => {
+            let shot = ctx.save_shot("fishing-shop", "not-found");
+            ctx.warn(format!("Captain Flarg: couldn't find {} in the shop; skipping it.{shot}", item.name));
+            return Ok(Outcome::Skipped);
+        }
     }
     if !open_confirm(ctx)? {
-        let shot = save_shot(ctx, "no-confirm");
+        let shot = ctx.save_shot("fishing-shop", "no-confirm");
         if item.daily_stock.is_some() {
             ctx.log(format!("Captain Flarg: {} can't be purchased.{shot}", item.name));
             return Ok(Outcome::SoldOut);
@@ -565,25 +625,140 @@ fn buy_once(
         ctx.warn(format!("Captain Flarg: Purchase didn't open Confirm Purchase for {}; skipping it.{shot}", item.name));
         return Ok(Outcome::Skipped);
     }
-    let outcome = confirm(ctx, item, left.min(affordable).min(MAX_PER_PURCHASE), points);
-    if let Ok(Outcome::Bought(n)) = outcome {
-        record(ctx, item, n);
-        report.points_left = Some(points.saturating_sub(n as u64 * item.price));
-        match report.bought.last_mut() {
-            Some((last, total)) if *last == item => *total += n,
-            _ => report.bought.push((item, n)),
+    let pressed = confirm(ctx, item, left.min(affordable).min(MAX_PER_PURCHASE), points);
+    if matches!(pressed, Err(Abort::Stopped)) {
+        return Err(Abort::Stopped);
+    }
+    close_confirm(ctx)?;
+    let (n, reacted) = match pressed? {
+        Ok(pressed) => pressed,
+        Err(outcome) => return Ok(outcome),
+    };
+    let total = n as u64 * item.price;
+    // The points are easier to read without Confirm Purchase in front of the shop.
+    let now = read_points(ctx)?;
+    let readable = now.is_some() || is_open(ctx)?;
+    match proof(points, now, total, reacted) {
+        Proof::Bought if readable => {
+            record(ctx, item, n);
+            report.points_left = now.or(Some(points - total));
+            match report.bought.last_mut() {
+                Some((last, total)) if *last == item => *total += n,
+                _ => report.bought.push((item, n)),
+            }
+            Ok(Outcome::Bought(n))
+        }
+        Proof::Stuck => {
+            stuck(ctx);
+            Ok(Outcome::Refused)
+        }
+        Proof::Refused => {
+            let shot = ctx.save_shot("fishing-shop", "not-bought");
+            ctx.warn(format!(
+                "Captain Flarg didn't sell {n}x {}: you still have {}. Trying again on the next visit.{shot}",
+                item.name,
+                shop::points(points)
+            ));
+            Ok(Outcome::Refused)
+        }
+        _ => {
+            report.points_left = now;
+            let shot = ctx.save_shot("fishing-shop", "unclear");
+            ctx.warn(format!(
+                "Captain Flarg: can't tell whether {n}x {} was bought: your points ({}) went from {} to something other \
+                 than {}.{shot}",
+                item.name,
+                now.map_or("unreadable".into(), group_thousands),
+                group_thousands(points),
+                group_thousands(points - total)
+            ));
+            count_for_today(item, n);
+            Ok(Outcome::Skipped)
         }
     }
-    if !matches!(outcome, Err(Abort::Stopped)) {
-        close_confirm(ctx)?;
+}
+
+/// Whether to rejoin because of a buy button that stopped working; if not, what that means for you.
+/// `rejoins`: how many there were today.
+fn may_rejoin(cfg: &FishingShopConfig, has_link: bool, rejoins: u32) -> Result<(), String> {
+    let why_not = if !cfg.rejoin_when_stuck {
+        "The Fishing page has a setting to rejoin by itself.".to_string()
+    } else if !has_link {
+        "To rejoin by itself, the macro needs your private server link (General page).".to_string()
+    } else if rejoins >= MAX_REJOINS {
+        format!("The macro already rejoined {rejoins} times for this today.")
+    } else {
+        return Ok(());
+    };
+    Err(format!("Nothing is bought from him until then. {why_not}"))
+}
+
+/// The buy button doesn't take clicks anymore. A bug in the game does that after one click on a total
+/// above your points, and only joining again fixes it; there's no point in coming back before that.
+fn stuck(ctx: &mut Ctx) {
+    ctx.shared.state.write().fishing_shop_stuck = true;
+    let shot = ctx.save_shot("fishing-shop", "stuck");
+    let has_link = !links::deep_links(&ctx.cfg.general.private_server_link).is_empty();
+    let rejoin = may_rejoin(&ctx.cfg.fishing.auto_buy, has_link, load().rejoins);
+    let next = rejoin.as_ref().err().map_or("Rejoining now to buy the rest.", String::as_str);
+    let text = format!(
+        "Captain Flarg's buy button doesn't react to clicks. That's a bug in the game: it happens after trying to buy \
+         something you can't afford, and lasts until you rejoin. {next}"
+    );
+    ctx.warn(format!("{text}{shot}"));
+    if ctx.manual {
+        ctx.shared.notice(text.as_str());
     }
-    outcome
+    if ctx.cfg.fishing.auto_buy.webhook_summary {
+        ctx.webhook_status("Can't buy from Captain Flarg", &text, crate::discord::messages::STATUS_RED, false);
+    }
+    if rejoin.is_ok() {
+        update(|d| d.rejoins += 1);
+        ctx.shared.state.write().shop_after_rejoin = Some(ctx.manual);
+        let reason = "Captain Flarg's buy button stopped working".to_string();
+        ctx.shared.queue_task(TaskKind::Relaunch { reason }, ctx.manual);
+    }
+}
+
+/// What came of pressing the buy button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Proof {
+    Bought,
+    /// The button took the click, but nothing was sold.
+    Refused,
+    /// The button didn't take the click.
+    Stuck,
+    Unclear,
+}
+
+/// `before`: the points before the buy button was pressed, `now`: after it (`None` = unreadable),
+/// `reacted`: whether the button took the click (`None` = can't tell).
+fn proof(before: u64, now: Option<u64>, total: u64, reacted: Option<bool>) -> Proof {
+    let expected = before.saturating_sub(total);
+    // A single digit can't be read, but it isn't the number from before either.
+    let paid = now.map_or(expected < 10, |n| n == expected);
+    match reacted {
+        // Both at once can't be, so one of them was misread.
+        Some(false) if paid => Proof::Unclear,
+        Some(false) => Proof::Stuck,
+        _ if paid => Proof::Bought,
+        _ if now == Some(before) => Proof::Refused,
+        _ => Proof::Unclear,
+    }
 }
 
 /// Keep a purchase, so it isn't made again today.
 fn record(ctx: &Ctx, item: &FishingShopItem, n: u32) {
     update(|d| *d.bought.entry(item.name.to_string()).or_default() += n);
     ctx.stat(Stat::FishingShopBought(item.name, n as u64));
+}
+
+/// Count something that may have been bought towards today's number, so the points aren't spent twice.
+/// The shop itself keeps count of the items with a daily stock.
+fn count_for_today(item: &FishingShopItem, n: u32) {
+    if item.daily_stock.is_none() {
+        update(|d| *d.bought.entry(item.name.to_string()).or_default() += n);
+    }
 }
 
 /// Press Purchase and wait for the Confirm Purchase window.
@@ -615,16 +790,26 @@ fn close_confirm(ctx: &mut Ctx) -> Step {
 
 /// Whether the total on the buy button is `points`; if not, what was read instead (for the log).
 fn costs(ctx: &mut Ctx, points: u64) -> Step<Result<(), String>> {
-    let mut seen = Vec::new();
+    let button = ctx.region("fishing_purchase_button")?;
+    let mut seen = String::new();
     // The number may still be changing after the amount was typed.
     for _ in 0..3 {
-        seen = reads(ctx, "fishing_purchase_button", NUMBER_READS)?;
-        if numbers(&seen).any(|n| n == points) {
-            return Ok(Ok(()));
+        let Some(f) = ctx.grab(button) else { return fail("screen capture failed") };
+        if let Some(n) = game_digits::read_number(&f, Ink::Blue) {
+            if n == points {
+                return Ok(Ok(()));
+            }
+            seen = group_thousands(n);
+        } else {
+            let texts: Vec<String> = NUMBER_READS.iter().map(|o| ocr_text(&ctx.shared.ocr, &f, *o)).collect();
+            if numbers(&texts).any(|n| n == points) {
+                return Ok(Ok(()));
+            }
+            seen = format!("{texts:?}");
         }
         ctx.sleep_ms(250)?;
     }
-    Ok(Err(format!("{seen:?}")))
+    Ok(Err(seen))
 }
 
 fn set_amount(ctx: &mut Ctx, n: u32) -> Step {
@@ -640,8 +825,15 @@ fn set_amount(ctx: &mut Ctx, n: u32) -> Step {
     ctx.sleep_ms(400)
 }
 
-/// Buy up to `want` in the open Confirm Purchase window. `points`: what there is to spend.
-fn confirm(ctx: &mut Ctx, item: &FishingShopItem, want: u32, points: u64) -> Step<Outcome> {
+/// Press the buy button for up to `want` in the open Confirm Purchase window. `points`: what there is
+/// to spend. Returns the amount it was pressed for and whether the button reacted (see [`press_buy`]),
+/// or why it wasn't pressed.
+fn confirm(
+    ctx: &mut Ctx,
+    item: &FishingShopItem,
+    want: u32,
+    points: u64,
+) -> Step<Result<(u32, Option<bool>), Outcome>> {
     let limits: Vec<(u64, u64)> =
         reads(ctx, "fishing_purchase_limit_region", LIMIT_READS)?.iter().filter_map(|t| shop::parse_limit(t)).collect();
     if shop::agreed(limits.iter().map(|l| l.0)) != Some(1) {
@@ -649,91 +841,98 @@ fn confirm(ctx: &mut Ctx, item: &FishingShopItem, want: u32, points: u64) -> Ste
     }
     // The price of one tells a misread name or a changed price apart from the real thing.
     if let Err(seen) = costs(ctx, item.price)? {
-        let shot = save_shot(ctx, "price");
+        let shot = ctx.save_shot("fishing-shop", "price");
         ctx.warn(format!(
             "Captain Flarg: one {} should cost {}, but the shop says {seen}; not buying it. The game may have \
              changed the price.{shot}",
             item.name,
             shop::points(item.price)
         ));
-        return Ok(Outcome::Skipped);
+        return Ok(Err(Outcome::Skipped));
     }
     let most = shop::agreed(limits.iter().map(|l| l.1));
     let n = want.min(most.map_or(u32::MAX, |m| u32::try_from(m).unwrap_or(u32::MAX)));
     if n == 0 {
-        return Ok(Outcome::SoldOut);
+        return Ok(Err(Outcome::SoldOut));
     }
     let total = n as u64 * item.price;
     if n > 1 {
         set_amount(ctx, n)?;
         if let Err(seen) = costs(ctx, total)? {
-            let shot = save_shot(ctx, "total");
+            let shot = ctx.save_shot("fishing-shop", "total");
             ctx.warn(format!(
                 "Captain Flarg: {n}x {} should cost {}, but the shop says {seen}; not buying.{shot}",
                 item.name,
                 shop::points(total)
             ));
-            return Ok(Outcome::Skipped);
+            return Ok(Err(Outcome::Skipped));
         }
     }
-    // Whatever can stop this without buying comes first: from the click on, it counts as bought.
-    let button = ctx.region("fishing_purchase_button")?.center();
+    // Whatever can stop this without buying comes first. One click on more than you can afford breaks the
+    // button (see `stuck`), so the points are looked at twice.
+    let now = look_at_points(ctx)?;
+    if total > points || now.is_some_and(|n| n != points) {
+        let shot = ctx.save_shot("fishing-shop", "points");
+        ctx.warn(format!(
+            "Captain Flarg: your Fish Points were read as {} and then as {}; not buying {n}x {}.{shot}",
+            group_thousands(points),
+            now.map_or("nothing".into(), group_thousands),
+            item.name
+        ));
+        return Ok(Err(Outcome::Skipped));
+    }
+    let button = ctx.region("fishing_purchase_button")?;
     ctx.ensure_focus()?;
     ctx.checkpoint()?;
-    let expected = points.saturating_sub(total);
-    let last = match press_buy(ctx, button, expected) {
-        Ok(last) => last,
+    match press_buy(ctx, button, points, total) {
+        Ok(reacted) => Ok(Ok((n, reacted))),
         Err(e) => {
-            record(ctx, item, n);
-            return Err(e);
+            // Stopped right after the click: look once more, without waiting for anything else.
+            std::thread::sleep(Duration::from_millis(700));
+            match proof(points, look_at_points(ctx)?, total, None) {
+                Proof::Bought => record(ctx, item, n),
+                Proof::Unclear => count_for_today(item, n),
+                Proof::Refused | Proof::Stuck => {}
+            }
+            Err(e)
         }
-    };
-    // A single digit can't be read, but it isn't the number from before either.
-    if last == Some(expected) || (last.is_none() && expected < 10) {
-        return Ok(Outcome::Bought(n));
     }
-    if last == Some(points) {
-        let shot = save_shot(ctx, "not-bought");
-        ctx.warn(format!(
-            "Captain Flarg: pressed the buy button for {n}x {}, but you still have {}.{shot}",
-            item.name,
-            shop::points(points)
-        ));
-        return Ok(Outcome::Skipped);
-    }
-    // Counted as bought: the other mistake would spend the points a second time.
-    let shot = save_shot(ctx, "unclear");
-    ctx.warn(format!(
-        "Captain Flarg: pressed the buy button for {n}x {}, but your points ({}) aren't the expected {}. Counting it \
-         as bought.{shot}",
-        item.name,
-        last.map_or("unreadable".into(), group_thousands),
-        group_thousands(expected)
-    ));
-    Ok(Outcome::Bought(n))
 }
 
-/// Press the buy button and wait for the proof that it worked: the points going down to `expected`.
-/// Returns the last points that could be read.
-fn press_buy(ctx: &mut Ctx, button: (i32, i32), expected: u64) -> Step<Option<u64>> {
-    ctx.click_xy(button.0, button.1)?;
+/// Press the buy button and wait until the points went down by `total`, for up to 5 seconds. Returns
+/// whether the button took the click, or `None` when its color can't tell.
+fn press_buy(ctx: &mut Ctx, button: Rect, points: u64, total: u64) -> Step<Option<bool>> {
+    let blue = |ctx: &mut Ctx| ctx.grab(button).map_or(0, |f| f.count_color(BUTTON_BLUE.0, BUTTON_BLUE.1));
+    let before = blue(ctx);
+    let (x, y) = button.center();
+    ctx.click_xy(x, y)?;
+    let mut reacted = false;
+    if before >= 50 {
+        // It goes dark within 150 ms, or closes.
+        let end = Instant::now() + Duration::from_millis(1500);
+        while !reacted && Instant::now() < end {
+            ctx.sleep_ms(30)?;
+            reacted = blue(ctx) * 2 < before;
+        }
+        if !reacted {
+            return Ok(Some(false));
+        }
+    }
     let end = Instant::now() + Duration::from_secs(5);
-    let mut last = None;
     while Instant::now() < end {
         ctx.sleep_ms(300)?;
-        let seen = reads(ctx, "fishing_shop_points_region", NUMBER_READS)?;
-        if numbers(&seen).any(|p| p == expected) {
-            return Ok(Some(expected));
+        let now = look_at_points(ctx)?;
+        if now.is_some() && proof(points, now, total, None) == Proof::Bought {
+            break;
         }
-        last = shop::agreed(numbers(&seen)).or(last);
     }
-    Ok(last)
+    Ok(reacted.then_some(true))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::capture::{Frame, frame_from_png};
+    use crate::platform::capture::frame_from_png;
     use crate::platform::ocr::OcrService;
 
     fn config(rules: &[(&str, u32)]) -> FishingShopConfig {
@@ -777,6 +976,41 @@ mod tests {
         assert!(!due(&cfg, &Day { trips: MAX_TRIPS, ..Day::default() }));
     }
 
+    /// The live case that counted 4,602 potions nobody got: 11,825 points, 118 potions for 11,800.
+    #[test]
+    fn only_the_right_points_prove_a_purchase() {
+        let misread: Vec<String> = ["u,B25", "11,825", "", "11,825", "", ""].map(String::from).into();
+        assert!(numbers(&misread).all(|n| n == 11825));
+        let filtered_wrong = ["aa,6a5", "aa,6a5", "aa,6a5", "aa,Ba5", "aa,B35", "aa,B35"].map(String::from);
+        assert_eq!(number(&filtered_wrong), Some(33635));
+        // The button took the click, or its color couldn't tell.
+        for reacted in [Some(true), None] {
+            assert_eq!(proof(11825, Some(11825), 11800, reacted), Proof::Refused);
+            assert_eq!(proof(11825, Some(25), 11800, reacted), Proof::Bought);
+            assert_eq!(proof(20705, None, 20700, reacted), Proof::Bought);
+            assert_eq!(proof(11825, None, 11800, reacted), Proof::Unclear);
+            assert_eq!(proof(3767, Some(9767), 2000, reacted), Proof::Unclear);
+        }
+        // It didn't: whatever the points look like, that's no purchase.
+        assert_eq!(proof(11825, Some(11825), 11800, Some(false)), Proof::Stuck);
+        assert_eq!(proof(11825, None, 11800, Some(false)), Proof::Stuck);
+        assert_eq!(proof(11825, Some(25), 11800, Some(false)), Proof::Unclear);
+    }
+
+    #[test]
+    fn rejoins_only_when_asked_to() {
+        let mut cfg = config(&[("Warp Potion", 1)]);
+        assert!(may_rejoin(&cfg, true, 0).unwrap_err().contains("setting"));
+        cfg.rejoin_when_stuck = true;
+        assert_eq!(may_rejoin(&cfg, true, 0), Ok(()));
+        assert_eq!(may_rejoin(&cfg, true, MAX_REJOINS - 1), Ok(()));
+        assert!(may_rejoin(&cfg, false, 0).unwrap_err().contains("private server link"));
+        assert!(may_rejoin(&cfg, true, MAX_REJOINS).unwrap_err().contains("already rejoined 2 times"));
+        // What was saved before this setting existed still loads.
+        let day: Day = serde_json::from_str(r#"{"day":"2026-12-19","bought":{"Warp Potion":1},"trips":2}"#).unwrap();
+        assert_eq!((day.trips, day.rejoins), (2, 0));
+    }
+
     #[test]
     fn opens_the_shop_from_the_conversation() {
         let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -796,6 +1030,7 @@ mod tests {
         let png: &[u8] = match name {
             "top" => include_bytes!("../../tests/fixtures/fishing/shop_top.png"),
             "bottom" => include_bytes!("../../tests/fixtures/fishing/shop_bottom.png"),
+            "sold_out" => include_bytes!("../../tests/fixtures/fishing/shop_sold_out.png"),
             "confirm_flame" => include_bytes!("../../tests/fixtures/fishing/shop_confirm_flame.png"),
             "confirm_bound" => include_bytes!("../../tests/fixtures/fishing/shop_confirm_bound.png"),
             _ => panic!("no such screenshot"),
@@ -830,6 +1065,34 @@ mod tests {
                 (from..to).any(|x| (y - 20..y + 20).all(|y| f.pixel(x, y).is_some_and(|p| p.iter().all(|c| *c >= 70))))
             };
             assert!(side(x - 92, x - 80) && side(x + 80, x + 92), "{} at {x},{y}", ITEMS[i].name);
+        }
+    }
+
+    /// The points and the total on the buy button, read by the shapes of their digits.
+    #[test]
+    fn reads_the_numbers() {
+        let read = |name: &str, key: &str| game_digits::read_number(&shot(name).crop(preset(key)).unwrap(), Ink::Blue);
+        for name in ["top", "bottom", "confirm_flame", "confirm_bound"] {
+            assert_eq!(read(name, "fishing_shop_points_region"), Some(9292), "{name}");
+        }
+        assert_eq!(read("confirm_flame", "fishing_purchase_button"), Some(900));
+        assert_eq!(read("confirm_bound", "fishing_purchase_button"), Some(2000));
+        // Without Confirm Purchase there's no total, only cards and their prices in white.
+        assert_eq!(read("top", "fishing_purchase_button"), None);
+    }
+
+    /// "sold_out": Potion of Bound and Heavenly Potion are sold out, Warp Potion isn't.
+    #[test]
+    fn sold_out_cards() {
+        let list = preset("fishing_shop_items_region");
+        for (i, slot) in cards() {
+            let name = if slot.bottom { "bottom" } else { "top" };
+            assert!(!sold_out(&shot(name).crop(slot.card(list)).unwrap()), "{}", ITEMS[i].name);
+            if slot.bottom {
+                let card = shot("sold_out").crop(slot.card(list)).unwrap();
+                let expected = matches!(ITEMS[i].name, "Potion of Bound" | "Heavenly Potion");
+                assert_eq!(sold_out(&card), expected, "{}", ITEMS[i].name);
+            }
         }
     }
 

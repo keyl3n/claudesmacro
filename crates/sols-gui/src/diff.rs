@@ -124,6 +124,7 @@ const SECTION_PAGES: &[(&str, Section)] = &[
     ("biomes", Section::Biomes),
     ("merchants", Section::Merchants),
     ("auras", Section::Auras),
+    ("storage_upgrade", Section::Auras),
     ("items", Section::Items),
     ("limbo", Section::Limbo),
     ("fishing", Section::Fishing),

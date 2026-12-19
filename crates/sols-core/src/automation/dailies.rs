@@ -184,8 +184,8 @@ fn close_purchase_prompt(ctx: &mut Ctx, mut buy: Rect) -> Step {
     fail("a Robux purchase prompt could not be closed; macro stopped")
 }
 
-/// Before clicking anything in the quest window: no purchase prompt may be open.
-fn guard(ctx: &mut Ctx) -> Step {
+/// Before clicking anything else: no purchase prompt may be open.
+pub(super) fn guard(ctx: &mut Ctx) -> Step {
     if let Some(buy) = purchase_prompt(ctx) {
         ctx.warn("A Robux purchase prompt is open; closing it before clicking anything");
         close_purchase_prompt(ctx, buy)?;

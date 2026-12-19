@@ -6,9 +6,10 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::config::calibration::Rect;
 use crate::discord::messages::{STATUS_GREEN, STATUS_RED};
 use crate::events::SessionState;
-use crate::platform::capture;
+use crate::platform::{capture, listener};
 use crate::roblox::{launcher, links, process};
 use crate::tracking::stats::Stat;
 
@@ -31,8 +32,55 @@ fn in_game(ctx: &Ctx) -> bool {
 /// Is the green Start button visible near its calibrated point (FishSol probes ~0x82FF95)?
 fn start_button_visible(ctx: &mut Ctx) -> Option<bool> {
     let (x, y) = ctx.point_opt("reconnect_start_button")?;
-    let f = capture::grab(crate::config::calibration::Rect::new(x - 60, y - 20, 120, 40))?;
+    let f = capture::grab(Rect::new(x - 60, y - 20, 120, 40))?;
     Some(f.count_color([0x82, 0xFF, 0x95], 40) > 30)
+}
+
+/// Roblox can come back in fullscreen after it was windowed, or the other way round, and then every
+/// calibrated place is a little off. Switch to the mode the calibration was made in.
+fn match_window_mode(ctx: &mut Ctx) -> Step {
+    // On macOS, F11 belongs to the system.
+    if cfg!(target_os = "macos") {
+        return Ok(());
+    }
+    for attempt in 0..4 {
+        let w = ctx.window()?;
+        let (Some(client), Some(monitor)) = (w.client_rect(), w.monitor_rect()) else { return Ok(()) };
+        let fullscreen = client == monitor;
+        let Some(wanted) = ctx.cfg.calibration.made_in_fullscreen(monitor) else { return Ok(()) };
+        if fullscreen == wanted {
+            if attempt > 0 && !fullscreen && !w.is_maximized() {
+                w.maximize();
+                ctx.sleep_ms(500)?;
+            }
+            return Ok(());
+        }
+        let mode = |fullscreen| if fullscreen { "fullscreen" } else { "windowed" };
+        let what = format!("Roblox is {}, but the calibration was made {}", mode(fullscreen), mode(wanted));
+        if listener::hotkey_slots(&ctx.cfg.hotkeys).iter().any(|(_, key)| key.trim().eq_ignore_ascii_case("f11")) {
+            ctx.warn(format!("{what}. The macro can't switch it, because F11 is one of its hotkeys"));
+            return Ok(());
+        }
+        if attempt == 3 {
+            ctx.warn(format!("{what}, and F11 doesn't switch it. Clicks may miss their buttons"));
+            return Ok(());
+        }
+        ctx.log(format!("{what}. Pressing F11"));
+        ctx.tap("f11", 80)?;
+        ctx.sleep_ms(1500)?;
+    }
+    Ok(())
+}
+
+/// [`match_window_mode`], where a failure is no reason to give up on getting into the game.
+fn try_window_mode(ctx: &mut Ctx) -> Step {
+    match match_window_mode(ctx) {
+        Err(Abort::Failed(e)) => {
+            ctx.warn(format!("Couldn't check whether Roblox is fullscreen: {e}"));
+            Ok(())
+        }
+        other => other,
+    }
 }
 
 /// Wait for the game to start by itself, then click Start until in game.
@@ -46,6 +94,8 @@ fn get_into_game(ctx: &mut Ctx, timeout: Duration) -> Step<bool> {
         }
         ctx.sleep_ms(500)?;
     }
+    // The Start button is a calibrated place too.
+    try_window_mode(ctx)?;
     let mut clicks = 0;
     while start.elapsed() < timeout {
         if in_game(ctx) {
@@ -181,9 +231,13 @@ pub fn relaunch(ctx: &mut Ctx, reason: &str) -> Step {
         if !get_into_game(ctx, total)? {
             return fail("could not get past the title screen");
         }
-        Ok(())
+        try_window_mode(ctx)
     })();
-    ctx.shared.state.write().relaunching = false;
+    let shop = {
+        let mut st = ctx.shared.state.write();
+        st.relaunching = false;
+        st.shop_after_rejoin.take()
+    };
     match &result {
         Ok(()) => {
             ctx.stat(Stat::Relaunch);
@@ -194,6 +248,9 @@ pub fn relaunch(ctx: &mut Ctx, reason: &str) -> Step {
             }
             if ctx.cfg.auto_roll.enabled {
                 ctx.shared.queue_task(super::TaskKind::AutoRollCheck, false);
+            }
+            if let Some(manual) = shop {
+                ctx.shared.queue_task(super::TaskKind::FishingShop, manual);
             }
         }
         Err(Abort::Failed(e)) => {

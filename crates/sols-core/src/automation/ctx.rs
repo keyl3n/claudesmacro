@@ -322,6 +322,18 @@ impl Ctx {
         capture::grab(r).map(|f| f.to_png())
     }
 
+    /// Save a screenshot of Roblox to the logs folder as `<name>-<time>-<why>.png`. Returns a note for the
+    /// log line.
+    pub fn save_shot(&mut self, name: &str, why: &str) -> String {
+        let Some(png) = self.screenshot_png() else { return String::new() };
+        let file = format!("{name}-{}-{why}.png", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+        let path = crate::util::data_subdir("logs").join(file);
+        match std::fs::write(&path, png) {
+            Ok(()) => format!(" Screenshot: {}", path.display()),
+            Err(_) => String::new(),
+        }
+    }
+
     pub fn webhook_status(&mut self, title: &str, desc: &str, color: u32, screenshot: bool) {
         let png = if screenshot { self.screenshot_png() } else { None };
         self.shared.send_status(title, desc, color, png);

@@ -72,14 +72,8 @@ fn save_shot(ctx: &mut Ctx, st: &mut FishingState, why: &'static str) -> String 
     if st.shots.get(why).is_some_and(|t| t.elapsed() < Duration::from_secs(30 * 60)) {
         return String::new();
     }
-    let Some(png) = ctx.screenshot_png() else { return String::new() };
     st.shots.insert(why, Instant::now());
-    let name = format!("fishing-{}-{why}.png", chrono::Local::now().format("%Y%m%d-%H%M%S"));
-    let path = crate::util::data_subdir("logs").join(name);
-    match std::fs::write(&path, png) {
-        Ok(()) => format!(" Screenshot: {}", path.display()),
-        Err(_) => String::new(),
-    }
+    ctx.save_shot("fishing", why)
 }
 
 fn dialog(cast: (i32, i32)) -> Dialog {

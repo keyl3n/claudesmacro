@@ -1,3 +1,21 @@
+## v1.2.0
+- **Fixed the macro saying it bought things from Captain Flarg that it hadn't.** It could report thousands of potions, for example 4,602 Haste Potion III, without buying one. It misread your Fish Points after a click that did nothing, and took that as proof. Tried in the game with one Warp Potion and 285 Haste Potion III
+  - A purchase now only counts when the buy button took the click and your points went down by exactly the total
+  - It reads the numbers in the shop by the shapes of their digits, which is much more reliable than before
+  - If it can't tell whether something was bought, it says so in the log with a screenshot, instead of counting it as bought
+  - Sold-out items are recognized by the red "[ Sold Out ]" on them
+  - Purchases that v1.1.0 counted by mistake stay on the Stats page, because the macro can't tell them from real ones
+- **Added rejoining when Captain Flarg's buy button stops working.** The game has a bug: after one click on something you can't afford, also by hand, his buy button ignores every click until you rejoin. The macro now notices that, says so in the log and the webhook, and buys nothing from him until Roblox has joined a server again
+  - Turn on **Rejoin when his buy button stops working** on the Fishing page, and it relaunches Roblox into your private server and buys the rest, at most twice a day. It's off by default and needs your private server link. Not yet tried in the game
+  - The macro checks your points twice before it clicks, so it doesn't set off the bug itself
+- **Added automatic Aura Storage upgrades.** On the Auras page, turn on **Buy Aura Storage upgrades every** and choose how often. It reads the price and your Coins on the screen and never clicks an upgrade you can't afford. It's off by default. Not yet tried in the game, so watch the first one
+  - You can set how many Coins you need to have, how many it always keeps, the most one upgrade may cost, and how many it buys at a time
+  - If a click doesn't buy anything, it saves a screenshot in `data/logs` and doesn't click again until you rejoin
+  - **Run now** and the Discord bot's `/run` try it right away. What was bought is posted to the webhook (can be turned off) and counted on the Stats page
+  - It needs the new Storage Upgrade button and Coins places in the Auras calibration group. The 1920x1080 windowed preset has them. With another preset, pick them yourself
+- **Fixed clicks landing a little off after a relaunch.** Roblox can come back in fullscreen although your calibration was made in a maximized window, or the other way round. The macro now presses F11 to switch it back. It can't do that on macOS, or when F11 is one of the macro's hotkeys. Not yet tried in the game
+- Fixed places that are new in a preset being added slightly off when Roblox was in fullscreen or still starting. They're now added once the window is the right size
+
 ## v1.1.0
 - **Added automatic purchasing from Captain Flarg.** On the Fishing page, tick what to buy with your Fish Points and how many per day. The macro goes to his shop after the daily reset, and also buys when it's there to sell fish. Tried in the game with one Lucky Potion. Not yet tried there: several at once, the items further down the list, and sold-out ones
   - Potion of Bound, Warp Potion and Heavenly Potion have a daily stock, so they're bought first. If your points don't reach for one, the macro buys nothing else until they do

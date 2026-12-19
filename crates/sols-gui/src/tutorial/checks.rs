@@ -1,7 +1,9 @@
 //! The tutorial's "Your setup" list: what is already set up for the feature a step explains. Uses
 //! the saved settings, because unsaved ones don't do anything yet.
 
-use sols_core::automation::{auto_roll, crafting, dailies, fishing, fishing_shop, merchant, paths, quest_board, ui};
+use sols_core::automation::{
+    auto_roll, crafting, dailies, fishing, fishing_shop, merchant, paths, quest_board, storage_upgrade, ui,
+};
 use sols_core::config::{Config, IdleActivity, MerchantSource};
 use sols_core::discord::bot::BotStatus;
 use sols_core::engine::SharedState;
@@ -155,6 +157,7 @@ pub fn positions(app: &App, _: &SharedState) -> Vec<Check> {
         ("Selling fish", fishing::SELL_REQUIRED),
         ("Buying from Captain Flarg", fishing_shop::REQUIRED),
         ("Buying from merchants", merchant::REQUIRED),
+        ("Storage upgrades", storage_upgrade::REQUIRED),
         ("Daily quests", dailies::CLAIM_REQUIRED),
         ("Daily login reward", dailies::DAILY_REWARD_REQUIRED),
         ("Season pass", dailies::SEASON_PASS_REQUIRED),
@@ -219,6 +222,14 @@ pub fn auto_buy(app: &App, st: &SharedState) -> Vec<Check> {
         check(ticked, "You ticked something to buy", "Nothing is ticked yet"),
         detects_merchants(&cfg, st),
         places(&cfg, "Buying", merchant::REQUIRED),
+    ]
+}
+
+pub fn storage_upgrades(app: &App, _: &SharedState) -> Vec<Check> {
+    let cfg = app.engine.config();
+    vec![
+        check(cfg.storage_upgrade.enabled, "Buying upgrades is turned on", "Buying upgrades is turned off"),
+        places(&cfg, "Storage upgrades", storage_upgrade::REQUIRED),
     ]
 }
 

@@ -379,6 +379,7 @@ pub fn fishing(app: &mut App, ui: &mut Ui) {
 
 /// Fishing page: what to buy with Fish Points every day.
 fn buy_from_flarg(app: &mut App, ui: &mut Ui) {
+    let has_link = !app.draft.general.private_server_link.trim().is_empty();
     let c = &mut app.draft.fishing.auto_buy;
     section_title(ui, "Buy from Captain Flarg");
     ui.checkbox(&mut c.enabled, "Buy the items ticked below every day");
@@ -395,6 +396,16 @@ fn buy_from_flarg(app: &mut App, ui: &mut Ui) {
         ui.checkbox(&mut c.webhook_summary, "Post what was bought to the webhook");
         ui.checkbox(&mut c.screenshot, "with a screenshot of the shop");
     });
+    ui.checkbox(&mut c.rejoin_when_stuck, "Rejoin when his buy button stops working");
+    if c.rejoin_when_stuck && !has_link {
+        ui.colored_label(ui.visuals().warn_fg_color, "This needs your private server link (General page).");
+    }
+    help(
+        ui,
+        "The game has a bug: after one click on something you can't afford, also by hand, his buy button ignores every \
+         click until you rejoin. With this on, the macro then relaunches Roblox into your private server and buys the \
+         rest, at most twice a day. Otherwise it buys nothing from him until Roblox has joined a server again.",
+    );
     ui.horizontal(|ui| {
         if ui.button("Buy now").clicked() {
             app.engine.run_now(TaskKind::FishingShop);

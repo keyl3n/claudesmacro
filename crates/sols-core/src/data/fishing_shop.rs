@@ -77,6 +77,39 @@ pub fn parse_limit(text: &str) -> Option<(u64, u64)> {
     Some((number(amount)?, number(most)?))
 }
 
+/// The points or a price in an OCR read, with or without the icon before it ("@ 4,000"). The game's
+/// digits often pass for letters ("aa,B35" is 33,835), always the same ones. `None` unless every
+/// character makes sense: of "29,71+9", the 2,971 would be a number the shop never showed.
+pub fn parse_points(text: &str) -> Option<u64> {
+    let mut words: Vec<&str> = text.split_whitespace().collect();
+    let number = words.pop()?.trim_start_matches(|c: char| !c.is_alphanumeric() && c != ',' && c != '.');
+    let is_icon = |w: &str| w.chars().count() <= 2 && !w.contains(|c: char| c.is_ascii_digit() || c == ',' || c == '.');
+    if !words.into_iter().all(is_icon) {
+        return None;
+    }
+    let groups: Vec<String> = number
+        .split([',', '.'])
+        .map(|g| {
+            g.chars()
+                .map(|c| match c {
+                    '0'..='9' => Some(c.to_string()),
+                    'o' | 'O' => Some("0".into()),
+                    'l' | 'I' | 'i' | 'T' => Some("1".into()),
+                    'a' => Some("3".into()),
+                    's' | 'S' => Some("5".into()),
+                    'B' | 'ø' | 'Ø' => Some("8".into()),
+                    'g' => Some("9".into()),
+                    'u' => Some("11".into()),
+                    'n' => Some("71".into()),
+                    _ => None,
+                })
+                .collect::<Option<String>>()
+        })
+        .collect::<Option<_>>()?;
+    let grouped = groups.len() == 1 || ((1..=3).contains(&groups[0].len()) && groups[1..].iter().all(|g| g.len() == 3));
+    grouped.then(|| groups.concat().parse().ok())?
+}
+
 /// The number at least two of several OCR reads agree on. One read alone can be wrong ("4000" for
 /// 2,000); a tie between two numbers settles nothing.
 pub fn agreed(reads: impl IntoIterator<Item = u64>) -> Option<u64> {
@@ -144,6 +177,30 @@ mod tests {
         assert_eq!(agreed([9292, 929]), None);
         assert_eq!(agreed([1, 1, 2, 2]), None);
         assert_eq!(agreed([]), None);
+    }
+
+    /// What Windows OCR made of the points and the buy button in the live game.
+    #[test]
+    fn misread_numbers() {
+        for (read, n) in [
+            ("11,825", 11825),
+            ("@ 4,000", 4000),
+            ("@4,000", 4000),
+            ("9.767", 9767),
+            ("4000", 4000),
+            ("25", 25),
+            ("u,B25", 11825),
+            ("20,n2", 20712),
+            ("aa,B35", 33835),
+            ("a5,øa5", 35835),
+            ("@ a7,goo", 37900),
+            ("@ Too", 100),
+        ] {
+            assert_eq!(parse_points(read), Some(n), "{read}");
+        }
+        for read in ["29,71+9", "aa,nas", "11, 825", "11 825", "u, 825", ",825", "11,82", "B25,", "Buy", "@", ""] {
+            assert_eq!(parse_points(read), None, "{read}");
+        }
     }
 
     #[test]

@@ -23,6 +23,8 @@ It runs on **Windows** (the Roblox client), **Linux** (the [Sober](https://sober
   screen, then plays the reel minigame by keeping the bar's tip on the moving target zone.
 - **Buying from Captain Flarg**: spends your Fish Points on the items you ticked, up to a number per day for each.
   Every item's name, price and total are checked on screen before buying, and your points after it.
+- **Storage upgrades**: buys Aura Storage upgrades with your Coins every N minutes, within the limits you set (how
+  many Coins to have, how many to keep, and the most one may cost).
 - **Limbo mode**: idles in Limbo via the Portable Crack, resets to Sol's Island when a chosen biome starts, and
   goes back afterwards.
 - **Item rules**: per biome, a list of items and amounts to use (in an order you drag into place) when it
@@ -35,7 +37,8 @@ It runs on **Windows** (the Roblox client), **Linux** (the [Sober](https://sober
   dismisses blacklisted ones.
 - **Auto-relaunch** into the private server when Roblox closes, a disconnect isn't recovered, or the client is
   stuck on the title screen. It presses Start for you. On Windows it opens the link with the program your browser
-  uses for Roblox (Bloxstrap, Fishstrap or the Roblox client from roblox.com), never the Microsoft Store app.
+  uses for Roblox (Bloxstrap, Fishstrap or the Roblox client from roblox.com), never the Microsoft Store app. If
+  Roblox comes back in fullscreen but your calibration is windowed (or the other way round), it presses F11.
 - **Auto Roll guard**, **anti-AFK**, **stats** (session and lifetime), and a **log replay** tool.
 - **Discord bot remote control** (optional): slash commands to check the status and stats, start / pause / stop,
   run any Run now action, use items, take screenshots, read the log and change settings.
@@ -166,7 +169,7 @@ You can change these on the General page.
   Roblox is in the background.
 - **Task order**: one thread owns the mouse and keyboard and runs tasks by priority: relaunch > Limbo >
   biome items > aura unequip > daily login reward > interval items > Auto Roll > crafting / quest board / dailies /
-  season pass / buying from Captain Flarg.
+  season pass / buying from Captain Flarg / storage upgrades.
   When nothing is due, it runs the idle activity.
 - **Waiting for you**: before clicking anything, the macro waits until you've stopped using the mouse and
   keyboard for a few seconds. You can turn this off on the General page.
@@ -233,15 +236,39 @@ if something is still missing that day. When it sells fish, it also buys there. 
 1. opens the **Buy** tab, clicks an item and reads its name,
 2. presses **Purchase** and reads the price for one. If that doesn't match the list, it doesn't buy the item,
 3. sets the amount (never more than the daily stock that's left or your points allow), checks the total, and buys,
-4. checks that your Fish Points went down by the total, then posts what it bought to the webhook.
+4. checks that the button took the click and your Fish Points went down by exactly the total. Only then does it count
+   as bought and get posted to the webhook.
 
 Items with a daily stock come first, then the rest from cheap to expensive. When your points don't reach for the next
 item, the macro stops buying there and carries on after it has sold fish, or the next day. What was bought today is kept in
 `data/fishing_shop.json`, so a restart doesn't buy it again. Purchases you make yourself aren't counted. **Buy now** (or
 **Run now** and `/run` in Discord) goes there right away, also while the macro is stopped.
 
+The game has a bug here: after one click on a purchase you can't afford, also by hand, the shop's buy button ignores
+every click until you rejoin. The macro notices that, says so in the log and the webhook, and doesn't buy anything until
+Roblox has joined a server again. Turn on **Rejoin when his buy button stops working** to have it relaunch Roblox into
+your private server right away (at most twice a day) and buy the rest. That needs the private server link on the General
+page.
+
 The walk is the `fishing_sell` path. The shop's places are in the **Fishing** calibration group, and only the 1920x1080
 windowed preset includes them.
+
+## Storage upgrades
+
+On the Auras page, turn on **Buy Aura Storage upgrades every** and choose how often. Each time, the macro opens the Aura
+Storage, reads the price on the **Storage Upgrade** button and your Coins in the bottom left corner, and buys the
+upgrade if you can afford it and all of these conditions are met:
+
+- **Only with at least this many Coins**: nothing is bought while you have fewer.
+- **Always keep this many Coins**: an upgrade that would leave you with fewer isn't bought.
+- **Most Coins for one upgrade**: an upgrade that costs more isn't bought. Upgrades only get more expensive, so the macro
+  stops for good at this price. 0 means any price.
+
+**Most upgrades at a time** is how many it buys in a row, with the conditions checked before each one. An upgrade counts
+as bought when your Coins went down by its price. If a click doesn't buy anything, the macro saves a screenshot in
+`data/logs` and doesn't click the button again until you rejoin. **Run now** (or `/run` in Discord) tries it right away.
+
+The button and your Coins are in the **Auras** calibration group, and only the 1920x1080 windowed preset includes them.
 
 ## Discord bot (remote control)
 

@@ -444,6 +444,61 @@ pub fn auras(app: &mut App, ui: &mut Ui) {
         }
     });
     tutorial::mark(ui, Spot::AuraData, top);
+    let top = tutorial::top(ui);
+    storage_upgrades(app, ui);
+    tutorial::mark(ui, Spot::StorageUpgrades, top);
+}
+
+/// Auras page: buying Aura Storage upgrades with Coins.
+fn storage_upgrades(app: &mut App, ui: &mut Ui) {
+    let c = &mut app.draft.storage_upgrade;
+    section_title(ui, "Storage upgrades");
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut c.enabled, "Buy Aura Storage upgrades every");
+        ui.add(egui::DragValue::new(&mut c.every_min).range(1.0..=1440.0));
+        ui.label("min");
+        if ui.button("Run now").on_hover_text("Uses the saved settings").clicked() {
+            app.engine.run_now(TaskKind::StorageUpgrade);
+        }
+    });
+    help(
+        ui,
+        "Opens the Aura Storage, reads the price on the Storage Upgrade button and your Coins, and buys the upgrade if \
+         you can afford it and every condition below is met. Each upgrade costs more than the last. Uses the Storage \
+         Upgrade button and Coins entries in the Auras calibration group (the 1920x1080 windowed preset has them).",
+    );
+    egui::Grid::new("storage_upgrade").num_columns(2).show(ui, |ui| {
+        ui.label("Only with at least this many Coins");
+        coins(ui, &mut c.min_coins);
+        ui.end_row();
+        ui.label("Always keep this many Coins");
+        coins(ui, &mut c.keep_coins);
+        ui.end_row();
+        ui.label("Most Coins for one upgrade");
+        ui.horizontal(|ui| {
+            coins(ui, &mut c.max_price);
+            ui.weak("0 = any price");
+        });
+        ui.end_row();
+        ui.label("Most upgrades at a time");
+        ui.add(egui::DragValue::new(&mut c.max_per_visit).range(1..=100));
+        ui.end_row();
+    });
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut c.webhook_summary, "Post what was bought to the webhook");
+        ui.checkbox(&mut c.screenshot, "with a screenshot");
+    });
+}
+
+/// An amount of Coins, shown and typed with or without commas.
+fn coins(ui: &mut Ui, n: &mut u64) {
+    ui.add(
+        egui::DragValue::new(n)
+            .range(0..=1_000_000_000u64)
+            .speed(1000)
+            .custom_formatter(|n, _| sols_core::util::group_thousands(n as u64))
+            .custom_parser(|s| s.replace([',', ' '], "").parse().ok()),
+    );
 }
 
 /// A wiki download waiting for the user to approve or reject its changes.

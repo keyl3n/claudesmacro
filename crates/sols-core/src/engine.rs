@@ -106,6 +106,13 @@ pub struct SharedState {
     /// Captain Flarg's shop may be open (a sale or a purchase didn't get to close it); the next task
     /// or character reset closes it first.
     pub fishing_shop_open: bool,
+    /// Captain Flarg's buy button stopped taking clicks, which lasts until Roblox joins a server again.
+    pub fishing_shop_stuck: bool,
+    /// The relaunch that's due is for Captain Flarg's buy button: shop there again after it. Holds whether
+    /// the visit was a manual one.
+    pub shop_after_rejoin: Option<bool>,
+    /// A click on Storage Upgrade bought nothing. Not tried again until Roblox joins a server again.
+    pub storage_upgrade_stuck: bool,
     /// When each merchant was last visited (talked to), so one arrival gets one visit.
     pub merchant_visits: HashMap<String, Instant>,
     pub unmatched_assets: VecDeque<String>,
@@ -1022,7 +1029,10 @@ fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
         }
         GameEvent::Joining { job_id, .. } => {
             shared.info(format!("Joining server {job_id}"));
-            shared.state.write().in_limbo = false;
+            let mut st = shared.state.write();
+            st.in_limbo = false;
+            st.fishing_shop_stuck = false;
+            st.storage_upgrade_stuck = false;
         }
         GameEvent::Disconnect { strength, line, .. } => {
             if strength == DisconnectStrength::Strong {
@@ -1264,6 +1274,10 @@ fn top_up_calibration(shared: &Arc<Shared>, cfg: &Config) {
     let Some(preset) = cfg.calibration.preset_with_new_keys() else { return };
     let Some(w) = window::find_roblox_window() else { return };
     let (Some(client), Some(mon)) = (w.client_rect(), w.monitor_rect()) else { return };
+    // In fullscreen, or in the small window Roblox starts with, the preset's places would be off.
+    if !cfg.calibration.fits(client, mon) {
+        return;
+    }
     let mut added = Vec::new();
     if shared.modify_config(|c| added = c.calibration.top_up_preset(preset, (mon.x, mon.y), client)).is_err()
         || added.is_empty()
@@ -1370,6 +1384,7 @@ impl Scheduler {
         let now = Instant::now();
         self.due.insert("dailies".into(), now + Duration::from_secs(60));
         self.due.insert("season_pass".into(), now + Duration::from_secs(120));
+        self.due.insert("storage_upgrade".into(), now + Duration::from_secs(150));
         self.due.insert("quest_board".into(), now + Duration::from_secs(180));
         self.due.insert("auto_roll".into(), now + Duration::from_secs(10));
         self.due.insert("fishing_shop".into(), now + Duration::from_secs(300));
@@ -1388,7 +1403,8 @@ impl Scheduler {
         self.started = true;
     }
 
-    fn due_tasks(&mut self, cfg: &Config) -> Vec<TaskKind> {
+    /// `shop_stuck`: Captain Flarg can't sell anything (see `SharedState::fishing_shop_stuck`).
+    fn due_tasks(&mut self, cfg: &Config, shop_stuck: bool) -> Vec<TaskKind> {
         if !self.started {
             self.start(cfg);
         }
@@ -1419,6 +1435,13 @@ impl Scheduler {
             &mut self.due,
         );
         check(
+            "storage_upgrade".into(),
+            cfg.storage_upgrade.enabled,
+            cfg.storage_upgrade.every_min,
+            TaskKind::StorageUpgrade,
+            &mut self.due,
+        );
+        check(
             "quest_board".into(),
             cfg.quest_board.enabled,
             cfg.quest_board.every_min,
@@ -1445,7 +1468,7 @@ impl Scheduler {
         // Once a day, so there's usually nothing to do. A new day (new stock) is noticed within a minute.
         let shop_due = self.due.entry("fishing_shop".into()).or_insert(now + Duration::from_secs(5));
         if now >= *shop_due {
-            let go = fishing_shop::due_now(&cfg.fishing.auto_buy);
+            let go = !shop_stuck && fishing_shop::due_now(&cfg.fishing.auto_buy);
             *shop_due = now + if go { FISHING_SHOP_RETRY } else { Duration::from_secs(60) };
             if go {
                 out.push(TaskKind::FishingShop);
@@ -1487,6 +1510,7 @@ impl Scheduler {
             }
             TaskKind::QuestBoard => "quest_board".into(),
             TaskKind::FishingShop => "fishing_shop".into(),
+            TaskKind::StorageUpgrade => "storage_upgrade".into(),
             TaskKind::AutoRollCheck => "auto_roll".into(),
             TaskKind::IntervalItem { item, nth } => item_key(item, *nth),
             TaskKind::CraftDue { jobs } => {
@@ -1635,7 +1659,8 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
             }
             RunState::Running => {}
         }
-        for kind in sched.due_tasks(&cfg) {
+        let shop_stuck = shared.state.read().fishing_shop_stuck;
+        for kind in sched.due_tasks(&cfg, shop_stuck) {
             queue_scheduled(&mut queue, kind);
         }
         if let Some(t) = pop_task(&mut queue, false) {

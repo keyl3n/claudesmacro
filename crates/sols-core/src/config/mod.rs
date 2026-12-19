@@ -551,13 +551,22 @@ pub struct FishingShopConfig {
     pub webhook_summary: bool,
     /// Attach a screenshot of the shop to that message.
     pub screenshot: bool,
+    /// Rejoin the private server when his buy button stops taking clicks (a bug in the game that lasts
+    /// until Roblox joins a server again), then buy the rest.
+    pub rejoin_when_stuck: bool,
     /// Item -> rule (every item the shop sells).
     pub items: BTreeMap<String, DailyBuyRule>,
 }
 
 impl Default for FishingShopConfig {
     fn default() -> Self {
-        let mut c = Self { enabled: false, webhook_summary: true, screenshot: false, items: BTreeMap::new() };
+        let mut c = Self {
+            enabled: false,
+            webhook_summary: true,
+            screenshot: false,
+            rejoin_when_stuck: false,
+            items: BTreeMap::new(),
+        };
         c.normalize();
         c
     }
@@ -641,6 +650,41 @@ impl IntervalTask {
 impl Default for IntervalTask {
     fn default() -> Self {
         Self::every(30.0)
+    }
+}
+
+/// Buying Aura Storage upgrades (one more slot each) with Coins, see `automation::storage_upgrade`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct StorageUpgradeConfig {
+    pub enabled: bool,
+    pub every_min: f32,
+    /// Upgrades bought per visit, at most. Each one costs more than the last.
+    pub max_per_visit: u32,
+    /// Buy only with at least this many Coins.
+    pub min_coins: u64,
+    /// Never go below this many Coins.
+    pub keep_coins: u64,
+    /// The most one upgrade may cost (0 = any price).
+    pub max_price: u64,
+    /// Post what was bought to the webhook.
+    pub webhook_summary: bool,
+    /// Attach a screenshot of the Aura Storage to that message.
+    pub screenshot: bool,
+}
+
+impl Default for StorageUpgradeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            every_min: 60.0,
+            max_per_visit: 1,
+            min_coins: 0,
+            keep_coins: 0,
+            max_price: 0,
+            webhook_summary: true,
+            screenshot: false,
+        }
     }
 }
 
@@ -921,6 +965,7 @@ pub struct Config {
     pub biomes: BiomeNotifyConfig,
     pub merchants: MerchantConfig,
     pub auras: AuraConfig,
+    pub storage_upgrade: StorageUpgradeConfig,
     pub items: ItemsConfig,
     pub limbo: LimboConfig,
     pub fishing: FishingConfig,
@@ -1082,6 +1127,12 @@ impl Config {
         if self.fishing.auto_buy.enabled && !self.fishing.auto_buy.wants_to_buy() {
             out.push("Fishing: buying from Captain Flarg is on, but no item is ticked.".into());
         }
+        if self.fishing.auto_buy.enabled && self.fishing.auto_buy.rejoin_when_stuck && link.is_empty() {
+            out.push(
+                "Fishing: rejoining when Captain Flarg's buy button is stuck needs a private server link (General page)."
+                    .into(),
+            );
+        }
         if self.bot.enabled && self.bot.token.trim().is_empty() {
             out.push("Discord bot: paste the bot token (or turn the bot off).".into());
         }
@@ -1175,6 +1226,12 @@ mod tests {
         d.fishing.auto_buy.enabled = true;
         assert!(d.validate().iter().any(|w| w.contains("Captain Flarg")));
         d.fishing.auto_buy.items.get_mut("Icicle").unwrap().buy = true;
+        assert!(d.validate().is_empty(), "{:?}", d.validate());
+        // Rejoining is only possible with a link to rejoin.
+        assert!(!d.fishing.auto_buy.rejoin_when_stuck);
+        d.fishing.auto_buy.rejoin_when_stuck = true;
+        assert!(d.validate().iter().any(|w| w.contains("private server link")));
+        d.general.private_server_link = "https://www.roblox.com/share?code=0123456789abcdef&type=Server".into();
         assert!(d.validate().is_empty(), "{:?}", d.validate());
     }
 

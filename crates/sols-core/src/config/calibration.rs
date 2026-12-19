@@ -68,6 +68,8 @@ pub const KEYS: &[CalKey] = &[
     p!("first_aura_slot_pos", "First aura slot", "Auras"),
     p!("equip_aura_button", "Equip / Unequip button", "Auras"),
     p!("aura_close_button", "Aura storage close button", "Auras"),
+    r!("aura_upgrade_button", "Storage Upgrade button, with its price", "Auras"),
+    r!("coins_region", "Your Coins, bottom left corner (only the number)", "Auras"),
     // Daily quests
     p!("quest_menu", "Quests button (left menu)", "Quests"),
     p!("quest1_button", "Daily quest 1", "Quests"),
@@ -204,6 +206,9 @@ pub const PRESET_WINDOWED_1080: Preset = Preset {
         ("aura_special_tab", &[1270, 327]),
         ("aura_tabs_ocr_region", &[800, 317, 600, 23]),
         ("aura_list_region", &[782, 384, 650, 402]),
+        // Measured on a screenshot of the Aura Storage (December 2026).
+        ("aura_upgrade_button", &[497, 749, 256, 32]),
+        ("coins_region", &[42, 1003, 150, 26]),
         ("inventory_tabs_ocr_region", &[800, 317, 600, 23]),
         ("inventory_list_region", &[782, 384, 650, 402]),
         ("quest_menu", &[32, 608]),
@@ -382,6 +387,14 @@ pub struct Calibration {
     pub preset_keys: BTreeSet<String>,
 }
 
+/// Whether a client area of this size is fullscreen (true) or a maximized window (false) on a monitor. `None`
+/// for any other size.
+fn fullscreen((w, h): (i32, i32), monitor: Rect) -> Option<bool> {
+    // A maximized window is as wide as the monitor and misses only its title bar and the taskbar.
+    let maximized = h < monitor.h && h * 10 > monitor.h * 8;
+    (w == monitor.w && (h == monitor.h || maximized)).then_some(h == monitor.h)
+}
+
 fn clamp01(v: f64) -> f64 {
     v.clamp(0.0, 1.0)
 }
@@ -389,6 +402,19 @@ fn clamp01(v: f64) -> f64 {
 impl Calibration {
     pub fn is_set(&self, key: &str) -> bool {
         self.points.contains_key(key) || self.regions.contains_key(key)
+    }
+
+    /// Whether the calibration was made with Roblox in fullscreen, going by the size it was made at. `None` when
+    /// that doesn't say.
+    pub fn made_in_fullscreen(&self, monitor: Rect) -> Option<bool> {
+        fullscreen(self.reference_client?, monitor)
+    }
+
+    /// Whether Roblox is in the window mode the calibration was made in, so that a preset's places are right
+    /// for it. Also true when the calibration doesn't say which one that was.
+    pub fn fits(&self, client: Rect, monitor: Rect) -> bool {
+        let made_in = self.made_in_fullscreen(monitor);
+        made_in.is_none() || made_in == fullscreen((client.w, client.h), monitor)
     }
 
     /// Screen position of a calibrated point inside `client`.
@@ -559,6 +585,29 @@ mod tests {
         assert!(cal.preset_with_new_keys().is_none());
         assert!(cal.top_up_preset(&PRESET_WINDOWED_1080, (1920, 0), client).is_empty());
         assert!(!cal.is_set("npc_dialogue_box"));
+    }
+
+    #[test]
+    fn the_window_mode_it_was_made_in() {
+        let monitor = Rect::new(1920, 0, 1920, 1080);
+        let made_at = |size| Calibration { reference_client: size, ..Default::default() };
+        assert_eq!(made_at(Some((1920, 1080))).made_in_fullscreen(monitor), Some(true));
+        // Maximized, with the taskbar and with a hidden one.
+        assert_eq!(made_at(Some((1920, 1017))).made_in_fullscreen(monitor), Some(false));
+        assert_eq!(made_at(Some((1920, 1057))).made_in_fullscreen(monitor), Some(false));
+        // Another monitor, a smaller window, or never calibrated.
+        for size in [Some((2560, 1440)), Some((1280, 720)), Some((1920, 600)), None] {
+            assert_eq!(made_at(size).made_in_fullscreen(monitor), None, "{size:?}");
+        }
+
+        let windowed = made_at(Some((1920, 1017)));
+        assert!(windowed.fits(Rect::new(1920, 23, 1920, 1017), monitor));
+        assert!(windowed.fits(Rect::new(1920, 31, 1920, 1009), monitor));
+        // Fullscreen, or still the small window Roblox starts with.
+        assert!(!windowed.fits(monitor, monitor));
+        assert!(!windowed.fits(Rect::new(2200, 200, 1280, 720), monitor));
+        assert!(made_at(Some((1920, 1080))).fits(monitor, monitor));
+        assert!(made_at(None).fits(monitor, monitor));
     }
 
     #[test]

@@ -68,6 +68,15 @@ const INVENTORY: Window = Window {
     close: "inventory_close_button",
 };
 
+/// Open the Aura Storage, or fail.
+pub(super) fn open_auras(ctx: &mut Ctx) -> Step {
+    open(ctx, &AURAS)
+}
+
+pub(super) fn close_auras(ctx: &mut Ctx) -> Step {
+    close(ctx, &AURAS)
+}
+
 /// The text typed in the search box: `term` as-is (the game's search reads it as a pattern), or
 /// with `exact` a pattern that matches that whole name and nothing longer (see [`ui::exact_search`]).
 pub fn search_text(term: &str, exact: bool) -> String {

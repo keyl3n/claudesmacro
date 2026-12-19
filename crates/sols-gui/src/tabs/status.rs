@@ -7,7 +7,7 @@ use crate::tutorial::{self, Spot};
 use crate::widgets::section_title;
 
 /// What the "Run now" buttons here and in the menu do.
-pub fn run_now_actions() -> [(&'static str, TaskKind); 12] {
+pub fn run_now_actions() -> [(&'static str, TaskKind); 13] {
     [
         ("Claim daily quests", TaskKind::Dailies),
         ("Claim season pass", TaskKind::SeasonPass),
@@ -18,6 +18,7 @@ pub fn run_now_actions() -> [(&'static str, TaskKind); 12] {
         ("Auto Roll check", TaskKind::AutoRollCheck),
         ("Visit merchant", TaskKind::MerchantVisit { merchant: String::new(), arrived_at: 0 }),
         ("Buy from Captain Flarg", TaskKind::FishingShop),
+        ("Buy storage upgrades", TaskKind::StorageUpgrade),
         ("Reset character", TaskKind::ResetCharacter),
         ("Enter Limbo", TaskKind::LimboEnter),
         ("Relaunch Roblox", TaskKind::Relaunch { reason: "requested from the GUI".into() }),

@@ -391,6 +391,9 @@ pub const CHAPTERS: &[Chapter] = &[
                         "The last three items have a daily stock. They're bought first, and the macro saves your \
                          points for them.",
                     ),
+                    Tip("Never click his buy button yourself when you can't afford something: a bug in the game then \
+                         stops it from working until you rejoin. **Rejoin when his buy button stops working** lets the \
+                         macro do that for you."),
                 ],
                 checks: checks::fishing_shop,
             },
@@ -473,6 +476,24 @@ pub const CHAPTERS: &[Chapter] = &[
                     ),
                 ],
                 checks: checks::auto_buy,
+            },
+            Step {
+                title: "Buy storage upgrades",
+                section: Section::Auras,
+                spots: &[Spot::StorageUpgrades],
+                body: &[
+                    Text(
+                        "The macro can spend your Coins on more space in the Aura Storage. Every upgrade adds a slot \
+                         and costs more than the last.",
+                    ),
+                    Numbered("Tick **Buy Aura Storage upgrades every** and choose how often."),
+                    Numbered(
+                        "Set your limits. With **Always keep this many Coins**, for example, it never spends your last \
+                         Coins. It buys only when every condition is met.",
+                    ),
+                    Numbered("Save, then try it with **Run now** while Roblox is open. This spends your Coins."),
+                ],
+                checks: checks::storage_upgrades,
             },
         ],
     },

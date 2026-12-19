@@ -10,7 +10,7 @@ use crate::events::SessionState;
 use super::ctx::{Abort, Ctx, Step, fail};
 use super::{
     auto_roll, crafting, dailies, dialogue, fishing, fishing_shop, items, limbo, merchant, paths, quest_board,
-    relaunch, storage_view, ui,
+    relaunch, storage_upgrade, storage_view, ui,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -46,6 +46,8 @@ pub enum TaskKind {
     QuestBoard,
     /// Walk to Captain Flarg and buy what's on today's list (see `automation::fishing_shop`).
     FishingShop,
+    /// Buy Aura Storage upgrades with Coins (see `automation::storage_upgrade`).
+    StorageUpgrade,
     Resonance {
         biome: String,
     },
@@ -137,6 +139,7 @@ impl TaskKind {
             | TaskKind::SeasonPass
             | TaskKind::QuestBoard
             | TaskKind::FishingShop
+            | TaskKind::StorageUpgrade
             | TaskKind::Delivery { .. }
             | TaskKind::DailyQuest { .. }
             | TaskKind::Crafting
@@ -153,6 +156,7 @@ impl TaskKind {
                 | TaskKind::SeasonPass
                 | TaskKind::QuestBoard
                 | TaskKind::FishingShop
+                | TaskKind::StorageUpgrade
                 | TaskKind::Delivery { .. }
                 | TaskKind::DailyQuest { .. }
                 | TaskKind::Crafting
@@ -178,6 +182,7 @@ impl TaskKind {
             TaskKind::DailyReward => "Claim daily login reward".into(),
             TaskKind::QuestBoard => "Quest board".into(),
             TaskKind::FishingShop => "Buy from Captain Flarg".into(),
+            TaskKind::StorageUpgrade => "Buy storage upgrades".into(),
             TaskKind::Resonance { biome } => format!("Resonance offering ({biome})"),
             TaskKind::Delivery { quest } => format!("Hand in {quest}"),
             TaskKind::Crafting => "Stella crafting".into(),
@@ -346,6 +351,7 @@ fn run_kind(ctx: &mut Ctx, kind: &TaskKind) -> Step {
         TaskKind::DailyReward => dailies::claim_daily_reward(ctx),
         TaskKind::QuestBoard => quest_board::run(ctx),
         TaskKind::FishingShop => fishing_shop::visit(ctx),
+        TaskKind::StorageUpgrade => storage_upgrade::visit(ctx),
         TaskKind::CloseQuestBoard => {
             ctx.require_in_game()?;
             ctx.focus()?;

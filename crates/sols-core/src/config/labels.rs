@@ -13,6 +13,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("biomes", "Biome notifications"),
     ("merchants", "Merchants"),
     ("auras", "Aura notifications"),
+    ("storage_upgrade", "Auras: Storage upgrades"),
     ("items", "Items"),
     ("limbo", "Limbo"),
     ("fishing", "Fishing"),
@@ -47,6 +48,11 @@ const LABELS: &[(&str, &str)] = &[
     ("auto_buy", "Automatic purchasing"),
     ("jester_exchange", "Jester's Item Exchanger"),
     ("webhook_summary", "Post what was bought to the webhook"),
+    ("rejoin_when_stuck", "Rejoin when his buy button stops working"),
+    ("min_coins", "Only with at least this many Coins"),
+    ("keep_coins", "Always keep this many Coins"),
+    ("max_price", "Most Coins for one upgrade (0 = any price)"),
+    ("max_per_visit", "Most upgrades at a time"),
 ];
 
 /// `every_min` -> "Every (min)", `unequip_before_paths` -> "Unequip before paths". Keys that are

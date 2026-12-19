@@ -38,6 +38,7 @@ pub enum Spot {
     HostsTrick,
     AuraAlerts,
     AuraData,
+    StorageUpgrades,
     Preset,
     Positions,
     BiomeItems,
