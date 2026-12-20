@@ -303,6 +303,9 @@ Setup (**Discord bot** page):
 - **Private replies** makes the replies visible only to the person who used the command.
 - The bot's own settings and calibration can only be changed in the macro's window. The webhook URL is never
   shown in Discord.
+- `/inventory` and `/aura-storage` wait for a task that's already running, such as crafting, and only interrupt
+  fishing. If that takes over 14 minutes, Discord doesn't let the bot update its reply anymore, so the screenshot goes
+  to your webhook instead (not with **Private replies**).
 - Closing the macro disconnects the bot, so it shows offline right away.
 - Keep the token secret: anyone who has it can log in as your bot. If it leaks, reset it in the Developer Portal.
 

@@ -87,6 +87,8 @@ pub struct SharedState {
     pub roblox_pid: Option<u32>,
     pub log_file: Option<PathBuf>,
     pub current_task: Option<String>,
+    /// The queued task that's running (`None` for the idle activity, which gives way to every task).
+    pub current_kind: Option<TaskKind>,
     pub detail: String,
     pub notice: Option<String>,
     pub last_merchant: Option<(String, DateTime<Local>)>,
@@ -238,7 +240,7 @@ impl Shared {
         not_before: Option<Instant>,
         reply: Option<Sender<TaskUpdate>>,
     ) {
-        let prio = kind.priority();
+        let prio = kind.cut_in_priority();
         let seq = self.task_seq.fetch_add(1, Ordering::SeqCst);
         let _ = self.task_tx.send(QueuedTask { kind, manual, not_before, seq, reply });
         if not_before.is_none() {
@@ -417,6 +419,12 @@ impl Engine {
         self.shared.info(format!("Queued: {}", kind.label()));
         self.shared.queue_task_with(kind, true, None, Some(tx));
         rx
+    }
+
+    /// The running task that `kind` would have to wait for, by its label.
+    pub fn busy_for(&self, kind: &TaskKind) -> Option<String> {
+        let st = self.shared.state.read();
+        st.current_kind.as_ref().filter(|running| !running.yields_to(kind)).map(TaskKind::label)
     }
 
     /// PNG of the Roblox window's client area (None when Roblox has no window).
@@ -1514,8 +1522,9 @@ impl Scheduler {
             TaskKind::AutoRollCheck => "auto_roll".into(),
             TaskKind::IntervalItem { item, nth } => item_key(item, *nth),
             TaskKind::CraftDue { jobs } => {
+                // Right after what cut it off, before the idle activity walks away from the cauldron.
                 for (potion, nth) in jobs {
-                    self.due.insert(craft_key(potion, *nth), Instant::now() + Duration::from_secs(30));
+                    self.due.insert(craft_key(potion, *nth), Instant::now());
                 }
                 return;
             }
@@ -1568,8 +1577,8 @@ fn pop_task(queue: &mut Vec<QueuedTask>, manual_only: bool) -> Option<QueuedTask
 
 fn recompute_pending(shared: &Shared, queue: &[QueuedTask]) {
     let now = Instant::now();
-    let p = queue.iter().filter(|t| t.not_before.is_none_or(|nb| nb <= now)).map(QueuedTask::prio).max().unwrap_or(0);
-    shared.control.set_pending(p);
+    let ready = queue.iter().filter(|t| t.not_before.is_none_or(|nb| nb <= now));
+    shared.control.set_pending(ready.map(|t| t.kind.cut_in_priority()).max().unwrap_or(0));
 }
 
 fn execute(shared: &Arc<Shared>, task: &QueuedTask, fishing_state: &mut FishingState) -> (bool, Option<Abort>) {
@@ -1577,6 +1586,7 @@ fn execute(shared: &Arc<Shared>, task: &QueuedTask, fishing_state: &mut FishingS
     {
         let mut st = shared.state.write();
         st.current_task = Some(label.clone());
+        st.current_kind = Some(task.kind.clone());
         st.detail.clear();
     }
     shared.repaint();
@@ -1617,6 +1627,7 @@ fn execute(shared: &Arc<Shared>, task: &QueuedTask, fishing_state: &mut FishingS
     {
         let mut st = shared.state.write();
         st.current_task = None;
+        st.current_kind = None;
         st.detail.clear();
     }
     shared.repaint();
@@ -1779,5 +1790,25 @@ pub fn run_hosts_helper(action: &str) -> i32 {
             eprintln!("{e:#}");
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_crafting_is_due_again_right_away() {
+        let mut cfg = Config::default();
+        cfg.crafting.enabled = true;
+        cfg.crafting.jobs =
+            vec![crate::config::CraftJob { enabled: true, potion: "Rage Potion".into(), ..Default::default() }];
+        let crafting = TaskKind::CraftDue { jobs: vec![("Rage Potion".into(), 0)] };
+        let mut sched = Scheduler::new();
+        assert!(!sched.due_tasks(&cfg, false).contains(&crafting));
+        sched.retry_soon(&crafting);
+        assert!(sched.due_tasks(&cfg, false).contains(&crafting));
+        // Once, then it's back on its interval.
+        assert!(!sched.due_tasks(&cfg, false).contains(&crafting));
     }
 }

@@ -148,6 +148,21 @@ impl TaskKind {
         }
     }
 
+    /// What this task counts as while it waits for a running one: a preemptible task yields when this is
+    /// above its own priority. The storage screenshots are first in line once the running task is done, but
+    /// only fishing and anti-AFK stop for them: crafting cut off for a picture would start over.
+    pub fn cut_in_priority(&self) -> u8 {
+        match self {
+            TaskKind::AuraStorageShot { .. } | TaskKind::InventoryShot { .. } => TaskKind::Crafting.priority(),
+            _ => self.priority(),
+        }
+    }
+
+    /// Whether this task, while it runs, gives way to `other` (see `Ctx::checkpoint`).
+    pub fn yields_to(&self, other: &TaskKind) -> bool {
+        self.preemptible() && other.cut_in_priority() > self.priority()
+    }
+
     /// May yield to a higher-priority task at a checkpoint.
     pub fn preemptible(&self) -> bool {
         matches!(
@@ -392,5 +407,35 @@ fn run_kind(ctx: &mut Ctx, kind: &TaskKind) -> Step {
         TaskKind::TestPoint { key } => ui::test_point(ctx, key),
         TaskKind::OcrTest { key } => ui::ocr_test(ctx, key),
         TaskKind::ResetCharacter => ui::reset_character(ctx),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn storage_screenshots_wait_for_the_running_task() {
+        let inventory = TaskKind::InventoryShot { search: String::new(), exact: false };
+        let auras = TaskKind::AuraStorageShot { special: false, search: String::new(), exact: false };
+        let crafting = TaskKind::CraftDue { jobs: vec![("Rage Potion".into(), 0)] };
+        for shot in [&inventory, &auras] {
+            for running in [
+                &crafting,
+                &TaskKind::Crafting,
+                &TaskKind::DailyQuest { quest: "Craft Haste Potion I".into() },
+                &TaskKind::QuestBoard,
+                &TaskKind::Dailies,
+            ] {
+                assert!(!running.yields_to(shot), "{} stopped for a screenshot", running.label());
+                // It's still the next one in line.
+                assert!(shot.priority() > running.priority());
+            }
+            assert!(TaskKind::AntiAfk.yields_to(shot));
+        }
+        // What can't wait still cuts in.
+        assert!(crafting.yields_to(&TaskKind::MerchantVisit { merchant: "Mari".into(), arrived_at: 0 }));
+        assert!(crafting.yields_to(&TaskKind::BiomeItems { biome: "Glitched".into() }));
+        assert!(crafting.yields_to(&TaskKind::UseItem { item: "Lucky Potion".into(), amount: 1 }));
     }
 }

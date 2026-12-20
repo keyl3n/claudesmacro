@@ -148,7 +148,35 @@ pub fn craft(ctx: &mut Ctx, jobs: Vec<CraftJob>) -> Step {
     ctx.require_in_game()?;
     ui::prelude(ctx)?;
     paths::play_named(ctx, "stella_cauldron")?;
-    open_cauldron(ctx)?;
+    // Not cut off halfway, so it's known whether there's a cauldron to close.
+    ctx.critical(open_cauldron)?;
+    let crafted = craft_jobs(ctx, jobs);
+    // Also when a step failed or another task takes over: no other menu opens behind the cauldron. (A Stop
+    // can't click.)
+    let closed = ctx.critical(|ctx| close_cauldron(ctx, crafted.is_ok()));
+    crafted?;
+    closed?;
+    ctx.stat(Stat::CraftSession);
+    Ok(())
+}
+
+/// Close the cauldron. Unless the jobs are `finished`, the Add Ingredients panel may be open on top of it, or
+/// still opening from the last click.
+fn close_cauldron(ctx: &mut Ctx, finished: bool) -> Step {
+    if !finished && ctx.has_key("potion_add_cancel_button") {
+        ctx.sleep_ms(1000)?;
+        ctx.click_key("potion_add_cancel_button")?;
+        ctx.sleep_ms(400)?;
+    }
+    if ctx.has_key("potion_close_button") {
+        ctx.click_key("potion_close_button")?;
+        ctx.sleep_ms(400)?;
+    }
+    Ok(())
+}
+
+/// Craft `jobs` at the open cauldron.
+fn craft_jobs(ctx: &mut Ctx, jobs: Vec<CraftJob>) -> Step {
     let (add_wait, craft_wait) = (
         (ctx.cfg.crafting.add_wait_s.max(0.3) * 1000.0) as u64,
         (ctx.cfg.crafting.craft_wait_s.max(1.0) * 1000.0) as u64,
@@ -186,11 +214,6 @@ pub fn craft(ctx: &mut Ctx, jobs: Vec<CraftJob>) -> Step {
         }
         ctx.log(format!("Crafted {} ({} cycles)", job.potion, job.cycles.max(1)));
     }
-    if ctx.has_key("potion_close_button") {
-        ctx.click_key("potion_close_button")?;
-        ctx.sleep_ms(400)?;
-    }
-    ctx.stat(Stat::CraftSession);
     Ok(())
 }
 

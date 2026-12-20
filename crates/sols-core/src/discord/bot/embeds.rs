@@ -178,9 +178,14 @@ pub fn stats(stats: &Stats, lifetime: bool) -> Value {
     e
 }
 
-pub fn task_queued(label: &str, paused: bool) -> Value {
-    let desc = if paused { "The macro is paused: this runs after `/start`." } else { "Waiting for its turn." };
-    embed(&format!("Queued: {label}"), desc, STATUS_YELLOW)
+/// `busy`: the running task it has to wait for.
+pub fn task_queued(label: &str, paused: bool, busy: Option<&str>) -> Value {
+    let desc = match busy {
+        _ if paused => "The macro is paused: this runs after `/start`.".to_string(),
+        Some(task) => format!("Waiting for this to finish: {task}"),
+        None => "Waiting for its turn.".to_string(),
+    };
+    embed(&format!("Queued: {label}"), &desc, STATUS_YELLOW)
 }
 
 pub fn task_running(label: &str) -> Value {
@@ -188,32 +193,38 @@ pub fn task_running(label: &str) -> Value {
 }
 
 pub fn task_finished(label: &str, result: &Result<(), Abort>) -> Value {
-    match result {
-        Ok(()) => embed(&format!("{label}: done"), "", STATUS_GREEN),
-        Err(Abort::Stopped) => embed(
-            &format!("{label}: stopped"),
-            "Stopped before it finished (Stop was pressed, or Roblox had to be relaunched).",
-            STATUS_RED,
-        ),
-        Err(Abort::Preempted) => embed(
-            &format!("{label}: interrupted"),
-            "A higher-priority task needed the game. Run it again later.",
-            STATUS_YELLOW,
-        ),
-        Err(Abort::Failed(m)) => embed(&format!("{label}: failed"), m, STATUS_RED),
-    }
+    let (title, desc, color) = task_result(label, result);
+    embed(&title, &desc, color)
+}
+
+/// How a task ended, as (title, description, color).
+pub fn task_result(label: &str, result: &Result<(), Abort>) -> (String, String, u32) {
+    let (end, desc, color) = match result {
+        Ok(()) => ("done", "", STATUS_GREEN),
+        Err(Abort::Stopped) => {
+            ("stopped", "Stopped before it finished (Stop was pressed, or Roblox had to be relaunched).", STATUS_RED)
+        }
+        Err(Abort::Preempted) => {
+            ("interrupted", "A higher-priority task needed the game. Run it again later.", STATUS_YELLOW)
+        }
+        Err(Abort::Failed(m)) => ("failed", m.as_str(), STATUS_RED),
+    };
+    (format!("{label}: {end}"), desc.to_string(), color)
 }
 
 pub fn task_dropped(label: &str) -> Value {
     info(&format!("{label}: not queued"), "The same action is already waiting to run.")
 }
 
-pub fn task_still_waiting(label: &str, started: bool) -> Value {
+/// `to_webhook`: its picture is posted to the webhook later.
+pub fn task_still_waiting(label: &str, started: bool, to_webhook: bool) -> Value {
     let what = if started { "still running" } else { "still waiting" };
-    info(
-        &format!("{label}: {what}"),
-        "Discord only lets a reply be updated for 15 minutes. Check `/status` or `/logs` for the result.",
-    )
+    let then = if to_webhook {
+        "The screenshot goes to your webhook once it's taken."
+    } else {
+        "Check `/status` or `/logs` for the result."
+    };
+    info(&format!("{label}: {what}"), &format!("Discord only lets a reply be updated for 15 minutes. {then}"))
 }
 
 pub fn settings_page(cfg: &Config, key: &str) -> Value {
@@ -304,6 +315,15 @@ mod tests {
         assert!(e["description"].as_str().unwrap().contains("**Biomes seen:** 3"));
         assert_eq!(e["fields"][0]["value"], "Windy: 2\nRainy: 1");
         assert_eq!(e["footer"]["text"], format!("{} {}", crate::APP_NAME, crate::APP_VERSION));
+    }
+
+    #[test]
+    fn a_queued_task_says_what_it_waits_for() {
+        let desc = |paused, busy| task_queued("Inventory screenshot (Items)", paused, busy)["description"].clone();
+        assert_eq!(desc(false, None), "Waiting for its turn.");
+        let crafting = Some("Stella crafting (Rage Potion)");
+        assert_eq!(desc(false, crafting), "Waiting for this to finish: Stella crafting (Rage Potion)");
+        assert_eq!(desc(true, crafting), "The macro is paused: this runs after `/start`.");
     }
 
     #[test]

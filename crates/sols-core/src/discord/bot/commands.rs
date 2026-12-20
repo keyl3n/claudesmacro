@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::RecvTimeoutError;
+use crossbeam_channel::{Receiver, RecvTimeoutError};
 use serde_json::{Value, json};
 
 use super::{BotCtx, embeds, rest};
@@ -15,6 +15,7 @@ use crate::automation::{RunState, TaskKind, TaskUpdate};
 use crate::config::{BotConfig, Config, settings};
 use crate::data::{auras, items};
 use crate::discord::messages::{STATUS_GREEN, STATUS_RED, STATUS_YELLOW};
+use crate::engine::Engine;
 
 const COMMAND: u64 = 2;
 const AUTOCOMPLETE: u64 = 4;
@@ -440,12 +441,15 @@ pub(super) fn handle(bot: &BotCtx, raw: &Value) {
 
 /// Queue a task, reply "Queued", then edit the reply as it starts and ends. The final reply shows
 /// the picture the task took, if it took one; otherwise, with `screenshot`, the Roblox window.
+/// A storage screenshot that comes too late for the reply goes to the webhook.
 fn run_task(out: Out, kind: TaskKind, screenshot: bool) {
     let engine = &out.bot.engine;
     let label = kind.label();
     let paused = engine.run_state() == RunState::Paused;
+    let busy = engine.busy_for(&kind);
+    let takes_picture = matches!(kind, TaskKind::AuraStorageShot { .. } | TaskKind::InventoryShot { .. });
     let rx = engine.run_now_tracked(kind);
-    out.reply(embeds::task_queued(&label, paused));
+    out.reply(embeds::task_queued(&label, paused, busy.as_deref()));
     // A reply can be edited for 15 minutes.
     let deadline = Instant::now() + Duration::from_secs(14 * 60);
     let mut started = false;
@@ -469,7 +473,28 @@ fn run_task(out: Out, kind: TaskKind, screenshot: bool) {
                 return;
             }
             Err(RecvTimeoutError::Timeout) => {
-                out.edit(embeds::task_still_waiting(&label, started), None);
+                // Not a private reply's: others may see the webhook's channel.
+                let to_webhook = takes_picture && !out.private && !engine.config().webhook.urls.is_empty();
+                out.edit(embeds::task_still_waiting(&label, started, to_webhook), None);
+                if to_webhook {
+                    post_late_picture(engine, &label, &rx, shot);
+                }
+                return;
+            }
+        }
+    }
+}
+
+/// Wait for a storage screenshot that the reply can't show anymore, then post it to the webhook.
+fn post_late_picture(engine: &Engine, label: &str, rx: &Receiver<TaskUpdate>, mut shot: Option<Vec<u8>>) {
+    // Ends when the task is dropped, too: that closes the channel.
+    while let Ok(update) = rx.recv() {
+        match update {
+            TaskUpdate::Started => {}
+            TaskUpdate::Screenshot(png) => shot = Some(png),
+            TaskUpdate::Finished(result) => {
+                let (title, desc, color) = embeds::task_result(label, &result);
+                engine.shared().send_status(&title, &desc, color, shot);
                 return;
             }
         }

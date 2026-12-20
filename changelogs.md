@@ -1,3 +1,11 @@
+## v1.2.3
+- **Fixed `/inventory` and `/aura-storage` interrupting crafting.** The macro tried to open the inventory while the cauldron was still open, which can't work, and then went back to fishing. The screenshot now waits until the running task is done, whether that's crafting, the quest board or something else, and only interrupts fishing. Not yet tried in the game
+  - The bot's reply says which task it's waiting for
+  - Discord only lets the bot update a reply for 15 minutes. If the wait is longer than that, the screenshot goes to your webhook instead, unless **Private replies** is on
+- **Fixed the cauldron being left open when something more important interrupts crafting**, like a merchant or the items for a biome. It covered the inventory and the other menus. The macro now closes it first. Not yet tried in the game
+  - Interrupted crafting starts again right after the interruption, instead of after some fishing
+  - Fixed everything being crafted a second time when a merchant arrived just as crafting finished
+
 ## v1.2.2
 - **Fixed the macro failing to unequip your aura.** Since a game update in December, the Aura Storage opens without an aura selected. The macro thought it hadn't opened, so it walked with the aura still equipped. It now searches for the equipped aura by its name, and goes through the copies if you have more than one. Tried in the game with 16 copies of Celestial
   - Fixed the list in the Aura Storage being scrolled down by accident. The macro zooms the camera out with the mouse wheel, and sometimes did that while the storage was open. It now closes the storage first, and scrolls the list to the top before it picks an aura
