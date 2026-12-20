@@ -386,9 +386,10 @@ fn buy_from_flarg(app: &mut App, ui: &mut Ui) {
     help(
         ui,
         "Walks to Captain Flarg after the daily reset, 00:00 UTC (7 pm EST, 8 pm EDT), and about 5 minutes after the \
-         macro starts if something is still missing that day. Also buys right after selling fish. Items with a daily \
-         stock come first: if your Fish Points don't reach for one, the macro saves up and buys nothing else until \
-         then. Each item's name, price and total are read before buying, and an item whose price doesn't match this \
+         macro starts if something is still missing that day. If it sells fish for you (see above), it sells what you \
+         caught so far first, so those points can be spent too. Also buys right after every other sale. Items with a \
+         daily stock come first: if your Fish Points don't reach for one, the macro saves up and buys nothing else \
+         until then. Each item's name, price and total are read before buying, and an item whose price doesn't match this \
          list is skipped. It works with any idle activity. Uses the 'fishing_sell' path and the Shop and Confirm \
          Purchase entries in the Fishing calibration group (the 1920x1080 windowed preset has them).",
     );

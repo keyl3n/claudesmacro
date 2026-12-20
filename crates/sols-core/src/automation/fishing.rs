@@ -19,6 +19,7 @@ use crate::config::calibration::Rect;
 use crate::platform::capture::{self, Frame};
 use crate::platform::input;
 use crate::tracking::stats::Stat;
+use crate::util::group_thousands;
 
 use super::ctx::{Abort, Ctx, Step, fail};
 use super::fishing_vision::{self as vision, Dialog};
@@ -640,7 +641,8 @@ pub fn cycle(ctx: &mut Ctx, st: &mut FishingState) -> Step<bool> {
     Ok(caught)
 }
 
-/// Walk from spawn to Captain Flarg and open his shop. Nothing here checks that it opened.
+/// Walk from spawn to Captain Flarg and open his shop. Nothing here checks that it opened: see
+/// [`fishing_shop::walk_until_open`].
 pub(super) fn walk_to_shop(ctx: &mut Ctx) -> Step {
     ui::prelude(ctx)?;
     ctx.shared.state.write().in_limbo = false;
@@ -676,7 +678,62 @@ pub fn sell_trip(ctx: &mut Ctx, st: &mut FishingState) -> Step {
             false,
         );
     }
-    walk_to_shop(ctx)?;
+    if let Err(e) = fishing_shop::walk_until_open(ctx) {
+        if matches!(e, Abort::Failed(_)) {
+            // The fish stay for the next sale. Trying again after every catch would leave little time to fish.
+            st.casts_since_sell = 0;
+        }
+        return Err(e);
+    }
+    sell_fish(ctx)?;
+    st.casts_since_sell = 0;
+    fishing_shop::buy_while_open(ctx)?;
+    ctx.click_key("fishing_shop_close_button")?;
+    ctx.shared.state.write().fishing_shop_open = false;
+    ctx.sleep_ms(400)?;
+    // Closing the shop ends the conversation, but if the shop never opened he is still talking.
+    super::dialogue::close_if_open(ctx, "Captain Flarg")?;
+    paths::play_named(ctx, "fishing_return").map_err(|e| match e {
+        Abort::Failed(m) => Abort::Failed(format!("walking back to the fishing spot: {m}")),
+        other => other,
+    })?;
+    ctx.sleep_ms(500)?;
+    ctx.moved = false;
+    Ok(())
+}
+
+/// Rounds of a sale without a change in your Fish Points after which nothing is left to sell.
+const SOLD_OUT_ROUNDS: u32 = 3;
+
+/// Tells from your Fish Points when a sale is over. It only trusts them once they went up during this
+/// sale: before that, points that stay the same could also mean that they aren't shown right here.
+#[derive(Default)]
+struct SaleWatch {
+    last: Option<u64>,
+    went_up: bool,
+    unchanged: u32,
+}
+
+impl SaleWatch {
+    /// Take the points after a round (`None` = unreadable) and say whether the sale is over.
+    fn over(&mut self, points: Option<u64>) -> bool {
+        match (self.last, points) {
+            (Some(last), Some(now)) if now == last => self.unchanged += 1,
+            (Some(last), Some(now)) => {
+                self.went_up |= now > last;
+                self.unchanged = 0;
+            }
+            _ => self.unchanged = 0,
+        }
+        self.last = points.or(self.last);
+        self.went_up && self.unchanged >= SOLD_OUT_ROUNDS
+    }
+}
+
+/// Sell every fish in Captain Flarg's shop, which has to be open. Needs the [`SELL_REQUIRED`] entries.
+pub(super) fn sell_fish(ctx: &mut Ctx) -> Step {
+    let before = fishing_shop::points_shown(ctx)?;
+    let mut watch = SaleWatch { last: before, ..SaleWatch::default() };
     if ctx.has_key("fishing_shop_sell_tab") {
         ctx.click_key("fishing_shop_sell_tab")?;
         ctx.sleep_ms(500)?;
@@ -695,24 +752,24 @@ pub fn sell_trip(ctx: &mut Ctx, st: &mut FishingState) -> Step {
                 break;
             }
         }
+        if watch.over(fishing_shop::glance_at_points(ctx)?) {
+            break;
+        }
         if !ctx.cfg.fishing.sell_all {
             continue;
         }
     }
-    fishing_shop::buy_while_open(ctx)?;
-    ctx.click_key("fishing_shop_close_button")?;
-    ctx.shared.state.write().fishing_shop_open = false;
-    ctx.sleep_ms(400)?;
-    // Closing the shop ends the conversation, but if the shop never opened he is still talking.
-    super::dialogue::close_if_open(ctx, "Captain Flarg")?;
+    ctx.sold_fish = true;
     ctx.stat(Stat::FishSellTrip);
-    st.casts_since_sell = 0;
-    paths::play_named(ctx, "fishing_return").map_err(|e| match e {
-        Abort::Failed(m) => Abort::Failed(format!("walking back to the fishing spot: {m}")),
-        other => other,
-    })?;
-    ctx.sleep_ms(500)?;
-    ctx.moved = false;
+    let after = fishing_shop::points_shown(ctx)?;
+    ctx.log(match (before, after) {
+        (Some(b), Some(a)) => format!(
+            "Captain Flarg: done selling fish, your Fish Points went from {} to {}",
+            group_thousands(b),
+            group_thousands(a)
+        ),
+        _ => "Captain Flarg: clicked through the sale, but couldn't read your Fish Points to check it".into(),
+    });
     Ok(())
 }
 
@@ -810,6 +867,22 @@ mod tests {
         assert!(c.update(ms(0), 900, (950, 1014)));
         assert!(!c.update(ms(140), 885, (950, 1014)));
         assert!(c.update(ms(160), 883, (950, 1014)));
+    }
+
+    #[test]
+    fn a_sale_is_over_when_the_points_stop_going_up() {
+        let rounds = |before: Option<u64>, points: &[Option<u64>]| {
+            let mut watch = SaleWatch { last: before, ..SaleWatch::default() };
+            points.iter().position(|p| watch.over(*p)).map(|i| i + 1)
+        };
+        // Two kinds of fish, then nothing.
+        assert_eq!(rounds(Some(10), &[Some(900), Some(1500), Some(1500), Some(1500), Some(1500)]), Some(5));
+        // A round that didn't register is no reason to stop.
+        assert_eq!(rounds(Some(10), &[Some(900), Some(900), Some(900), Some(1500), Some(1500)]), None);
+        // Points that never went up, or can't be read, say nothing: all rounds are played.
+        assert_eq!(rounds(Some(10), &[Some(10); 20]), None);
+        assert_eq!(rounds(None, &[None; 20]), None);
+        assert_eq!(rounds(Some(10), &[Some(900), None, Some(900), Some(900), None, Some(900)]), None);
     }
 
     /// A reel that read `readings`, one capture every 30 ms.

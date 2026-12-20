@@ -231,7 +231,8 @@ Heavenly Potion (1) have a daily stock, which comes back at the daily reset (00:
 the macro splits more than 1,000 into several purchases.
 
 It works with any idle activity. The macro goes to the shop after the daily reset, and about 5 minutes after you start it
-if something is still missing that day. When it sells fish, it also buys there. At the shop, it:
+if something is still missing that day. With **Sell fish at Captain Flarg** on, it sells the fish you caught so far
+first, so those points can be spent too. It also buys after every other sale. At the shop, it:
 
 1. opens the **Buy** tab, clicks an item and reads its name,
 2. presses **Purchase** and reads the price for one. If that doesn't match the list, it doesn't buy the item,

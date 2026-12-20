@@ -33,8 +33,7 @@ struct Window {
     name: &'static str,
     menu: &'static str,
     tab: &'static str,
-    /// The tab to leave the window on (the unequip flow expects the Aura Storage on Regular, which
-    /// lists the equipped aura first).
+    /// The tab to leave the window on (the unequip flow expects the Aura Storage on Regular).
     home_tab: &'static str,
     search: &'static str,
     list: &'static str,
@@ -75,6 +74,39 @@ pub(super) fn open_auras(ctx: &mut Ctx) -> Step {
 
 pub(super) fn close_auras(ctx: &mut Ctx) -> Step {
     close(ctx, &AURAS)
+}
+
+/// Close the Aura Storage and the inventory if something left them open. This goes before every camera
+/// zoom: the wheel scrolls their lists instead, and neither a search nor opening them again scrolls them
+/// back up, so the first slot wouldn't show the first item anymore.
+pub(super) fn close_leftovers(ctx: &mut Ctx) -> Step {
+    for w in [&AURAS, &INVENTORY] {
+        if ctx.has_key(w.close) && is_open(ctx, w)? == Some(true) {
+            ctx.log(format!("The {} was left open; closing it before zooming the camera", w.name));
+            close(ctx, w)?;
+        }
+    }
+    Ok(())
+}
+
+/// Scroll the open Aura Storage's list to the top, if the list is calibrated. The camera has to be zoomed
+/// out (see the module docs).
+pub(super) fn auras_to_top(ctx: &mut Ctx) -> Step {
+    if !ctx.has_key(AURAS.list) {
+        return Ok(());
+    }
+    let list = ctx.region(AURAS.list)?;
+    scroll_to_end(ctx, list, true, AURAS.name)
+}
+
+/// Is the Aura Storage open? `None` when that can't be checked (see [`is_open`]).
+pub(super) fn auras_open(ctx: &mut Ctx) -> Step<Option<bool>> {
+    is_open(ctx, &AURAS)
+}
+
+/// Type `text` in the open Aura Storage's search box, in place of what's there.
+pub(super) fn search_auras(ctx: &mut Ctx, text: &str) -> Step {
+    set_search(ctx, &AURAS, text)
 }
 
 /// The text typed in the search box: `term` as-is (the game's search reads it as a pattern), or
@@ -207,13 +239,11 @@ fn wait_open(ctx: &mut Ctx, w: &Window, ms: u64) -> Step<Option<bool>> {
     Ok(last)
 }
 
-/// Open the window, unless it is already open (its menu button toggles, so a second click would
-/// close it). The camera is zoomed out first (see the module docs and [`ui::leave_first_person`]).
+/// Open the window. The camera is zoomed out first (see the module docs and [`ui::leave_first_person`]),
+/// with the window closed: one left open is closed and opened again.
 fn open(ctx: &mut Ctx, w: &Window) -> Step {
+    close_leftovers(ctx)?;
     ui::leave_first_person(ctx)?;
-    if is_open(ctx, w)? == Some(true) {
-        return Ok(());
-    }
     let (x, y) = ctx.point(w.menu)?;
     if w.menu == "aura_menu" {
         // Beside an open chat's quick-chat button, which sits on top of the Aura Storage button.
@@ -230,8 +260,11 @@ fn open(ctx: &mut Ctx, w: &Window) -> Step {
         }
         Some(false) if w.menu == "aura_menu" => {
             ctx.log("The Aura Storage didn't open; trying again with the chat closed");
+            // Without zooming out again, and without closing it again if it only was slow to open.
             let opened = ui::with_chat_closed(ctx, |ctx| {
-                ui::leave_first_person(ctx)?;
+                if is_open(ctx, w)? == Some(true) {
+                    return Ok(Some(true));
+                }
                 ctx.click_key("aura_menu")?;
                 wait_open(ctx, w, 2500)
             })?;

@@ -1572,7 +1572,7 @@ fn recompute_pending(shared: &Shared, queue: &[QueuedTask]) {
     shared.control.set_pending(p);
 }
 
-fn execute(shared: &Arc<Shared>, task: &QueuedTask) -> (bool, Option<Abort>) {
+fn execute(shared: &Arc<Shared>, task: &QueuedTask, fishing_state: &mut FishingState) -> (bool, Option<Abort>) {
     let label = task.kind.label();
     {
         let mut st = shared.state.write();
@@ -1587,6 +1587,9 @@ fn execute(shared: &Arc<Shared>, task: &QueuedTask) -> (bool, Option<Abort>) {
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| tasks::run(&mut ctx, &task.kind)));
     input::release_all();
     let moved = ctx.moved || task.kind.moves_character();
+    if ctx.sold_fish {
+        fishing_state.casts_since_sell = 0;
+    }
     let screenshot = ctx.screenshot.take();
     let abort = match result {
         Ok(Ok(())) => {
@@ -1647,7 +1650,7 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
                 idle_dirty = true;
                 queue.retain(|t| t.manual);
                 if let Some(t) = pop_task(&mut queue, true) {
-                    let _ = execute(&shared, &t);
+                    let _ = execute(&shared, &t, &mut fishing_state);
                     continue;
                 }
                 shared.control.sleep(Duration::from_millis(300));
@@ -1665,7 +1668,7 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
         }
         if let Some(t) = pop_task(&mut queue, false) {
             recompute_pending(&shared, &queue);
-            let (moved, abort) = execute(&shared, &t);
+            let (moved, abort) = execute(&shared, &t, &mut fishing_state);
             if moved {
                 idle_dirty = true;
             }

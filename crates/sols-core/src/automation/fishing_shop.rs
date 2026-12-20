@@ -2,8 +2,9 @@
 //! sold in), up to a number per item and day.
 //!
 //! The shop's stock resets once a day, so a trip is made after the daily reset (or after the macro
-//! starts), and [`fishing::sell_trip`] buys what's still missing while it's at the shop anyway. What
-//! was bought is kept in `data/fishing_shop.json`, so a restart doesn't buy it twice.
+//! starts), and [`fishing::sell_trip`] buys what's still missing while it's at the shop anyway. A trip
+//! sells the fish caught so far first (unless selling is turned off): their points may be what the list
+//! needs. What was bought is kept in `data/fishing_shop.json`, so a restart doesn't buy it twice.
 //!
 //! Everything is checked on screen before points are spent: the left side has to name the item, the
 //! Confirm Purchase window has to show its known price for one, and then the right total for the
@@ -163,8 +164,10 @@ struct Report {
     points_left: Option<u64>,
 }
 
-/// Walk to Captain Flarg and buy what's still missing today.
+/// Walk to Captain Flarg, sell the fish caught so far, and buy what's still missing today.
 pub fn visit(ctx: &mut Ctx) -> Step {
+    // Not being in the game (a rejoin) says nothing about the shop, so that isn't one of the day's trips.
+    ctx.require_in_game()?;
     let result = trip(ctx);
     if !ctx.manual && matches!(result, Ok(()) | Err(Abort::Failed(_))) {
         update(|d| d.trips += 1);
@@ -198,10 +201,25 @@ fn trip(ctx: &mut Ctx) -> Step {
     if is_open(ctx)? {
         ctx.critical(close)?;
     }
+    walk_until_open(ctx)?;
+    let mut report = Report::default();
+    let result = sell_first(ctx).and_then(|()| buy_all(ctx, &cfg, &mut report));
+    finish(ctx, &cfg, report);
+    // Whatever happened, don't leave the window in front of the next task.
+    if !matches!(result, Err(Abort::Stopped)) {
+        ctx.critical(close)?;
+    }
+    result
+}
+
+/// Walk to Captain Flarg and open his shop. If it doesn't open, reset and walk there again. Without OCR or
+/// the place of the shop's title that can't be checked, so the first walk has to do.
+pub(super) fn walk_until_open(ctx: &mut Ctx) -> Step {
+    let readable = ctx.shared.ocr.status().is_ok() && ctx.has_key("fishing_shop_title_region");
     for walk in 1.. {
         ctx.status("Walking to Captain Flarg's shop");
         fishing::walk_to_shop(ctx)?;
-        if wait_open(ctx)? {
+        if !readable || wait_open(ctx)? {
             break;
         }
         if walk == WALKS {
@@ -213,14 +231,17 @@ fn trip(ctx: &mut Ctx) -> Step {
         }
         ctx.log("The Fishing Shop didn't open; walking to Captain Flarg again");
     }
-    let mut report = Report::default();
-    let result = buy_all(ctx, &cfg, &mut report);
-    finish(ctx, &cfg, report);
-    // Whatever happened, don't leave the window in front of the next task.
-    if !matches!(result, Err(Abort::Stopped)) {
-        ctx.critical(close)?;
+    Ok(())
+}
+
+/// Sell the fish caught since the last sale, so their points can be spent on this trip. Without it, a
+/// trip between two sales finds the points already spent and buys nothing.
+fn sell_first(ctx: &mut Ctx) -> Step {
+    if !ctx.cfg.fishing.sell_enabled || !fishing::SELL_REQUIRED.iter().all(|k| ctx.has_key(k)) {
+        return Ok(());
     }
-    result
+    ctx.status("Selling fish at Captain Flarg before buying");
+    fishing::sell_fish(ctx)
 }
 
 /// Buy what's still missing today in the shop that's already open (after selling fish).
@@ -306,6 +327,22 @@ fn look_at_points(ctx: &mut Ctx) -> Step<Option<u64>> {
     // OCR only helps where the digits are too small to tell apart by their shapes.
     Ok(game_digits::read_number(&f, Ink::Blue)
         .or_else(|| number(&NUMBER_READS.iter().map(|o| ocr_text(&ctx.shared.ocr, &f, *o)).collect::<Vec<_>>())))
+}
+
+/// Your Fish Points as the open shop shows them, for the log. `None` when they can't be read.
+pub(super) fn points_shown(ctx: &mut Ctx) -> Step<Option<u64>> {
+    if !ctx.has_key("fishing_shop_points_region") {
+        return Ok(None);
+    }
+    read_points(ctx)
+}
+
+/// [`points_shown`] from a single look, for something that looks often.
+pub(super) fn glance_at_points(ctx: &mut Ctx) -> Step<Option<u64>> {
+    if !ctx.has_key("fishing_shop_points_region") {
+        return Ok(None);
+    }
+    look_at_points(ctx)
 }
 
 /// Is the shop's window open (also behind Confirm Purchase)?

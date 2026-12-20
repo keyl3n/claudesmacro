@@ -1,3 +1,13 @@
+## v1.2.2
+- **Fixed the macro failing to unequip your aura.** Since a game update in December, the Aura Storage opens without an aura selected. The macro thought it hadn't opened, so it walked with the aura still equipped. It now searches for the equipped aura by its name, and goes through the copies if you have more than one. Tried in the game with 16 copies of Celestial
+  - Fixed the list in the Aura Storage being scrolled down by accident. The macro zooms the camera out with the mouse wheel, and sometimes did that while the storage was open. It now closes the storage first, and scrolls the list to the top before it picks an aura
+  - Fixed the Aura Storage being closed again when it was slow to open
+- **Fixed the trip to Captain Flarg's shop buying nothing while you still had fish to sell.** The trip after the daily reset only bought, so with few Fish Points it left with nothing. It now sells your fish first, if selling is turned on, and then buys. Tried in the game
+  - The sale ends as soon as your points stop going up, instead of always clicking through every round
+  - Fixed a trip that was cut off by a rejoin counting as one of the day's four trips
+- **Fixed sales being skipped when the walk to Captain Flarg got stuck.** The sale after a number of catches didn't notice when the shop never opened. It now resets and walks there again, up to three times, like the trip to his shop already did. Not yet tried in the game for this sale
+- Fixed the macro starting a conversation by accident when it reset the character next to an NPC. It clicked the middle of the screen, where the NPC's **Talk** button is
+
 ## v1.2.1
 - **Fixed new items missing from the item suggestions.** 55 were added from the wiki, so they now show up when you type an item's name on the Items page or in the Discord bot's `/use-item` and `/inventory`. The names come from the wiki and weren't all checked in the game, so if the macro can't find one, compare it with the name in your inventory
   - Ado event: Miracle Rose, Ado's Concert Box, Ado's Fan Point, and both Concert Tickets

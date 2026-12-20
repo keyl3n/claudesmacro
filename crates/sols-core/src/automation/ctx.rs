@@ -54,6 +54,8 @@ pub struct Ctx {
     win: Option<RobloxWindow>,
     /// Set by flows that move the character (idle activity must re-run its setup).
     pub moved: bool,
+    /// The fish were sold, so the count towards the next sale starts over.
+    pub sold_fish: bool,
     /// A picture the task took for whoever queued it (the Discord bot's reply).
     pub screenshot: Option<Vec<u8>>,
 }
@@ -62,7 +64,19 @@ impl Ctx {
     pub fn new(shared: Arc<Shared>, prio: u8, preemptible: bool, manual: bool) -> Self {
         let cfg = shared.config.load_full();
         let epoch = shared.control.epoch();
-        Self { shared, cfg, epoch, prio, preemptible, critical: 0, manual, win: None, moved: false, screenshot: None }
+        Self {
+            shared,
+            cfg,
+            epoch,
+            prio,
+            preemptible,
+            critical: 0,
+            manual,
+            win: None,
+            moved: false,
+            sold_fish: false,
+            screenshot: None,
+        }
     }
 
     fn epoch_ok(&self) -> Step {

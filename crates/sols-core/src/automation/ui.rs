@@ -45,13 +45,19 @@ pub fn reset_character(ctx: &mut Ctx) -> Step {
     Ok(())
 }
 
-/// Click the middle of the game world, which takes the keyboard away from a focused chat box
-/// (Roblox drops a TextBox's focus on any click outside it). Harmless when nothing is focused.
+/// Where a click reaches the game world and nothing else: right of the game's windows, left of the player
+/// list. Not the middle: next to an NPC their "E Talk" prompt is there, and a click on it starts the
+/// conversation just like E does.
+fn empty_spot(client: Rect) -> (i32, i32) {
+    (client.x + client.w * 78 / 100, client.y + client.h / 2)
+}
+
+/// Click the game world, which takes the keyboard away from a focused chat box (Roblox drops a
+/// TextBox's focus on any click outside it). Harmless when nothing is focused.
 pub fn release_chat_focus(ctx: &mut Ctx) -> Step {
-    let c = ctx.client()?;
-    let (cx, cy) = c.center();
-    input::smooth_move_to(cx, cy, 4, Duration::from_millis(40));
-    ctx.click_xy(cx, cy)?;
+    let (x, y) = empty_spot(ctx.client()?);
+    input::smooth_move_to(x, y, 4, Duration::from_millis(40));
+    ctx.click_xy(x, y)?;
     ctx.sleep_ms(150)
 }
 
@@ -179,6 +185,7 @@ pub fn prelude(ctx: &mut Ctx) -> Step {
     }
     reset_character(ctx)?;
     reset_camera(ctx)?;
+    super::storage_view::close_leftovers(ctx)?;
     zoom_normalize(ctx)
 }
 
@@ -190,21 +197,25 @@ fn aura_is_none(ctx: &Ctx) -> Option<bool> {
 /// Zoom the camera out a little over the middle of the screen. In first person Roblox locks the
 /// cursor to the centre, so every click on a menu would land in the middle of the screen instead.
 /// Wheel-down only ever zooms out, so this can never put the camera into first person.
-/// The wheel turns over the game world at the right edge, not the centre: an open (or late-opening)
-/// Aura Storage or inventory sits over the centre, and the wheel would scroll its list down instead,
-/// and searching doesn't scroll the Aura Storage back up.
+/// The wheel turns over the game world at the right edge, not the centre, where a window would catch it.
+/// Never call it while the Aura Storage or the inventory may be open (see
+/// [`super::storage_view::close_leftovers`]): the mouse can cross the list on its way there.
 pub(super) fn leave_first_person(ctx: &mut Ctx) -> Step {
     let c = ctx.client()?;
     let (x, y) = (c.x + c.w * 92 / 100, c.y + c.h / 2);
     input::smooth_move_to(x, y, 4, Duration::from_millis(40));
+    // Roblox takes a few frames to notice where the mouse is. Without the pause, the wheel still scrolled the
+    // Aura Storage's list that the mouse had just crossed, in 3 of 6 tries in the game.
+    ctx.sleep_ms(120)?;
     ctx.scroll(-10, 25)?;
     ctx.sleep_ms(250)
 }
 
 /// Unequip the current aura through the Aura Storage, checking its Equip/Unequip button (see
 /// [`super::aura_storage`]). Skipped when the game's status already says no aura is equipped.
-/// No mouse wheel inside the storage: when its list can't scroll any further Roblox hands the
-/// wheel to the camera, which zooms into first person and sends every click to the screen centre.
+/// The only mouse wheel inside the storage is the careful scroll to the top of its list: when the list
+/// can't scroll any further, Roblox hands the wheel to the camera, and zooming into first person sends
+/// every click to the screen centre.
 pub fn unequip_aura(ctx: &mut Ctx) -> Step {
     if aura_is_none(ctx) == Some(true) {
         return Ok(());
@@ -435,7 +446,7 @@ pub fn ocr_test(ctx: &mut Ctx, key: &str) -> Step {
 
 #[cfg(test)]
 mod tests {
-    use super::{exact_search, find_label, godly_row};
+    use super::{empty_spot, exact_search, find_label, godly_row};
     use crate::config::calibration::Rect;
     use crate::data::recipes::GodlyPotion;
     use crate::platform::capture::frame_from_png;
@@ -466,6 +477,22 @@ mod tests {
         }
         assert_eq!(find_label(&row, GodlyPotion::Hades), None);
         assert!(find_label(&row, GodlyPotion::Zeus).is_some());
+    }
+
+    /// Measured on screenshots of a 1920x1017 client.
+    #[test]
+    fn the_empty_spot_is_empty() {
+        let client = Rect::new(0, 0, 1920, 1017);
+        let flarg_prompt = Rect::new(855, 458, 170, 73);
+        let mari_prompt = Rect::new(902, 486, 125, 72);
+        let fishing_shop = Rect::new(431, 228, 1058, 561);
+        let player_list = Rect::new(1523, 8, 393, 1009);
+        let (cx, cy) = client.center();
+        assert!(flarg_prompt.contains(cx, cy) && mari_prompt.contains(cx, cy), "why it isn't the middle");
+        let (x, y) = empty_spot(client);
+        for taken in [flarg_prompt, mari_prompt, fishing_shop, player_list] {
+            assert!(!taken.contains(x, y), "({x}, {y}) is in {taken:?}");
+        }
     }
 
     #[test]
