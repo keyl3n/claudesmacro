@@ -1,3 +1,12 @@
+## v1.2.1
+- **Fixed new items missing from the item suggestions.** 55 were added from the wiki, so they now show up when you type an item's name on the Items page or in the Discord bot's `/use-item` and `/inventory`. The names come from the wiki and weren't all checked in the game, so if the macro can't find one, compare it with the name in your inventory
+  - Ado event: Miracle Rose, Ado's Concert Box, Ado's Fan Point, and both Concert Tickets
+  - Halloween 2026: Hallow Point, Conductor Pumpkin, Soul-Scooping Shovel, Baton of Ruin, and the three Pumpkin Potion Chests
+  - The nine drives for the Biome Selector
+  - Fortune Spoid I, II and III, Red Moon Potion I and II, Raid Potion, Huge Fortune Potion I, Sizemin and Sizemax Potion, Video Event Potion Chest, Gear Basing, and Fish?
+  - The Easter 2026 eggs, and five items from the 2025 Halloween and Christmas events
+- Fixed `/aura-storage` and `/inventory` missing from the list of commands on the Discord bot page
+
 ## v1.2.0
 - **Fixed the macro saying it bought things from Captain Flarg that it hadn't.** It could report thousands of potions, for example 4,602 Haste Potion III, without buying one. It misread your Fish Points after a click that did nothing, and took that as proof. Tried in the game with one Warp Potion and 285 Haste Potion III
   - A purchase now only counts when the buy button took the click and your points went down by exactly the total

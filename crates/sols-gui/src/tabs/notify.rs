@@ -9,6 +9,21 @@ use crate::app::App;
 use crate::tutorial::{self, Spot};
 use crate::widgets::{biome_checklist, csv_editor, help, ping_editor, section_title};
 
+/// The slash commands on the Discord bot page, in the order the bot registers them.
+const BOT_COMMANDS: &[(&str, &str)] = &[
+    ("/status", "What the macro is doing, optionally with a screenshot"),
+    ("/start  /pause  /stop", "Same as the Start, Pause and Stop buttons"),
+    ("/run", "Any Run now action. The reply updates when it finishes"),
+    ("/use-item", "Use an item from the inventory"),
+    ("/aura-storage", "A screenshot of your Aura Storage: the Regular or Special tab, optionally with a search"),
+    ("/inventory", "A screenshot of your item inventory, optionally with a search"),
+    ("/stats", "Session or lifetime stats"),
+    ("/screenshot", "A screenshot of the Roblox window"),
+    ("/logs", "The latest lines of the Logs page"),
+    ("/settings view", "The settings of one page"),
+    ("/settings set", "Change one setting (saved right away), except the bot's own settings and calibration"),
+];
+
 pub fn webhook(app: &mut App, ui: &mut Ui) {
     let c = &mut app.draft.webhook;
     let top = tutorial::top(ui);
@@ -116,17 +131,7 @@ pub fn bot(app: &mut App, ui: &mut Ui, st: &SharedState) {
     let top = tutorial::top(ui);
     section_title(ui, "Commands");
     egui::Grid::new("bot_commands").num_columns(2).striped(true).show(ui, |ui| {
-        for (cmd, what) in [
-            ("/status", "What the macro is doing, optionally with a screenshot"),
-            ("/start  /pause  /stop", "Same as the Start, Pause and Stop buttons"),
-            ("/run", "Any Run now action. The reply updates when it finishes"),
-            ("/use-item", "Use an item from the inventory"),
-            ("/stats", "Session or lifetime stats"),
-            ("/screenshot", "A screenshot of the Roblox window"),
-            ("/logs", "The latest lines of the Logs page"),
-            ("/settings view", "The settings of one page"),
-            ("/settings set", "Change one setting (saved right away), except the bot's own settings and calibration"),
-        ] {
+        for &(cmd, what) in BOT_COMMANDS {
             ui.monospace(cmd);
             ui.label(what);
             ui.end_row();
@@ -651,5 +656,22 @@ pub fn aura_update_window(app: &mut App, ctx: &egui::Context) {
     }
     if decision.is_some() || !open {
         app.aura_review = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BOT_COMMANDS;
+
+    /// A command added to the bot has to be added to the page's list too.
+    #[test]
+    fn every_bot_command_is_listed() {
+        let mut listed: Vec<&str> = BOT_COMMANDS
+            .iter()
+            .flat_map(|(cmds, _)| cmds.split_whitespace())
+            .filter_map(|word| word.strip_prefix('/'))
+            .collect();
+        listed.dedup();
+        assert_eq!(listed, sols_core::discord::bot::command_names());
     }
 }

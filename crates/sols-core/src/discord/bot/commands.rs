@@ -153,6 +153,12 @@ pub(super) fn definitions() -> Value {
     ])
 }
 
+/// The names of the slash commands, without the slash, in [`definitions`]' order.
+pub fn command_names() -> Vec<String> {
+    let defs = definitions();
+    defs.as_array().into_iter().flatten().filter_map(|c| c["name"].as_str().map(str::to_string)).collect()
+}
+
 struct Opt {
     name: String,
     value: Value,

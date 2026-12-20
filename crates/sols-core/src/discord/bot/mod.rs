@@ -14,6 +14,8 @@ mod embeds;
 mod gateway;
 mod rest;
 
+pub use commands::command_names;
+
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
