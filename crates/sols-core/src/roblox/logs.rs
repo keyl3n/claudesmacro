@@ -274,7 +274,7 @@ mod tests {
 
     /// Sober's folder: dated logs, and maybe a `latest.log` that's a link to the newest or that is
     /// renamed when the next one starts.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn sober_latest_log() {
         let dir = std::env::temp_dir().join(format!("sols-tail-sober-{}", std::process::id()));
