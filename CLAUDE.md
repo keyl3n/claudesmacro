@@ -8,8 +8,8 @@ by sending mouse and keyboard input. `README.md` describes every feature from th
 - `crates/sols-core`: all logic
 - `crates/sols-gui`: the egui window (binary `ClaudesMacro`)
 
-Windows is the system it's built and tested on. Linux (Sober client, X11) was only tested with a stand-in for the game,
-and the macOS build has never been run on a Mac.
+Windows is the system it's built and tested on. Linux (Sober client, X11 and Wayland) was only tested with a stand-in for
+the game, and the macOS build has never been run on a Mac.
 
 ## Commands
 
@@ -29,7 +29,8 @@ rustfmt --edition 2024 <changed files>
   container with `pkg-config` and `libssl-dev`.
 - `#[ignore]`d tests need a real screenshot, the network or a display. Most take their input from an environment
   variable (`DIALOGUE_SHOT`, `FISHING_FRAMES`, `CHAT_SHOT`...); the test says which.
-  `x11_end_to_end` moves the mouse and presses keys, so run it under Xvfb.
+  `x11_end_to_end` and `wayland_end_to_end` move the mouse and press keys: run the first under Xvfb, the second in a
+  headless compositor with `/dev/uinput` and a desktop portal.
 - **Starting the program isn't a harmless check**: it installs global hotkeys and keyboard/mouse hooks, can send input to
   Roblox, and shows a message box if another copy is running. Don't start it while a macro is in use on the same machine.
 - `CLAUDESMACRO_SECTION=calibration` opens that page first (the page's name in the sidebar).
@@ -117,6 +118,17 @@ The compiler points out `priority()`, `label()` and `run_kind()`. It doesn't poi
 The modules in `platform/` are shared; `platform/sys/{windows,linux,macos}` are the backends behind them, and `sys/unix` is
 shared by Linux and macOS. Windows has its own `input.rs`; the other two use `platform/input.rs` on top of their backend. A
 function added to one backend usually has to be added to all three.
+
+`sys/linux` has two backends and picks one at runtime (`is_wayland`, overridden by `CLAUDESMACRO_BACKEND=x11|wayland`):
+Sober is an X11 window in an X11 session and a Wayland window in a Wayland session. `wayland/mod.rs` explains how each
+part works there. Things that differ from every other backend:
+
+- The macro sees only the monitor the user shared, and screen coordinates count from its corner. Compositors use logical
+  units instead; `wayland/geometry.rs` converts them, so never mix the two.
+- What the user still has to allow comes from `platform/setup.rs`, and the Status page shows it with buttons.
+- The GNOME extension (`assets/gnome-extension`) is embedded in the program. After changing it, users see it as missing
+  and have to install it again.
+- Never name a size in the PipeWire format (`pipewire.rs`): KWin resizes a virtual screen to it.
 
 ### GUI (`sols-gui`)
 

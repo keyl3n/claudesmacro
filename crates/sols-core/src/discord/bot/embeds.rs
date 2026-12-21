@@ -150,7 +150,8 @@ pub fn status(engine: &Engine) -> Value {
         engine.stats().history.iter().take(5).map(|h| format!("{} {}", h.text, rel(h.at))).collect();
     add_field(&mut e, "Recent events", &history.join("\n"), false);
 
-    let warnings: Vec<String> = engine.hotkey_errors().into_iter().chain(st.fflag_warnings.iter().cloned()).collect();
+    let setup = engine.setup_steps().into_iter().map(|s| s.text);
+    let warnings: Vec<String> = setup.chain(engine.hotkey_errors()).chain(st.fflag_warnings.iter().cloned()).collect();
     add_field(&mut e, "Warnings", &warnings.join("\n"), false);
     e
 }

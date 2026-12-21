@@ -1,0 +1,8 @@
+{
+  "uuid": "claudesmacro@claudesmacro",
+  "name": "ClaudesMacro",
+  "description": "Tells ClaudesMacro where the Roblox window is and lets it bring that window to the front. It only reveals the Roblox (Sober) window, no others.",
+  "url": "https://github.com/keyl3n/ClaudesMacro",
+  "version": 1,
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51", "52"]
+}

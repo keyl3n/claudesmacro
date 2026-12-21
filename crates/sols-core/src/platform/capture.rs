@@ -1,7 +1,7 @@
 //! Captured screen regions and the pixel queries the automation runs on them.
 //!
-//! [`grab`] reads the screen through the OS backend (BitBlt on Windows, X11 `GetImage` on Linux,
-//! Quartz on macOS). The Roblox window is in the foreground while the macro acts on it, so a plain
+//! [`grab`] reads the screen through the OS backend (BitBlt on Windows, X11 `GetImage` or PipeWire on
+//! Linux, Quartz on macOS). The Roblox window is in the foreground while the macro acts on it, so a plain
 //! screen read is fast and reliable. Alpha is always 255.
 
 use crate::config::calibration::Rect;

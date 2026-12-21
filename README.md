@@ -75,9 +75,18 @@ The same macro, with the same pages and settings. What differs is how it reaches
 
 - Extract the `.tar.gz` and run `ClaudesMacro/ClaudesMacro`. Extracting a newer version over the old folder keeps
   your `data`.
-- **X11 is required.** Sober is an X11 window, and the macro finds it, reads the screen and sends input through X11.
-  Log in to an X11 (Xorg) session. In a Wayland session the macro only sees X11 windows and the hotkeys only work
-  while one of them has the focus; the Status page says so.
+- **It works on X11 and Wayland.** On X11 there is nothing to set up. Wayland doesn't let programs see the screen or
+  use the keyboard and mouse by themselves, so there the Status page lists what the macro still needs, with a button
+  for each:
+  - **Allow keyboard and mouse** asks for your password once and adds a udev rule. The rule doesn't cover only the
+    macro: any program you run can then read your keyboard and send input, as on X11. To take it back, delete
+    `/etc/udev/rules.d/70-claudesmacro-input.rules` and restart.
+  - **Choose the screen**: your desktop asks which screen to share. Choose the whole screen Roblox is on, and let it
+    remember the choice, so it doesn't ask at every start. The macro can only see and use that screen.
+  - **Install the extension** (only on GNOME, 45 or newer): GNOME doesn't tell programs where windows are. The extension
+    tells the macro about the Roblox window and no other. Log out and back in after installing it.
+- On Wayland it supports KDE Plasma, GNOME, Hyprland and sway. Smaller desktops such as labwc, Wayfire, river and niri
+  don't tell where a window is, so there Roblox has to be in fullscreen (F11).
 - **OCR needs Tesseract** with English: `sudo apt install tesseract-ocr` (Debian/Ubuntu), `sudo dnf install
   tesseract` (Fedora), `sudo pacman -S tesseract tesseract-data-eng` (Arch). Without it, the features that read
   text (quest board, merchants, Auto Roll, chat OCR) are off and the Status page says why.
@@ -103,7 +112,8 @@ The same macro, with the same pages and settings. What differs is how it reaches
 
 - Nobody has run the macOS build on a Mac: it compiles and passes its tests, nothing more. The Linux build was
   tested with a stand-in for Sober (finding the window, reading the screen, clicking, typing, hotkeys, reading the
-  log), not with the game itself.
+  log), not with the game itself. On Wayland that was done on KDE Plasma 6.8, GNOME 51, Hyprland 0.57, sway 1.12 and
+  labwc 0.20, without a real monitor, mouse or keyboard. Wayfire, river and niri are untested.
 - Updating from inside the macro was tested on Windows and Linux with test releases. On a Mac it's untested, and
   macOS may ask for the three permissions again after an update.
 - The calibration preset was measured on the Windows client at 1920x1080. Check every group with **Test** and re-pick

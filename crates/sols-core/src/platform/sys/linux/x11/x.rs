@@ -8,6 +8,8 @@ use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ConnectionExt, Window};
 use x11rb::rust_connection::RustConnection;
 
+use crate::platform::sys::keymap::Keymap;
+
 x11rb::atom_manager! {
     pub Atoms: AtomsCookie {
         _NET_CLIENT_LIST,
@@ -27,40 +29,6 @@ x11rb::atom_manager! {
 pub struct PixelLayout {
     pub bits_per_pixel: u8,
     pub scanline_pad: u8,
-}
-
-/// The server's key code <-> keysym table.
-pub struct Keymap {
-    min_keycode: u8,
-    per_keycode: usize,
-    keysyms: Vec<u32>,
-    loaded: Instant,
-}
-
-impl Keymap {
-    /// The key code that produces `sym`, and whether Shift has to be held for it.
-    pub fn keycode(&self, sym: u32) -> Option<(u8, bool)> {
-        if self.per_keycode == 0 {
-            return None;
-        }
-        // An unshifted match anywhere beats a shifted one.
-        for level in 0..self.per_keycode.min(2) {
-            for (i, syms) in self.keysyms.chunks(self.per_keycode).enumerate() {
-                if syms[level] == sym {
-                    return Some((self.min_keycode.checked_add(i as u8)?, level == 1));
-                }
-            }
-        }
-        None
-    }
-
-    /// The unshifted keysym of a key code.
-    pub fn keysym(&self, keycode: u8) -> Option<u32> {
-        if self.per_keycode == 0 || keycode < self.min_keycode {
-            return None;
-        }
-        self.keysyms.get((keycode - self.min_keycode) as usize * self.per_keycode).copied().filter(|s| *s != 0)
-    }
 }
 
 pub struct X {

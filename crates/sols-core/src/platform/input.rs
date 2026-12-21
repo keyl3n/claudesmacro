@@ -1,5 +1,5 @@
 //! Keyboard and mouse injection on Linux and macOS, on top of the backend's primitives
-//! (`sys::input`: XTest on Linux, Quartz events on macOS). Windows has its own `SendInput`
+//! (`sys::input`: XTest or virtual devices on Linux, Quartz events on macOS). Windows has its own `SendInput`
 //! implementation with the same functions.
 //!
 //! - Clicks: visible movement + a 1-2 px wiggle (Roblox needs hover), then move+down together so

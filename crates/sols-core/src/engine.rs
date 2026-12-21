@@ -34,6 +34,7 @@ use crate::discord::webhook::{self, Attachment, WebhookSender};
 use crate::events::{DisconnectStrength, GameEvent, MerchantSource, SessionState};
 use crate::platform::listener::{self, Listener, ListenerEvent};
 use crate::platform::ocr::OcrService;
+use crate::platform::setup::{self, SetupAction, SetupStep};
 use crate::platform::{capture, input, window};
 use crate::roblox::interpreter::LogInterpreter;
 use crate::roblox::logs::{LogTailer, logs_dir};
@@ -688,6 +689,20 @@ impl Engine {
         self.shared.listener.errors.lock().clone()
     }
 
+    /// What the user has to allow or install before the macro can work (only on Wayland).
+    pub fn setup_steps(&self) -> Vec<SetupStep> {
+        setup::steps()
+    }
+
+    /// Do one of the steps. The system asks the user something, so it can take a while.
+    pub fn run_setup(&self, action: SetupAction) {
+        let s = self.shared.clone();
+        std::thread::spawn(move || {
+            s.notice(setup::run(action).unwrap_or_else(|e| e));
+            s.repaint();
+        });
+    }
+
     /// Stop everything and wait (at most [`BOT_CLOSE_WAIT`]) for the Discord bot to disconnect.
     pub fn shutdown(&self) {
         self.begin_shutdown();
@@ -767,6 +782,9 @@ fn start_macro(shared: &Arc<Shared>) {
     let cfg = shared.config.load_full();
     for w in cfg.validate() {
         shared.warn(w);
+    }
+    for step in setup::steps() {
+        shared.warn(step.text);
     }
     shared.stats.lock().session = Default::default();
     {
