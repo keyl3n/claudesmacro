@@ -397,7 +397,10 @@ impl Stream {
             if thread_loop.is_null() {
                 return Err("PipeWire's loop could not be created".into());
             }
-            let context = (lib.pw_context_new)((lib.pw_thread_loop_get_loop)(thread_loop), null_mut(), 0);
+            // Without the realtime module, which a screen capture doesn't need: it gives the whole
+            // program a limit on realtime CPU time, and Sober started by the macro would inherit it.
+            let props = (lib.pw_properties_new_string)(c"module.rt=false".as_ptr());
+            let context = (lib.pw_context_new)((lib.pw_thread_loop_get_loop)(thread_loop), props, 0);
             if context.is_null() {
                 (lib.pw_thread_loop_destroy)(thread_loop);
                 return Err("PipeWire's context could not be created".into());

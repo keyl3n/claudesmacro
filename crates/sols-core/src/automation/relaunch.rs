@@ -6,6 +6,8 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
+use parking_lot::Mutex;
+
 use crate::config::calibration::Rect;
 use crate::discord::messages::{STATUS_GREEN, STATUS_RED};
 use crate::events::SessionState;
@@ -133,6 +135,68 @@ fn get_into_game(ctx: &mut Ctx, timeout: Duration) -> Step<bool> {
     Ok(in_game(ctx))
 }
 
+/// Sober handles the link it was started with right after it finishes starting, and joins within a
+/// second or two (1.2 s in the log on vinegarhq/sober#2625), or longer while the server starts up.
+const SOBER_JOIN_GRACE: Duration = Duration::from_secs(45);
+
+/// The link form the last relaunch got into the game with, tried first the next time.
+static LAST_GOOD: Mutex<Option<String>> = Mutex::new(None);
+
+/// What Sober did with the link it was started with. Sober runs Roblox's whole app, so a link it
+/// doesn't take leaves it on its home screen, where a desktop client wouldn't start at all.
+enum SoberLink {
+    Joined,
+    Ignored,
+    Closed,
+    /// It didn't say it had started (still updating, or a Sober that doesn't log it).
+    Unknown,
+}
+
+fn sober_link(ctx: &mut Ctx, before: (u32, u32), timeout: Duration) -> Step<SoberLink> {
+    let start = Instant::now();
+    let mut started: Option<Instant> = None;
+    loop {
+        let (starts, joins) = {
+            let st = ctx.shared.state.read();
+            (st.client_starts, st.joins)
+        };
+        if joins != before.1 {
+            return Ok(SoberLink::Joined);
+        }
+        if starts != before.0 && started.is_none() {
+            started = Some(Instant::now());
+        }
+        if started.is_some_and(|t| t.elapsed() >= SOBER_JOIN_GRACE) {
+            return Ok(SoberLink::Ignored);
+        }
+        if !process::roblox_running() {
+            return Ok(SoberLink::Closed);
+        }
+        if start.elapsed() >= timeout {
+            return Ok(SoberLink::Unknown);
+        }
+        ctx.sleep_ms(500)?;
+    }
+}
+
+/// Close every Roblox client and wait until it's gone, for at most 10 s.
+fn close_roblox(ctx: &mut Ctx) -> Step {
+    if process::kill_roblox() == 0 && process::roblox_closed() {
+        return Ok(());
+    }
+    ctx.sleep_ms(2500)?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !process::roblox_closed() && Instant::now() < deadline {
+        ctx.sleep_ms(250)?;
+    }
+    Ok(())
+}
+
+/// A link's form without its code, for the log.
+fn form(url: &str) -> &str {
+    url.split(['?', '&']).next().unwrap_or(url)
+}
+
 /// The client is alive but stuck on the title screen.
 pub fn press_start_in_place(ctx: &mut Ctx) -> Step {
     if in_game(ctx) {
@@ -178,22 +242,30 @@ pub fn relaunch(ctx: &mut Ctx, reason: &str) -> Step {
             waited += 1;
             ctx.sleep_ms(15_000)?;
         }
-        let killed = process::kill_roblox();
-        if killed > 0 {
-            ctx.sleep_ms(2500)?;
-        }
+        close_roblox(ctx)?;
         {
             let mut st = ctx.shared.state.write();
             st.in_limbo = false;
             st.fishing_shop_open = false;
         }
-        let launch_time = SystemTime::now() - Duration::from_secs(1);
+        let mut forms = deep.clone();
+        if let Some(i) = LAST_GOOD.lock().as_ref().and_then(|good| forms.iter().position(|u| u == good)) {
+            let good = forms.remove(i);
+            forms.insert(0, good);
+        }
         let timeout = Duration::from_secs(ctx.cfg.relaunch.process_timeout_s.max(20) as u64);
-        let mut pid = None;
-        for url in &deep {
+        let total = Duration::from_secs(ctx.cfg.relaunch.start_timeout_s.max(60) as u64);
+        let mut launch_time = SystemTime::now() - Duration::from_secs(1);
+        let mut started = false;
+        let mut launched = None;
+        for url in &forms {
+            let before = {
+                let st = ctx.shared.state.read();
+                (st.client_starts, st.joins)
+            };
             ctx.status("Launching Roblox");
             match launcher::open_roblox_link(url) {
-                Ok(via) => ctx.log(format!("Opened the private server link with {via}")),
+                Ok(via) => ctx.log(format!("Opened the private server link ({}) with {via}", form(url))),
                 Err(e) => {
                     ctx.warn(format!("launch failed: {e:#}"));
                     continue;
@@ -202,35 +274,59 @@ pub fn relaunch(ctx: &mut Ctx, reason: &str) -> Step {
             let shared = ctx.shared.clone();
             let epoch = shared.control.epoch();
             let cancelled = move || shared.control.epoch() != epoch;
-            pid = launcher::wait_for_new_roblox(launch_time, timeout, Duration::from_secs(3), &cancelled);
+            let pid = launcher::wait_for_new_roblox(launch_time, timeout, Duration::from_secs(3), &cancelled);
             ctx.checkpoint()?;
-            if pid.is_some() {
-                break;
-            }
-            ctx.warn(format!("Roblox did not start from {url}; trying the next link form"));
-        }
-        let Some(pid) = pid else {
-            return fail("Roblox did not start after launching the private server link");
-        };
-        ctx.log(format!("Roblox started (pid {pid})"));
-        // Wait for the window, then maximize it (the calibration expects a maximized window).
-        let deadline = Instant::now() + Duration::from_secs(45);
-        loop {
-            if let Ok(w) = ctx.window() {
-                if !w.is_maximized() {
-                    w.maximize();
+            let Some(pid) = pid else {
+                ctx.warn(format!("Roblox did not start from {}; trying the next link form", form(url)));
+                continue;
+            };
+            started = true;
+            ctx.log(format!("Roblox started (pid {pid})"));
+            // Wait for the window, then maximize it (the calibration expects a maximized window).
+            let deadline = Instant::now() + Duration::from_secs(45);
+            loop {
+                if let Ok(w) = ctx.window() {
+                    if !w.is_maximized() {
+                        w.maximize();
+                    }
+                    break;
                 }
-                break;
+                if Instant::now() > deadline {
+                    return fail("the Roblox window did not appear");
+                }
+                ctx.sleep_ms(1000)?;
             }
-            if Instant::now() > deadline {
-                return fail("the Roblox window did not appear");
+            if cfg!(target_os = "linux") {
+                ctx.status("Waiting for Sober to join the server");
+                match sober_link(ctx, before, total)? {
+                    SoberLink::Joined | SoberLink::Unknown => {}
+                    SoberLink::Ignored => {
+                        ctx.warn(format!(
+                            "Sober started but didn't join the server from {}; trying the next link form",
+                            form(url)
+                        ));
+                        close_roblox(ctx)?;
+                        launch_time = SystemTime::now() - Duration::from_secs(1);
+                        continue;
+                    }
+                    SoberLink::Closed => return fail("Sober closed before it joined the server"),
+                }
             }
-            ctx.sleep_ms(1000)?;
+            launched = Some(url.clone());
+            break;
         }
-        let total = Duration::from_secs(ctx.cfg.relaunch.start_timeout_s.max(60) as u64);
+        let Some(url) = launched else {
+            // A Sober that ignored its link was closed, so the watchdog starts it again later.
+            return fail(if started {
+                "Sober started but didn't join the server from any form of the private server link"
+            } else {
+                "Roblox did not start after launching the private server link"
+            });
+        };
         if !get_into_game(ctx, total)? {
             return fail("could not get past the title screen");
         }
+        *LAST_GOOD.lock() = Some(url);
         try_window_mode(ctx)
     })();
     let shop = {

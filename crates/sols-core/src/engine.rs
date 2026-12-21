@@ -31,7 +31,7 @@ use crate::config::{Config, IdleActivity, MerchantSource as CfgMerchantSource, P
 use crate::data::{auras, biomes};
 use crate::discord::messages::{self, STATUS_GREEN, STATUS_GREY, STATUS_RED, STATUS_YELLOW};
 use crate::discord::webhook::{self, Attachment, WebhookSender};
-use crate::events::{DisconnectStrength, GameEvent, MerchantSource, SessionState};
+use crate::events::{DisconnectStrength, GameEvent, LogFact, MerchantSource, SessionState};
 use crate::platform::listener::{self, Listener, ListenerEvent};
 use crate::platform::ocr::OcrService;
 use crate::platform::setup::{self, SetupAction, SetupStep};
@@ -85,6 +85,10 @@ pub struct SharedState {
     pub aura: Option<String>,
     pub aura_known: bool,
     pub job_id: Option<String>,
+    /// How many times the client finished starting (only Sober says so) and joined a server since
+    /// the macro started, so a relaunch can tell what its link did.
+    pub client_starts: u32,
+    pub joins: u32,
     pub roblox_pid: Option<u32>,
     pub log_file: Option<PathBuf>,
     pub current_task: Option<String>,
@@ -886,6 +890,11 @@ fn log_thread(shared: Arc<Shared>, tx: Sender<(GameEvent, Option<Vec<u8>>)>) {
         let mut changed = false;
         for line in &batch.lines {
             let Some(fact) = parse_line(line, ids) else { continue };
+            match fact {
+                LogFact::ClientStarted => shared.state.write().client_starts += 1,
+                LogFact::Joining { .. } => shared.state.write().joins += 1,
+                _ => {}
+            }
             let at = line_timestamp(line).unwrap_or_else(Utc::now);
             let events = interp.feed(fact, at);
             if !events.is_empty() {

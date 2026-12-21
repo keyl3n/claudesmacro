@@ -90,8 +90,9 @@ The same macro, with the same pages and settings. What differs is how it reaches
 - **OCR needs Tesseract** with English: `sudo apt install tesseract-ocr` (Debian/Ubuntu), `sudo dnf install
   tesseract` (Fedora), `sudo pacman -S tesseract tesseract-data-eng` (Arch). Without it, the features that read
   text (quest board, merchants, Auto Roll, chat OCR) are off and the Status page says why.
-- Logs are read from `~/.var/app/org.vinegarhq.Sober/data/sober/sober_logs`, and relaunching opens the private
-  server link with `xdg-open` (Sober has to be the handler for `roblox://` links).
+- Logs are read from `~/.var/app/org.vinegarhq.Sober/data/sober/sober_logs`. Relaunching starts Sober with the private
+  server link itself (through `systemd-run` where there is one). When Sober opens its home screen instead of joining,
+  the macro closes it and tries the link's other forms.
 - The hotkeys don't block the key: an F1 press also reaches the focused window.
 
 **macOS**

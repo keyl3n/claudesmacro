@@ -1,6 +1,6 @@
 //! Launching Roblox with a `roblox://` link. On Windows the desktop client or bootstrapper
 //! (Bloxstrap, Fishstrap, ...) is started directly, so the Microsoft Store app is never used; on
-//! macOS the link goes to Roblox and on Linux to Sober through the registered handler.
+//! macOS the link goes to Roblox through the registered handler, and on Linux Sober is started with it.
 
 use std::time::{Duration, Instant, SystemTime};
 
@@ -19,7 +19,11 @@ pub fn open_roblox_link(url: &str) -> Result<String> {
     {
         crate::platform::sys::protocol::open_roblox_link(url)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::sys::launch_sober(url).map(str::to_string)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         open_url(url)?;
         Ok("the default handler for Roblox links".into())

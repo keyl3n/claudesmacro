@@ -133,6 +133,15 @@ part works there. Things that differ from every other backend:
   it for a joystick.
 - Never name a size in the PipeWire format (`pipewire.rs`): KWin resizes a virtual screen to it.
 
+Sober, with either backend, runs Roblox's Android app:
+
+- It joins a private server from `roblox://experiences/start?placeId=..&linkCode=..` and opens its home screen for the
+  desktop form (`links.rs`). Relaunch notices that from the log (no join after Sober started) and tries the next form.
+- Relaunch starts it with `systemd-run --user`, because Sober that inherits a finite `RLIMIT_RTTIME` quits while it joins.
+  The macro's PipeWire client leaves out the realtime module, which would set one for the whole program.
+- Any process whose name starts with "sober" counts as Sober, so don't give a test binary such a name: relaunch code
+  would close it.
+
 ### GUI (`sols-gui`)
 
 - All pages draw from one `App`, and the same page can be open in several tabs and windows at once. State that belongs to

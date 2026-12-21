@@ -22,6 +22,8 @@ pub enum LogFact {
     Joining {
         job_id: String,
     },
+    /// Sober finished starting; a link it was started with is handled right after.
+    ClientStarted,
     EnteredPlaySession,
     Teleported,
     LeftGame,
