@@ -128,6 +128,9 @@ part works there. Things that differ from every other backend:
 - What the user still has to allow comes from `platform/setup.rs`, and the Status page shows it with buttons.
 - The GNOME extension (`assets/gnome-extension`) is embedded in the program. After changing it, users see it as missing
   and have to install it again.
+- KWin and GNOME tell a game about an absolute jump of the pointer as a movement of zero, so `input.rs` moves it like an
+  ordinary mouse where it can. The absolute device must have nothing but position and three buttons, or the kernel takes
+  it for a joystick.
 - Never name a size in the PipeWire format (`pipewire.rs`): KWin resizes a virtual screen to it.
 
 ### GUI (`sols-gui`)

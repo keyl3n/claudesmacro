@@ -283,7 +283,7 @@ pub fn setup(ctx: &mut Ctx, st: &mut FishingState) -> Step {
 }
 
 /// Click Fish and check that the button turned into Exit (the line is out).
-fn cast_line(ctx: &mut Ctx, cast: (i32, i32)) -> Step {
+fn cast_line(ctx: &mut Ctx, st: &mut FishingState, cast: (i32, i32)) -> Step {
     ctx.ensure_focus()?;
     // The button still reads Fish for a moment after the click, and a task starting then couldn't
     // tell that the line is going out (see [`clear_screen`]).
@@ -297,7 +297,11 @@ fn cast_line(ctx: &mut Ctx, cast: (i32, i32)) -> Step {
                 ctx.warn("Fishing: the Fish button didn't react to the click; clicking it again");
             }
         }
-        fail("clicking the Fish button did nothing twice; check 'Fish / cast button' on the Calibration page")
+        // The game draws its own mouse cursor, so the picture shows where it thinks the mouse is.
+        let shot = save_shot(ctx, st, "no-reaction");
+        fail(format!(
+            "clicking the Fish button did nothing twice; check 'Fish / cast button' on the Calibration page.{shot}"
+        ))
     })
 }
 
@@ -342,7 +346,7 @@ fn wait_bite(ctx: &mut Ctx, st: &mut FishingState, cfg: &FishingConfig, at: &Spo
                 Dialog::Fish => {
                     // The line came back without a minigame (cancelled or the fish left early).
                     hidden_since = None;
-                    cast_line(ctx, at.cast)?;
+                    cast_line(ctx, st, at.cast)?;
                 }
                 Dialog::Hidden => {
                     if hidden_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(4) {
@@ -365,7 +369,7 @@ fn wait_bite(ctx: &mut Ctx, st: &mut FishingState, cfg: &FishingConfig, at: &Spo
                 wait_dialog(ctx, at.cast, 3000, |d| d == Dialog::Fish)?;
             }
             if dialog(at.cast) == Dialog::Fish {
-                cast_line(ctx, at.cast)?;
+                cast_line(ctx, st, at.cast)?;
             }
         }
         std::thread::sleep(Duration::from_millis(15));
@@ -569,7 +573,7 @@ pub fn cycle(ctx: &mut Ctx, st: &mut FishingState) -> Step<bool> {
         Dialog::Exit => {} // the line is already out
         Dialog::Fish => {
             ctx.status(format!("Fishing: casting ({} caught since the last sell)", st.casts_since_sell));
-            cast_line(ctx, at.cast)?;
+            cast_line(ctx, st, at.cast)?;
         }
     }
 

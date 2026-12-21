@@ -197,6 +197,37 @@ fn run_once(conn: &Connection, code: &str) -> Result<(), String> {
     result
 }
 
+/// A new mouse gets the user's mouse settings. Set those of the macro's devices to neutral ones: KWin
+/// has an object for each device, and remembers the settings under the device's name.
+fn neutral_settings(conn: &Connection, prefix: &str) -> zbus::Result<bool> {
+    const DEVICES: &str = "/org/kde/KWin/InputDevice";
+    let proxy = |path: String, interface: &'static str| {
+        zbus::blocking::proxy::Builder::<Proxy>::new(conn)
+            .destination(SERVICE)?
+            .path(path)?
+            .interface(interface)?
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+    };
+    let names: Vec<String> =
+        proxy(DEVICES.into(), "org.kde.KWin.InputDeviceManager")?.get_property("devicesSysNames")?;
+    let mut flat = false;
+    for name in names {
+        let device = proxy(format!("{DEVICES}/{name}"), "org.kde.KWin.InputDevice")?;
+        if !device.get_property::<String>("name").is_ok_and(|n| n.starts_with(prefix)) {
+            continue;
+        }
+        // A device without a setting ignores it.
+        let _ = device.set_property("pointerAccelerationProfileFlat", true);
+        let _ = device.set_property("pointerAcceleration", 0.0);
+        let _ = device.set_property("naturalScroll", false);
+        let _ = device.set_property("leftHanded", false);
+        let _ = device.set_property("scrollFactor", 1.0);
+        flat |= device.get_property("pointerAccelerationProfileFlat").unwrap_or(false);
+    }
+    Ok(flat)
+}
+
 fn start_watching(conn: &Connection) -> Result<(), String> {
     // One left behind by a copy of the macro that crashed reports to nobody.
     unload(conn, WATCHER);
@@ -281,11 +312,26 @@ impl Compositor for KWin {
         })
         .ok()
     }
+
+    fn prepare_mouse(&self, prefix: &str) {
+        let Some(conn) = bus() else { return };
+        match neutral_settings(conn, prefix) {
+            Ok(true) => tracing::info!("KWin: turned off acceleration for the macro's own mouse"),
+            Ok(false) => tracing::warn!("KWin: the macro's mouse isn't in its list of devices"),
+            Err(e) => tracing::warn!("KWin: the settings of the macro's mouse: {e}"),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "changes the settings of the macro's mouse; needs KWin with a virtual mouse of the macro"]
+    fn mouse_gets_neutral_settings() {
+        assert_eq!(neutral_settings(bus().unwrap(), "ClaudesMacro virtual"), Ok(true));
+    }
 
     #[test]
     fn reads_reports() {

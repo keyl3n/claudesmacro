@@ -46,6 +46,10 @@ pub trait Compositor: Send + Sync {
     fn pointer(&self) -> Option<(f64, f64)> {
         None
     }
+
+    /// Turn off what the user's mouse settings would do to the macro's own devices, whose names start
+    /// with `prefix`: acceleration, inverted scrolling, swapped buttons.
+    fn prepare_mouse(&self, _prefix: &str) {}
 }
 
 /// The running compositor. `None` when the macro has no way to work with it.

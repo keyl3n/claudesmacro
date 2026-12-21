@@ -13,6 +13,10 @@ use wayland_client::protocol::{
     wl_surface,
 };
 use wayland_client::{Connection, Dispatch, QueueHandle, WEnum, delegate_noop};
+use wayland_protocols::wp::relative_pointer::zv1::client::{
+    zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
+    zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
+};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
 use super::{capture, compositor, input as devices, listener, window};
@@ -28,6 +32,9 @@ enum Seen {
     Shown,
     Key(u32),
     Button(u32, f64, f64),
+    /// Sum of the distances the mouse moved, told right before each button press. A game that holds the
+    /// pointer goes by these, not by positions.
+    Moved(f64, f64),
     Wheel(f64),
 }
 
@@ -43,6 +50,8 @@ struct Standin {
     size: (i32, i32),
     drawn: (i32, i32),
     pointer: (f64, f64),
+    relative: Option<ZwpRelativePointerManagerV1>,
+    moved: (f64, f64),
     /// Whether the seat's pointer and keyboard are in use already.
     has: (bool, bool),
 }
@@ -115,6 +124,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Standin {
             "wl_compositor" => this.compositor = Some(registry.bind(name, 4, qh, ())),
             "wl_shm" => this.shm = Some(registry.bind(name, 1, qh, ())),
             "xdg_wm_base" => this.shell = Some(registry.bind(name, 1, qh, ())),
+            "zwp_relative_pointer_manager_v1" => this.relative = Some(registry.bind(name, 1, qh, ())),
             "wl_seat" => {
                 registry.bind::<wl_seat::WlSeat, _, _>(name, 5, qh, ());
             }
@@ -183,7 +193,10 @@ impl Dispatch<wl_seat::WlSeat, ()> for Standin {
     ) {
         if let wl_seat::Event::Capabilities { capabilities: WEnum::Value(caps) } = event {
             if caps.contains(wl_seat::Capability::Pointer) && !std::mem::replace(&mut this.has.0, true) {
-                seat.get_pointer(qh, ());
+                let pointer = seat.get_pointer(qh, ());
+                if let Some(relative) = &this.relative {
+                    relative.get_relative_pointer(&pointer, qh, ());
+                }
             }
             if caps.contains(wl_seat::Capability::Keyboard) && !std::mem::replace(&mut this.has.1, true) {
                 seat.get_keyboard(qh, ());
@@ -205,10 +218,26 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Standin {
             wl_pointer::Event::Enter { surface_x, surface_y, .. }
             | wl_pointer::Event::Motion { surface_x, surface_y, .. } => this.pointer = (surface_x, surface_y),
             wl_pointer::Event::Button { button, state: WEnum::Value(wl_pointer::ButtonState::Pressed), .. } => {
+                this.say(Seen::Moved(this.moved.0, this.moved.1));
                 this.say(Seen::Button(button, this.pointer.0, this.pointer.1))
             }
             wl_pointer::Event::Axis { value, .. } => this.say(Seen::Wheel(value)),
             _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwpRelativePointerV1, ()> for Standin {
+    fn event(
+        this: &mut Self,
+        _: &ZwpRelativePointerV1,
+        event: zwp_relative_pointer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_relative_pointer_v1::Event::RelativeMotion { dx_unaccel, dy_unaccel, .. } = event {
+            this.moved = (this.moved.0 + dx_unaccel, this.moved.1 + dy_unaccel);
         }
     }
 }
@@ -244,6 +273,7 @@ impl Dispatch<wl_callback::WlCallback, ()> for Standin {
     }
 }
 
+delegate_noop!(Standin: ignore ZwpRelativePointerManagerV1);
 delegate_noop!(Standin: ignore wl_compositor::WlCompositor);
 delegate_noop!(Standin: ignore wl_surface::WlSurface);
 delegate_noop!(Standin: ignore wl_shm::WlShm);
@@ -263,6 +293,10 @@ fn wait_for<T>(rx: &Receiver<Seen>, mut pick: impl FnMut(Seen) -> Option<T>) -> 
 
 fn button(rx: &Receiver<Seen>) -> (u32, f64, f64) {
     wait_for(rx, |s| if let Seen::Button(b, x, y) = s { Some((b, x, y)) } else { None }).expect("a button press")
+}
+
+fn moved(rx: &Receiver<Seen>) -> (f64, f64) {
+    wait_for(rx, |s| if let Seen::Moved(x, y) = s { Some((x, y)) } else { None }).expect("a button press")
 }
 
 fn key(rx: &Receiver<Seen>) -> Option<u32> {
@@ -328,7 +362,8 @@ impl Hardware {
 /// It needs `/dev/uinput`, a desktop portal, and somebody (or a portal setting) to answer the
 /// dialog. `STANDIN_FULLSCREEN` starts the window in fullscreen, and `NO_LIBINPUT` leaves out the
 /// parts a headless compositor without real input devices can't do. With `KEPT_DATA`, a folder, a
-/// second run shares the same screen without the dialog. On GNOME the first run only installs the
+/// second run shares the same screen without the dialog. `NO_DISTANCES` allows a compositor that doesn't
+/// tell the game how far the pointer jumped. On GNOME the first run only installs the
 /// extension.
 #[test]
 #[ignore = "moves the mouse and presses keys; needs a Wayland compositor nobody is using"]
@@ -403,7 +438,8 @@ fn input_reaches_the_window(
     let is_on = |(_, x, y): (u32, f64, f64), px: i32, py: i32, off: f64| {
         let middle = |p: i32, start: i32| (p - start) as f64 + 0.5;
         let far = (x * scale - middle(px, client.x)).abs().max((y * scale - middle(py, client.y)).abs());
-        far <= 0.51 + off
+        // An ordinary mouse moves by whole units, which are larger than a pixel on a scaled monitor.
+        far <= 0.51 * scale + off
     };
 
     // Clicks land on their pixel, also at the edges.
@@ -412,6 +448,17 @@ fn input_reaches_the_window(
         let b = button(seen);
         assert!(b.0 == LEFT && is_on(b, x, y, 0.0), "click at ({x}, {y}) of {client:?} landed at {b:?}");
     }
+
+    // The game is told how far the mouse moved, not only where it is. (Not measured at the edges, where
+    // a click's wiggle leaves the window.)
+    let [(sum0, b0), (sum, b)] = [(cx, cy), (cx - 90, cy - 70)].map(|(x, y)| {
+        input::click(x, y, Duration::from_millis(40));
+        (moved(seen), button(seen))
+    });
+    let (told, real) = ((sum.0 - sum0.0, sum.1 - sum0.1), (b.1 - b0.1, b.2 - b0.2));
+    eprintln!("moved by {real:?}, the game was told {told:?}");
+    let same = (told.0 - real.0).abs().max((told.1 - real.1).abs()) <= 1.0;
+    assert!(same || std::env::var_os("NO_DISTANCES").is_some(), "the game was told another distance");
 
     // The user moves the mouse away. A click at the place the macro clicked last still lands there.
     input::click(cx, cy, Duration::from_millis(40));
