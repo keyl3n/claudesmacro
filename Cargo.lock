@@ -3255,7 +3255,7 @@ dependencies = [
 
 [[package]]
 name = "sols-core"
-version = "1.2.3"
+version = "1.3.0-beta"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -3291,7 +3291,7 @@ dependencies = [
 
 [[package]]
 name = "sols-gui"
-version = "1.2.3"
+version = "1.3.0-beta"
 dependencies = [
  "anyhow",
  "chrono",
