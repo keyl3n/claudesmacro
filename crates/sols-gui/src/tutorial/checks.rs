@@ -2,12 +2,14 @@
 //! the saved settings, because unsaved ones don't do anything yet.
 
 use sols_core::automation::{
-    auto_roll, crafting, dailies, fishing, fishing_shop, merchant, paths, quest_board, storage_upgrade, ui,
+    auto_roll, crafting, dailies, fishing, fishing_shop, memory_match, merchant, paths, quest_board, redeem, schedule,
+    storage_upgrade, ui, workshop,
 };
-use sols_core::config::{Config, IdleActivity, MerchantSource};
+use sols_core::config::{Config, IdleActivity, MerchantSource, ScheduledAction};
 use sols_core::discord::bot::BotStatus;
 use sols_core::engine::SharedState;
 use sols_core::events::SessionState;
+use sols_core::platform::keys::KeyCombo;
 use sols_core::roblox::links;
 
 use crate::app::App;
@@ -126,6 +128,14 @@ pub fn aura_alerts(app: &App, _: &SharedState) -> Vec<Check> {
     vec![check(cfg.auras.enabled, "Aura alerts are on", "Aura alerts are off"), has_webhook(&cfg)]
 }
 
+pub fn clips(app: &App, _: &SharedState) -> Vec<Check> {
+    let c = &app.engine.config().auras.clip;
+    vec![
+        check(c.enabled, "Clips are turned on", "Clips are turned off"),
+        check(KeyCombo::parse(&c.hotkey).is_some(), "A hotkey is set", "No hotkey that the macro can press"),
+    ]
+}
+
 pub fn bot(app: &App, st: &SharedState) -> Vec<Check> {
     let c = &app.engine.config().bot;
     vec![
@@ -163,6 +173,9 @@ pub fn positions(app: &App, _: &SharedState) -> Vec<Check> {
         ("Season pass", dailies::SEASON_PASS_REQUIRED),
         ("Quest Board", quest_board::REQUIRED),
         ("Crafting", crafting::REQUIRED),
+        ("Jake's Workshop", workshop::REQUIRED),
+        ("Memory Match", memory_match::REQUIRED),
+        ("Redeeming codes", redeem::REQUIRED),
         ("Auto Roll guard", auto_roll::REQUIRED),
     ]
     .into_iter()
@@ -197,6 +210,64 @@ pub fn fishing_shop(app: &App, _: &SharedState) -> Vec<Check> {
 pub fn limbo(app: &App, _: &SharedState) -> Vec<Check> {
     let cfg = app.engine.config();
     vec![idle(&cfg, IdleActivity::Limbo, "Limbo"), places(&cfg, "Using the Portable Crack", ui::ITEM_REQUIRED)]
+}
+
+pub fn eden(app: &App, _: &SharedState) -> Vec<Check> {
+    let cfg = app.engine.config();
+    vec![
+        check(cfg.limbo.eden.enabled, "Looking for Eden is turned on", "Looking for Eden is turned off"),
+        idle(&cfg, IdleActivity::Limbo, "Limbo"),
+        places(&cfg, "Reading the chat", &["chat_box_ocr_pos"]),
+        has_webhook(&cfg),
+        path(&cfg, "eden", "Eden"),
+    ]
+}
+
+pub fn grail(app: &App, _: &SharedState) -> Vec<Check> {
+    let cfg = app.engine.config();
+    vec![
+        check(cfg.grail.enabled, "Offering is turned on", "Offering is turned off"),
+        check(!cfg.grail.biomes.is_empty(), "You ticked something to offer", "Nothing is ticked yet"),
+        path(&cfg, "grail", "the Grail"),
+    ]
+}
+
+pub fn codes(app: &App, _: &SharedState) -> Vec<Check> {
+    vec![places(&app.engine.config(), "Redeeming codes", redeem::REQUIRED)]
+}
+
+pub fn schedule(app: &App, _: &SharedState) -> Vec<Check> {
+    let c = &app.engine.config().schedule;
+    let now = chrono::Utc::now();
+    let ready =
+        |a: &ScheduledAction| a.enabled && schedule::problem(a).is_none() && schedule::next_after(a, now).is_some();
+    vec![
+        check(c.enabled, "The schedule is turned on", "The schedule is turned off"),
+        check(c.actions.iter().any(ready), "An action is waiting for its time", "No action is waiting for its time"),
+    ]
+}
+
+pub fn workshop(app: &App, _: &SharedState) -> Vec<Check> {
+    let cfg = app.engine.config();
+    vec![
+        path(&cfg, "jake", "Jake"),
+        places(&cfg, "Jake's Workshop", workshop::REQUIRED),
+        check(
+            cfg.workshop.jobs.iter().any(|j| j.enabled && !j.recipe.is_empty()),
+            "You chose a recipe",
+            "No recipe chosen yet",
+        ),
+        check(cfg.workshop.enabled, "Adding materials is turned on", "Adding materials is turned off"),
+    ]
+}
+
+pub fn memory_match(app: &App, _: &SharedState) -> Vec<Check> {
+    let cfg = app.engine.config();
+    vec![
+        check(cfg.memory_match.enabled, "Playing is turned on", "Playing is turned off"),
+        path(&cfg, "memory_match", "the stand"),
+        places(&cfg, "Memory Match", memory_match::REQUIRED),
+    ]
 }
 
 pub fn biome_items(app: &App, _: &SharedState) -> Vec<Check> {

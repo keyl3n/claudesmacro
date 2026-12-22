@@ -111,6 +111,10 @@ pub enum GameEvent {
         at: DateTime<Utc>,
         source: MerchantSource,
     },
+    /// Eden's message showed up in the chat (see `automation::eden`).
+    Eden {
+        at: DateTime<Utc>,
+    },
     UnmatchedAsset {
         asset_id: String,
         line: String,
@@ -135,6 +139,7 @@ impl GameEvent {
             | GameEvent::Disconnect { at, .. }
             | GameEvent::RejoinFailed { at, .. }
             | GameEvent::Merchant { at, .. }
+            | GameEvent::Eden { at }
             | GameEvent::UnmatchedAsset { at, .. } => *at,
         }
     }
@@ -164,6 +169,7 @@ impl GameEvent {
             GameEvent::Disconnect { strength, line, .. } => format!("Disconnect ({strength:?}): {line}"),
             GameEvent::RejoinFailed { line, .. } => format!("Rejoin failed: {line}"),
             GameEvent::Merchant { merchant, source, .. } => format!("Merchant: {merchant} ({source:?})"),
+            GameEvent::Eden { .. } => "Eden appeared in The Limbo".into(),
             GameEvent::UnmatchedAsset { asset_id, .. } => format!("Unmatched failed asset {asset_id}"),
         }
     }

@@ -58,6 +58,8 @@ pub struct Ctx {
     pub sold_fish: bool,
     /// A picture the task took for whoever queued it (the Discord bot's reply).
     pub screenshot: Option<Vec<u8>>,
+    /// Text for whoever queued it, such as what the game said about a code.
+    pub answer: Option<String>,
 }
 
 impl Ctx {
@@ -76,6 +78,7 @@ impl Ctx {
             moved: false,
             sold_fish: false,
             screenshot: None,
+            answer: None,
         }
     }
 
@@ -124,6 +127,7 @@ impl Ctx {
         let end = Instant::now() + Duration::from_millis(ms);
         loop {
             self.checkpoint()?;
+            self.shared.press_due_clip();
             let now = Instant::now();
             if now >= end {
                 return Ok(());

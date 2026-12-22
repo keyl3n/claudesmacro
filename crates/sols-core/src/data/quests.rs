@@ -304,19 +304,22 @@ pub fn quest_biome(name: &str) -> Option<String> {
     None
 }
 
-/// The item offered for a Resonance quest's biome.
+/// What the Grail of Resonance takes in each biome (biome, item).
+pub const GRAIL_ITEMS: &[(&str, &str)] = &[
+    ("Windy", "Wind Essence"),
+    ("Snowy", "Icicle"),
+    ("Rainy", "Rainy Bottle"),
+    ("Sand Storm", "Hour Glass"),
+    ("Hell", "Eternal Flame"),
+    ("Starfall", "Piece of Star"),
+    ("Heaven", "Feather Vial"),
+    ("Corruption", "Curruptaine"),
+    ("Null", "NULL?"),
+];
+
+/// The item offered at the Grail during a biome.
 pub fn resonance_item(biome: &str) -> Option<&'static str> {
-    Some(match crate::data::biomes::canonical_name(biome).as_str() {
-        "Windy" => "Wind Essence",
-        "Snowy" => "Icicle",
-        "Rainy" => "Rainy Bottle",
-        "Sand Storm" => "Hour Glass",
-        "Hell" => "Eternal Flame",
-        "Starfall" => "Piece of Star",
-        "Corruption" => "Curruptaine",
-        "Null" => "NULL?",
-        _ => return None,
-    })
+    GRAIL_ITEMS.iter().find(|(b, _)| crate::data::biomes::same_biome(b, biome)).map(|(_, item)| *item)
 }
 
 #[cfg(test)]

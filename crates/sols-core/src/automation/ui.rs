@@ -42,6 +42,7 @@ pub fn reset_character(ctx: &mut Ctx) -> Step {
         ctx.sleep_ms(6500)
     })?;
     ctx.moved = true;
+    ctx.shared.state.write().in_limbo = false;
     Ok(())
 }
 

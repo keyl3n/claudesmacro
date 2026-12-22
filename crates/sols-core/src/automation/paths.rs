@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::config::PathStart;
 use crate::platform::{input, keys, timing};
 
 use super::ctx::{Abort, Ctx, Step, fail};
@@ -24,6 +25,8 @@ const BUNDLED: &[(&str, &str)] = &[
     ("fishing_sell", include_str!("../../../../assets/paths/fishing_sell.json")),
     ("fishing_return", include_str!("../../../../assets/paths/fishing_return.json")),
     ("fishing_spot", include_str!("../../../../assets/paths/fishing_spot.json")),
+    ("memory_match", include_str!("../../../../assets/paths/memory_match.json")),
+    ("eden", include_str!("../../../../assets/paths/eden.json")),
 ];
 
 /// Keys a path may press (others in a recording are ignored on playback).
@@ -145,15 +148,21 @@ pub fn import(src: &std::path::Path, name: &str) -> Result<PathFile> {
 
 /// Play a saved/bundled path by slot name (slot -> file mapping from the config).
 pub fn play_named(ctx: &mut Ctx, slot: &str) -> Step {
+    play_named_unless(ctx, slot, &|| false).map(|_| ())
+}
+
+/// The same, but the walk ends as soon as `lost` says that the character isn't on its way anymore. Returns
+/// whether it was walked to the end.
+pub fn play_named_unless(ctx: &mut Ctx, slot: &str, lost: &dyn Fn() -> bool) -> Step<bool> {
     let file = ctx.cfg.paths.slots.get(slot).cloned().unwrap_or_else(|| slot.to_string());
     let Some(path) = load(&file) else {
         return fail(format!("no path recorded for '{slot}' (Paths tab)"));
     };
-    play(ctx, &path)
+    play(ctx, &path, lost)
 }
 
 /// Replay key events on the wall clock. A pause in the middle aborts the walk (position unknown).
-pub fn play(ctx: &mut Ctx, path: &PathFile) -> Step {
+fn play(ctx: &mut Ctx, path: &PathFile, lost: &dyn Fn() -> bool) -> Step<bool> {
     let mut mult = ctx.cfg.paths.speed_multiplier.clamp(0.25, 4.0) as f64;
     if path.vip && !ctx.cfg.general.vip {
         mult *= 1.22;
@@ -190,6 +199,9 @@ pub fn play(ctx: &mut Ctx, path: &PathFile) -> Step {
                 if ctx.shared.control.pause_count() != pauses_before {
                     return Err(Abort::Failed("paused during a walk; position unknown".into()));
                 }
+                if lost() {
+                    return Ok(false);
+                }
                 let now = Instant::now();
                 if now + SPIN >= due {
                     break;
@@ -208,7 +220,7 @@ pub fn play(ctx: &mut Ctx, path: &PathFile) -> Step {
             }
             input::key_events(&send);
         }
-        Ok(())
+        Ok(true)
     });
     drop(priority);
     for vk in held {
@@ -256,25 +268,28 @@ fn aura_mismatch(path: &str, recorded: Option<&str>, now: Option<&str>) -> Optio
     })
 }
 
-/// Get the character to where a walk starts: spawn, with the camera aligned (see
-/// [`ui::prelude`]), or right where it stands for a walk that carries on from another one's end.
-pub fn go_to_start(ctx: &mut Ctx, from_spawn: bool) -> Step {
-    if from_spawn {
-        return ui::prelude(ctx);
+/// Get the character to where a walk starts, with the camera aligned (see [`ui::prelude`]). For a walk that
+/// carries on from another one's end, that's right where it stands.
+pub fn go_to_start(ctx: &mut Ctx, start: PathStart) -> Step {
+    match start {
+        PathStart::Spawn => ui::prelude(ctx),
+        PathStart::Limbo => super::eden::go_to_start(ctx),
+        PathStart::Flarg => {
+            ctx.require_in_game()?;
+            ctx.focus()?;
+            super::dialogue::close_if_open(ctx, "an NPC")?;
+            ctx.log("This walk starts where Spawn -> Captain Flarg ends, so the character isn't reset");
+            Ok(())
+        }
     }
-    ctx.require_in_game()?;
-    ctx.focus()?;
-    super::dialogue::close_if_open(ctx, "an NPC")?;
-    ctx.log("This walk starts where Spawn -> Captain Flarg ends, so the character isn't reset");
-    Ok(())
 }
 
 /// Record a path: [`go_to_start`] (so recordings start from the same spot/camera) and the optional
 /// camera turn, then capture physical key presses until the record-stop hotkey (F8) or Stop.
-pub fn record(ctx: &mut Ctx, name: &str, camera_turn_px: i32, from_spawn: bool) -> Step {
+pub fn record(ctx: &mut Ctx, name: &str, camera_turn_px: i32, start: PathStart) -> Step {
     use std::sync::atomic::Ordering;
     ctx.require_in_game()?;
-    go_to_start(ctx, from_spawn)?;
+    go_to_start(ctx, start)?;
     ui::turn_camera(ctx, camera_turn_px)?;
     let recorded_aura = current_aura(ctx);
     let shared = ctx.shared.clone();

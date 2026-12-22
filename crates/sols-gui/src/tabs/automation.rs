@@ -1,17 +1,20 @@
 use egui::Ui;
-use sols_core::automation::TaskKind;
-use sols_core::config::{AutoAddState, BiomeItems, CraftJob, IdleActivity, IntervalItemRule, ItemUse};
+use sols_core::automation::{TaskKind, redeem};
+use sols_core::config::{
+    AutoAddState, BiomeItems, CraftJob, IdleActivity, IntervalItemRule, ItemUse, WorkshopJob, WorkshopTab,
+};
 use sols_core::data::biomes;
 use sols_core::data::daily_quests::{self, DailyAction};
 use sols_core::data::fishing_shop;
 use sols_core::data::quests::{self, QuestAction};
 use sols_core::data::recipes::STELLA_CRAFTABLES;
+use sols_core::data::workshop;
 use sols_core::engine::SharedState;
 use sols_core::roblox::links;
 
 use crate::app::App;
 use crate::tutorial::{self, Spot};
-use crate::widgets::{biome_checklist, csv_editor, drag_list, help, item_field, section_title};
+use crate::widgets::{biome_checklist, csv_editor, drag_list, help, item_field, ping_editor, section_title};
 
 pub fn general(app: &mut App, ui: &mut Ui) {
     let g = &mut app.draft.general;
@@ -254,6 +257,62 @@ pub fn items(app: &mut App, ui: &mut Ui) {
         }
     });
     tutorial::mark(ui, Spot::TestItem, top);
+
+    let top = tutorial::top(ui);
+    grail(app, ui);
+    tutorial::mark(ui, Spot::Grail, top);
+    let top = tutorial::top(ui);
+    codes(app, ui);
+    tutorial::mark(ui, Spot::Codes, top);
+}
+
+/// Items page: offering biome items at the Grail of Resonance.
+fn grail(app: &mut App, ui: &mut Ui) {
+    let c = &mut app.draft.grail;
+    section_title(ui, "Grail of Resonance");
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut c.enabled, "Offer an item when its biome starts, at most every");
+        ui.add(egui::DragValue::new(&mut c.every_min).range(0..=1440));
+        ui.label("min");
+        if ui.button("Offer now").on_hover_text("Offers the item of the biome that is active now").clicked() {
+            app.engine.run_now(TaskKind::Resonance { biome: String::new() });
+        }
+    });
+    egui::Grid::new("grail_items").num_columns(2).striped(true).show(ui, |ui| {
+        for &(biome, item) in quests::GRAIL_ITEMS {
+            let mut on = c.biomes.iter().any(|b| biomes::same_biome(b, biome));
+            if ui.checkbox(&mut on, item).changed() {
+                c.biomes.retain(|b| !biomes::same_biome(b, biome));
+                if on {
+                    c.biomes.push(biome.to_string());
+                }
+            }
+            ui.weak(format!("during {biome}"));
+            ui.end_row();
+        }
+    });
+    help(
+        ui,
+        "Walks to the Grail with the 'grail' path and offers one. It uses the item up. The path is long and has to be \
+         recorded on the Paths page first; press Play there and check that it still ends at the Grail.",
+    );
+}
+
+/// Items page: the box for codes.
+fn codes(app: &mut App, ui: &mut Ui) {
+    section_title(ui, "Redeem codes");
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut app.codes).desired_width(300.0).hint_text("One code, or several"));
+        let codes = redeem::parse_codes(&app.codes);
+        if ui.add_enabled(!codes.is_empty(), egui::Button::new("Redeem")).clicked() {
+            app.engine.run_now(TaskKind::RedeemCodes { codes });
+        }
+    });
+    help(
+        ui,
+        "Types them into the game's own Redeem Code window (Menu > Settings > Miscellaneous). What the game answers is \
+         shown at the bottom of this window and in the log.",
+    );
 }
 
 /// The "<biome>: items" window opened from the Items page. It stays open on every page of the window
@@ -333,6 +392,37 @@ pub fn limbo(app: &mut App, ui: &mut Ui) {
         app.engine.run_now(TaskKind::LimboEnter);
     }
     tutorial::mark(ui, Spot::Limbo, top);
+    let top = tutorial::top(ui);
+    eden(app, ui);
+    tutorial::mark(ui, Spot::Eden, top);
+}
+
+/// Limbo page: Eden.
+fn eden(app: &mut App, ui: &mut Ui) {
+    let c = &mut app.draft.limbo.eden;
+    section_title(ui, "Eden");
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut c.enabled, "Post to the webhook when Eden appears");
+        ping_editor(ui, "eden_ping", &mut c.ping);
+        ui.checkbox(&mut c.screenshot, "with a picture of the chat");
+    });
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut c.sign_contract, "Walk to Eden and pick the contract");
+        if ui.button("Walk to Eden").on_hover_text("Only the walk, to see where it ends").clicked() {
+            app.engine.run_now(TaskKind::Eden { appeared_at: 0 });
+        }
+    });
+    help(
+        ui,
+        "Only players in Limbo get the chat message about Eden, so this works while the macro waits there. The chat has \
+         to be open. Eden is very rare and stays for 30 minutes.",
+    );
+    help(
+        ui,
+        "The contract uses up rare items, so only tick it if you want that. When the character falls off on the way, the \
+         macro starts over. It has never met Eden yet: it posts what Eden offered and what it picked, \
+         with a screenshot, so check on it when you get the message.",
+    );
 }
 
 pub fn fishing(app: &mut App, ui: &mut Ui) {
@@ -671,6 +761,74 @@ pub fn crafting(app: &mut App, ui: &mut Ui) {
         c.jobs.push(CraftJob::default());
     }
     tutorial::mark(ui, Spot::Crafting, top);
+    let top = tutorial::top(ui);
+    jakes_workshop(app, ui);
+    tutorial::mark(ui, Spot::Workshop, top);
+}
+
+/// Crafting page: gear, auras and items at Jake's Workshop.
+fn jakes_workshop(app: &mut App, ui: &mut Ui) {
+    let c = &mut app.draft.workshop;
+    section_title(ui, "Jake's Workshop");
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut c.enabled, "Add materials on a schedule");
+        if ui.button("Run now").on_hover_text("Work on every ticked recipe now").clicked() {
+            app.engine.run_now(TaskKind::Workshop);
+        }
+    });
+    ui.colored_label(
+        ui.visuals().warn_fg_color,
+        "Add Everything puts in every material you have for the recipe, auras included, and you can't take them back.",
+    );
+    help(
+        ui,
+        "Needs the 'jake' path, which has to end next to Jake. Recipes that are due at the same time share one trip. \
+         Craft only works once everything is in. A recipe that is crafted is switched off here. The waits after Add \
+         and Craft are the ones set for the cauldron above.",
+    );
+    let mut remove = None;
+    egui::Grid::new("workshop_jobs").num_columns(6).striped(true).show(ui, |ui| {
+        ui.weak("On");
+        ui.weak("Tab");
+        ui.weak("Recipe");
+        ui.weak("Press Craft");
+        ui.weak("Every (min)");
+        ui.weak("");
+        ui.end_row();
+        for (i, j) in c.jobs.iter_mut().enumerate() {
+            ui.checkbox(&mut j.enabled, "");
+            let tab = j.tab;
+            egui::ComboBox::from_id_salt(("workshop_tab", i)).width(60.0).selected_text(format!("{tab:?}")).show_ui(
+                ui,
+                |ui| {
+                    for t in [WorkshopTab::Gear, WorkshopTab::Aura, WorkshopTab::Item] {
+                        ui.selectable_value(&mut j.tab, t, format!("{t:?}"));
+                    }
+                },
+            );
+            if j.tab != tab {
+                j.recipe.clear();
+            }
+            let shown = if j.recipe.is_empty() { "Choose a recipe" } else { j.recipe.as_str() };
+            egui::ComboBox::from_id_salt(("workshop_recipe", i)).width(220.0).selected_text(shown).show_ui(ui, |ui| {
+                for r in workshop::recipes(j.tab) {
+                    ui.selectable_value(&mut j.recipe, r.to_string(), *r);
+                }
+            });
+            ui.checkbox(&mut j.craft, "");
+            ui.add(egui::DragValue::new(&mut j.every_min).range(5.0..=1440.0));
+            if ui.small_button("Remove").clicked() {
+                remove = Some(i);
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(i) = remove {
+        c.jobs.remove(i);
+    }
+    if ui.button("Add recipe").clicked() {
+        c.jobs.push(WorkshopJob::default());
+    }
 }
 
 pub fn relaunch(app: &mut App, ui: &mut Ui, st: &SharedState) {

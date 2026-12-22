@@ -179,7 +179,7 @@ fn handler_ready(ctx: &Ctx, h: QuestHandler, name: &str) -> bool {
     match h {
         QuestHandler::Passive => true,
         QuestHandler::Fishing => ctx.has_key("fishing_click_position") && ctx.has_key("fishing_bar_region"),
-        QuestHandler::Resonance => path_ready(ctx, "grail") && ctx.has_key("grail_offer_button"),
+        QuestHandler::Resonance => path_ready(ctx, "grail"),
         QuestHandler::Delivery => delivery_blocker(ctx, name).is_none(),
         QuestHandler::Never => false,
     }
@@ -519,27 +519,82 @@ fn queue_deliveries(ctx: &Ctx) {
     }
 }
 
-/// Offer the biome item at the Grail of Resonance for an accepted "Resonance of X" quest.
+/// Offer the biome's item at the Grail of Resonance: for an accepted "Resonance of X" quest, or as set on
+/// the Items page. An empty `biome` (Run now) is the current one.
+///
+/// At the Grail a prompt says "x1 Hour Glass required" over "E Offer", and E offers the item right away.
 pub fn resonance(ctx: &mut Ctx, biome: &str) -> Step {
-    if !path_ready(ctx, "grail") || !ctx.has_key("grail_offer_button") {
-        return fail("resonance needs the 'grail' path and 'grail_offer_button'");
+    if !path_ready(ctx, "grail") {
+        return fail("offering at the Grail needs the 'grail' path (Paths page)");
     }
-    let item = quests::resonance_item(biome).unwrap_or("?");
+    let now = ctx.current_biome();
+    let biome = match (biome, &now) {
+        ("", Some(now)) => now.clone(),
+        ("", None) => return fail("the current biome isn't known, and the Grail takes another item in each one"),
+        (b, _) => b.to_string(),
+    };
+    let Some(item) = quests::resonance_item(&biome) else {
+        return fail(format!("the Grail takes nothing during {biome}"));
+    };
+    if !now.is_some_and(|n| crate::data::biomes::same_biome(&n, &biome)) {
+        ctx.log(format!("{biome} is over, so nothing is offered at the Grail"));
+        return Ok(());
+    }
     ctx.require_in_game()?;
     ui::prelude(ctx)?;
     paths::play_named(ctx, "grail")?;
     ctx.status(format!("Offering {item} at the Grail ({biome})"));
+    let there = at_grail(ctx)?;
+    let shot = if there { String::new() } else { ctx.save_shot("grail", "no-prompt") };
+    // Also when the prompt can't be read: away from the Grail, E offers nothing.
     ctx.tap("e", 80)?;
     ctx.sleep_ms(1200)?;
-    ctx.click_key("grail_offer_button")?;
-    ctx.sleep_ms(1500)?;
+    // The game had a button here before; some may still have it calibrated.
+    if ctx.has_key("grail_offer_button") {
+        ctx.click_key("grail_offer_button")?;
+        ctx.sleep_ms(800)?;
+    }
+    ctx.shared.state.write().last_grail_offer = Some(std::time::Instant::now());
+    if !there {
+        return fail(format!(
+            "the Grail's prompt couldn't be read at the end of the 'grail' path. E was pressed anyway. If the \
+             screenshot isn't of the Grail, record the path again (Paths page).{shot}"
+        ));
+    }
+    ctx.stat(Stat::GrailOffer);
     ctx.log(format!("Offered {item} at the Grail of Resonance for {biome}"));
     Ok(())
+}
+
+/// Whether the Grail's prompt is up. It floats over the Grail, near the middle of the screen.
+fn at_grail(ctx: &mut Ctx) -> Step<bool> {
+    let c = ctx.client()?;
+    let area = Rect::new(c.x + c.w / 4, c.y + c.h / 6, c.w / 2, c.h * 2 / 3);
+    for _ in 0..4 {
+        ctx.sleep_ms(500)?;
+        let text = ctx.ocr_rect(area, OcrOptions { scale: 2, color_mask: None })?;
+        if is_grail_prompt(&text) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn is_grail_prompt(text: &str) -> bool {
+    text.lines().any(|l| fuzzy::contains_fuzzy(l, "required", 0.8) || fuzzy::ratio(&l.to_lowercase(), "offer") >= 0.8)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grail_prompts() {
+        assert!(is_grail_prompt("x1 Hour Gloss required\nE Offer"));
+        assert!(is_grail_prompt("Offer"));
+        assert!(!is_grail_prompt("Player will automatically rejoin.\nAuto Roll: ON"));
+        assert!(!is_grail_prompt(""));
+    }
 
     #[test]
     fn delivery_npcs() {

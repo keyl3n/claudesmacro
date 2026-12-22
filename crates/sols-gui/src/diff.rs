@@ -126,6 +126,7 @@ const SECTION_PAGES: &[(&str, Section)] = &[
     ("auras", Section::Auras),
     ("storage_upgrade", Section::Auras),
     ("items", Section::Items),
+    ("grail", Section::Items),
     ("limbo", Section::Limbo),
     ("fishing", Section::Fishing),
     ("dailies", Section::Quests),
@@ -133,7 +134,10 @@ const SECTION_PAGES: &[(&str, Section)] = &[
     ("daily_reward", Section::Quests),
     ("quest_board", Section::Quests),
     ("auto_roll", Section::Quests),
+    ("memory_match", Section::MemoryMatch),
     ("crafting", Section::Crafting),
+    ("workshop", Section::Crafting),
+    ("schedule", Section::Schedule),
     ("relaunch", Section::Relaunch),
     ("paths", Section::Paths),
 ];

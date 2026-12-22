@@ -36,6 +36,16 @@ pub struct Counters {
     pub merchant_visits: u64,
     pub merchant_bought: BTreeMap<String, u64>,
     pub merchant_exchanged: BTreeMap<String, u64>,
+    /// Crafting cycles at Stella's cauldron.
+    pub crafted: BTreeMap<String, u64>,
+    /// Recipes at Jake's Workshop that materials were added to.
+    pub workshop: BTreeMap<String, u64>,
+    pub memory_games: u64,
+    pub memory_pairs: u64,
+    pub grail_offers: u64,
+    pub codes_redeemed: u64,
+    pub eden_seen: u64,
+    pub clips: u64,
     pub uptime_s: u64,
 }
 
@@ -45,7 +55,7 @@ impl Counters {
     }
 
     /// The totals shown on the Stats page and by the Discord bot's `/stats` (uptime is separate).
-    pub fn totals(&self) -> [(&'static str, u64); 21] {
+    pub fn totals(&self) -> [(&'static str, u64); 29] {
         [
             ("Biomes seen", self.biomes.values().sum()),
             ("Merchants", self.merchants.values().sum()),
@@ -68,6 +78,14 @@ impl Counters {
             ("Merchant visits", self.merchant_visits),
             ("Bought from merchants", self.merchant_bought.values().sum()),
             ("Exchanged at the Jester", self.merchant_exchanged.values().sum()),
+            ("Potion crafting cycles", self.crafted.values().sum()),
+            ("Recipes worked on at Jake's", self.workshop.values().sum()),
+            ("Memory Match games", self.memory_games),
+            ("Memory Match pairs", self.memory_pairs),
+            ("Grail offerings", self.grail_offers),
+            ("Codes redeemed", self.codes_redeemed),
+            ("Eden seen", self.eden_seen),
+            ("Clips saved", self.clips),
         ]
     }
 }
@@ -85,6 +103,10 @@ pub struct Stats {
     pub lifetime: Counters,
     #[serde(skip)]
     pub session: Counters,
+    /// Since the last daily summary (see [`super::summary`]).
+    pub day: Counters,
+    /// Unix seconds when `day` started, 0 before the first one.
+    pub day_since: i64,
     pub history: VecDeque<HistoryEntry>,
 }
 
@@ -112,6 +134,14 @@ pub enum Stat<'a> {
     MerchantVisit,
     MerchantBought(&'a str, u64),
     MerchantExchanged(&'a str, u64),
+    Crafted(&'a str, u64),
+    WorkshopRecipe(&'a str),
+    /// A finished game and the pairs found in it.
+    MemoryMatch(u64),
+    GrailOffer,
+    CodeRedeemed,
+    EdenSeen,
+    Clip,
     Uptime(u64),
 }
 
@@ -133,7 +163,7 @@ impl Stats {
     }
 
     pub fn record(&mut self, stat: Stat<'_>) {
-        for c in [&mut self.lifetime, &mut self.session] {
+        for c in [&mut self.lifetime, &mut self.session, &mut self.day] {
             match &stat {
                 Stat::Biome(b) => Counters::bump(&mut c.biomes, b, 1),
                 Stat::Merchant(m) => Counters::bump(&mut c.merchants, m, 1),
@@ -159,6 +189,16 @@ impl Stats {
                 Stat::MerchantVisit => c.merchant_visits += 1,
                 Stat::MerchantBought(i, n) => Counters::bump(&mut c.merchant_bought, i, *n),
                 Stat::MerchantExchanged(i, n) => Counters::bump(&mut c.merchant_exchanged, i, *n),
+                Stat::Crafted(i, n) => Counters::bump(&mut c.crafted, i, *n),
+                Stat::WorkshopRecipe(r) => Counters::bump(&mut c.workshop, r, 1),
+                Stat::MemoryMatch(pairs) => {
+                    c.memory_games += 1;
+                    c.memory_pairs += pairs;
+                }
+                Stat::GrailOffer => c.grail_offers += 1,
+                Stat::CodeRedeemed => c.codes_redeemed += 1,
+                Stat::EdenSeen => c.eden_seen += 1,
+                Stat::Clip => c.clips += 1,
                 Stat::Uptime(s) => c.uptime_s += s,
             }
         }
@@ -193,6 +233,7 @@ mod tests {
         let back: Stats = serde_json::from_str(&json).unwrap();
         assert_eq!(back.lifetime, s.lifetime);
         assert_eq!(back.session, Counters::default()); // session is not persisted
+        assert_eq!(back.day, s.day);
         assert_eq!(back.history.len(), 1);
     }
 }

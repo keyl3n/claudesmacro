@@ -1,0 +1,30 @@
+{
+ "version": 1,
+ "name": "memory_match",
+ "vip": true,
+ "created": "ClaudesMacro v1.3.0 default",
+ "note": "Spawn -> the Memory Match stand (after reset + camera/zoom normalization, VIP speed, no aura). Measured in the game on 2026-12-21.",
+ "recorded_aura": "_None_",
+ "events": [
+  {
+   "t": 0.0,
+   "type": "key_down",
+   "key": "a"
+  },
+  {
+   "t": 0.7,
+   "type": "key_up",
+   "key": "a"
+  },
+  {
+   "t": 0.7,
+   "type": "key_down",
+   "key": "w"
+  },
+  {
+   "t": 5.3,
+   "type": "key_up",
+   "key": "w"
+  }
+ ]
+}

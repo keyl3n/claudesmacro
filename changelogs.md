@@ -1,3 +1,22 @@
+## v1.3.0
+- **Added Memory Match.** The macro walks to the stand every 12 hours, plays, and remembers every card it has seen, so it finds most of the pairs. It's on the new Memory Match page and off by default. Each step was tried in the game by hand, but the macro hasn't played a whole game by itself yet, so watch the first one
+  - You can tick rewards to skip. The list shows their pictures after your first game, because the game only shows all cards at the end
+  - The result is posted to the webhook, with a picture of the board
+- **Added Jake's Workshop.** On the Crafting page, choose gear, auras or items, and the macro adds your materials at Jake's and crafts them. It needs the `jake` path. Finding and selecting recipes was tried in the game. Adding materials and crafting wasn't, because that uses them up
+  - Add Everything puts in every material you have for the recipe, auras too, and you can't take them back
+  - A recipe that is crafted is switched off by itself
+- **Added an Eden detector.** While your character is in Limbo, the macro reads the chat and posts to the webhook when Eden appears. Eden is so rare that this couldn't be tried in the game, so the message is recognized by how the wiki describes it
+  - If you want, the macro also walks to Eden and picks the contract. The walk was tried in the game. When the character falls off on the way, it starts over. Talking to Eden wasn't tried
+- **Added a schedule.** On the new Schedule page you can use an item or run a task at a set time, on chosen days or once, for example potions for the admin event on Saturdays
+- **Added redeeming codes.** Type one or more codes on the Items page, or use `/redeem` with the Discord bot. You get the game's answer for each code. Tried in the game with a code that was already used
+- **Added clips of rare rolls.** On the Auras page, choose a rarity and your recorder's hotkey (Medal, NVIDIA ShadowPlay, Xbox Game Bar), and the macro presses it after a rare roll. Press **Press it now** to check that your recorder reacts
+- **Added a daily summary.** The macro can post once a day what happened: biomes, the rarest rolls, merchants, what was bought, used and crafted, and disconnects. Turn it on on the Webhook page
+- **Added offering items at the Grail of Resonance** when their biome starts, on the Items page. It needs the `grail` path. Not yet tried in the game
+  - If you recorded the `grail` path a while ago, check it with **Play** on the Paths page. A recording from November didn't reach the Grail anymore
+- Fixed the Grail's Resonance quests needing a button that the game doesn't have anymore
+- Fixed Limbo mode staying on the island after a task that walks somewhere, like the quest board. It now goes back to Limbo
+- **Run now**, the schedule and the Discord bot's `/run` now offer the same actions
+
 ## v1.2.3
 - **Fixed `/inventory` and `/aura-storage` interrupting crafting.** The macro tried to open the inventory while the cauldron was still open, which can't work, and then went back to fishing. The screenshot now waits until the running task is done, whether that's crafting, the quest board or something else, and only interrupts fishing. Not yet tried in the game
   - The bot's reply says which task it's waiting for

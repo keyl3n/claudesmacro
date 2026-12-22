@@ -15,6 +15,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("auras", "Aura notifications"),
     ("storage_upgrade", "Auras: Storage upgrades"),
     ("items", "Items"),
+    ("grail", "Items: Grail offerings"),
     ("limbo", "Limbo"),
     ("fishing", "Fishing"),
     ("dailies", "Quests: Daily quests"),
@@ -22,7 +23,10 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("daily_reward", "Quests: Daily login reward"),
     ("quest_board", "Quests: Quest board"),
     ("auto_roll", "Quests: Auto Roll guard"),
+    ("memory_match", "Memory Match"),
     ("crafting", "Crafting"),
+    ("workshop", "Crafting: Jake's Workshop"),
+    ("schedule", "Schedule"),
     ("relaunch", "Relaunch"),
     ("paths", "Paths"),
 ];
@@ -53,6 +57,14 @@ const LABELS: &[(&str, &str)] = &[
     ("keep_coins", "Always keep this many Coins"),
     ("max_price", "Most Coins for one upgrade (0 = any price)"),
     ("max_per_visit", "Most upgrades at a time"),
+    ("daily_summary_time", "Daily summary at"),
+    ("delay_s", "Wait after the roll (s)"),
+    ("webhook_result", "Post the result to the webhook"),
+    ("skip", "Skipped rewards"),
+    ("sign_contract", "Walk to Eden and pick the contract"),
+    ("craft", "Press Craft"),
+    ("late_min", "Still run up to this late (min)"),
+    ("utc", "In UTC"),
 ];
 
 /// `every_min` -> "Every (min)", `unequip_before_paths` -> "Unequip before paths". Keys that are

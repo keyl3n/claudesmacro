@@ -1,7 +1,7 @@
 use egui::Ui;
 use sols_core::automation::{TaskKind, paths};
 use sols_core::config::calibration::{self, CalKind};
-use sols_core::config::{PATH_SLOTS, path_starts_at_spawn};
+use sols_core::config::{PATH_SLOTS, PathStart, path_start};
 use sols_core::engine::{LogLevel, SharedState};
 use sols_core::tracking::Counters;
 use sols_core::util::{fmt_duration, group_thousands};
@@ -76,7 +76,7 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
                 app.engine.run_now(TaskKind::RecordPath {
                     name: file.clone(),
                     camera_turn_px: turn,
-                    from_spawn: path_starts_at_spawn(slot),
+                    start: path_start(slot),
                 });
             }
             if ui.button("Play").clicked() {
@@ -124,7 +124,7 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
             app.engine.run_now(TaskKind::RecordPath {
                 name: app.new_path_name.trim().to_string(),
                 camera_turn_px: 0,
-                from_spawn: true,
+                start: PathStart::Spawn,
             });
         }
     });

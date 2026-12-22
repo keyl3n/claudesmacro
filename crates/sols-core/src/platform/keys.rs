@@ -96,6 +96,38 @@ pub fn name_from_vk(vk: u16) -> Option<String> {
     })
 }
 
+/// A key with the modifiers held down for it, such as "Alt+F10".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyCombo {
+    pub modifiers: Vec<u16>,
+    pub key: u16,
+}
+
+impl KeyCombo {
+    /// "Alt+F10", "ctrl + shift + s", "F8". `None` when it isn't modifiers followed by one other key.
+    pub fn parse(text: &str) -> Option<KeyCombo> {
+        let mut parts: Vec<&str> = text.split('+').map(str::trim).collect();
+        let key = vk_from_name(parts.pop().filter(|k| !k.is_empty())?)?;
+        if [VK_LSHIFT, VK_LCONTROL, VK_LMENU].contains(&key) {
+            return None;
+        }
+        let mut modifiers = Vec::new();
+        for part in parts {
+            let vk = match part.to_lowercase().as_str() {
+                "ctrl" | "control" => VK_LCONTROL,
+                "shift" => VK_LSHIFT,
+                "alt" | "option" => VK_LMENU,
+                "win" | "windows" | "super" | "cmd" | "command" => VK_LWIN,
+                _ => return None,
+            };
+            if !modifiers.contains(&vk) {
+                modifiers.push(vk);
+            }
+        }
+        Some(KeyCombo { modifiers, key })
+    }
+}
+
 /// Keys other than letters, digits and F-keys: (virtual key, X11 keysym, macOS key code).
 /// The generic Shift/Ctrl/Alt codes (0x10..0x12) are sent as the left key.
 #[cfg_attr(windows, allow(dead_code))]
@@ -234,6 +266,18 @@ pub(crate) fn vk_from_mac_keycode(code: u16) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_combinations() {
+        let combo = |modifiers: &[u16], key| Some(KeyCombo { modifiers: modifiers.to_vec(), key });
+        assert_eq!(KeyCombo::parse("F8"), combo(&[], 0x77));
+        assert_eq!(KeyCombo::parse(" alt + f10 "), combo(&[VK_LMENU], 0x79));
+        assert_eq!(KeyCombo::parse("Win+Alt+G"), combo(&[VK_LWIN, VK_LMENU], 0x47));
+        assert_eq!(KeyCombo::parse("Ctrl+Shift+S"), combo(&[VK_LCONTROL, VK_LSHIFT], 0x53));
+        for bad in ["", "+", "Alt+", "Alt", "F8+Alt", "Alt+Fancy", "F99"] {
+            assert_eq!(KeyCombo::parse(bad), None, "{bad:?}");
+        }
+    }
 
     #[test]
     fn mapping() {
