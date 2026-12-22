@@ -19,6 +19,10 @@ It runs on **Windows** (the Roblox client), **Linux** (the [Sober](https://sober
   stock are checked on screen before and after buying.
 - **Aura roll detection**: detected from the game's auto-equip in the Roblox log. Rarities come from the wiki
   (downloaded on the first startup, and with **Update from the wiki** after that), and a ping threshold can be set.
+- **Clips of rare rolls**: presses your recorder's hotkey (Medal, NVIDIA ShadowPlay...) after a roll above the rarity
+  you choose.
+- **Daily summary**: one webhook message a day with the biomes, the rarest rolls, merchants, purchases, crafts and
+  disconnects.
 - **Auto-fishing** with selling at Captain Flarg. Before each cast it checks that the Fishing dialog is on
   screen, then plays the reel minigame by keeping the bar's tip on the moving target zone.
 - **Buying from Captain Flarg**: spends your Fish Points on the items you ticked, up to a number per day for each.
@@ -27,12 +31,19 @@ It runs on **Windows** (the Roblox client), **Linux** (the [Sober](https://sober
   many Coins to have, how many to keep, and the most one may cost).
 - **Limbo mode**: idles in Limbo via the Portable Crack, resets to Sol's Island when a chosen biome starts, and
   goes back afterwards.
+- **Eden detector**: while the character is in Limbo, reads the chat and posts to the webhook when Eden appears. It can
+  also walk there and pick the contract.
 - **Item rules**: per biome, a list of items and amounts to use (in an order you drag into place) when it
   starts; or items every N minutes (with optional biome limits).
 - **Aura unequip** before every walk.
 - **Daily quests**, the **Season Pass** "Claim All", the **daily login reward** (claimed and closed when the
   Daily Rewards window opens after the daily reset), and **Stella's cauldron** crafting (each potion on its own
   interval).
+- **Jake's Workshop**: adds materials to the gear, auras and items you choose and crafts them, each on its own interval.
+- **Memory Match**: plays the stand every 12 hours and remembers every card. You can skip rewards you don't want.
+- **Grail of Resonance**: offers an item when its biome starts.
+- **Codes**: redeems codes you type on the Items page or send to the Discord bot.
+- **Schedule**: uses an item or runs a task at a set time, on chosen days or once.
 - **Quest Board**: walks there, reads each quest by OCR, then claims finished ones, accepts wanted ones and
   dismisses blacklisted ones.
 - **Auto-relaunch** into the private server when Roblox closes, a disconnect isn't recovered, or the client is
@@ -153,13 +164,14 @@ The tutorial walks you through all of this inside the macro (menu in the top lef
    - **Auto Roll**: the ON/OFF text region and the button.
 
    Regions have an **OCR** button that shows what the macro reads there.
-7. **Paths** page: record `quest_board` and `stella_cauldron`. Optionally record `grail`, `lime`, `stella` and
-   `jake` for quest helpers.
+7. **Paths** page: record `quest_board` and `stella_cauldron`. Record `jake` for Jake's Workshop and `grail` for the
+   Grail of Resonance; the quest helpers use them too, and also `lime` and `stella`.
    - When you press Record, the macro first resets your character and aligns the camera (the same prelude it
      uses before every walk). When the status shows **RECORDING**, walk the route and press **F8** to finish.
-     Only `fishing_return` (Captain Flarg to the fishing spot) starts where you stand: play `fishing_sell` first.
-   - The fishing paths ship with defaults made at VIP speed, which may not fit your server. Re-record them if the
-     log says the Fishing dialog isn't on screen after the walk.
+     Only `fishing_return` (Captain Flarg to the fishing spot) starts where you stand: play `fishing_sell` first. And
+     `eden` starts where you arrive in Limbo, so the macro enters Limbo for it.
+   - The paths for fishing, `memory_match` and `eden` ship with defaults made at VIP speed, which may not fit your
+     server. Re-record the fishing ones if the log says the Fishing dialog isn't on screen after the walk.
 
 ## Hotkeys
 
@@ -179,8 +191,8 @@ You can change these on the General page.
   on Windows, `~/Library/Logs/Roblox` on macOS, Sober's `sober_logs` folder on Linux), so they work even when
   Roblox is in the background.
 - **Task order**: one thread owns the mouse and keyboard and runs tasks by priority: relaunch > Limbo >
-  biome items > aura unequip > daily login reward > interval items > Auto Roll > crafting / quest board / dailies /
-  season pass / buying from Captain Flarg / storage upgrades.
+  biome items > Eden > aura unequip > daily login reward > interval items > codes > Auto Roll > crafting / quest board /
+  dailies / season pass / Memory Match / Jake's Workshop / the Grail / buying from Captain Flarg / storage upgrades.
   When nothing is due, it runs the idle activity.
 - **Waiting for you**: before clicking anything, the macro waits until you've stopped using the mouse and
   keyboard for a few seconds. You can turn this off on the General page.
@@ -282,6 +294,54 @@ as bought when your Coins went down by its price. If a click doesn't buy anythin
 
 The button and your Coins are in the **Auras** calibration group, and only the 1920x1080 windowed preset includes them.
 
+## Memory Match
+
+On the Memory Match page, tick **Play whenever it's open (every 12 hours)**. The macro walks to the stand, reads the time
+on its button if it isn't open yet, and otherwise plays. It turns cards it hasn't seen until it knows a pair, and
+remembers every card by its picture and amount. The game gives 10 chances for 10 pairs, so it usually doesn't find all of
+them. Each pair pays its reward right away. Other tasks wait until the game is over (up to two minutes).
+
+At the end the game turns all cards around, and the macro keeps a picture of each reward in `data/memory_match`. Tick the
+ones you don't want under **Rewards to skip**: they aren't paired on purpose, which leaves more chances for the others.
+
+The walk is the `memory_match` path. The places are in the **Memory Match** calibration group, which the 1920x1080 presets
+include.
+
+## Jake's Workshop
+
+On the Crafting page, press **Add recipe**, choose the tab (Gear, Aura or Item) and the recipe, and tick **Add materials on
+a schedule**. The macro walks to Jake, searches for the recipe, checks that the right one is selected, and presses **Add
+Everything**. With **Press Craft** it also crafts it once everything is in. A recipe that is crafted already is switched
+off.
+
+**Add Everything puts in every material you have for that recipe, auras included, and you can't take them back.** The names
+of auras are drawn in fonts the macro can't read, so for the Aura tab it relies on the search showing only that one.
+
+Record the `jake` path first; it has to end next to Jake. The places are in the **Jake's Workshop** calibration group, which
+the 1920x1080 presets include.
+
+## Eden
+
+Eden appears in The Limbo very rarely, and only players who are there get the chat message. With **Post to the webhook when
+Eden appears** (Limbo page) the macro reads the chat every 10 seconds while the character is in Limbo. Keep the chat open.
+
+With **Walk to Eden and pick the contract** it also goes there with the `eden` path. The way leads over narrow ground: when
+the character falls, the macro notices the screen going black and starts over, up to eight times. **Walk to Eden** tries only
+the walk. Nobody has seen the macro meet Eden yet, so what it says to Eden is based on the wiki. It posts the options it saw
+and what it picked.
+
+## Grail of Resonance
+
+On the Items page, tick the items the macro may offer. When one of their biomes starts, it walks to the Grail with the
+`grail` path and offers one item. If it can't read the Grail's prompt there, it says so in the log with a screenshot. **Offer
+now** does it for the biome that is active. The path is long, so check with **Play** now and then that it still ends there.
+
+## Schedule
+
+On the Schedule page, press **Add action** and choose an item or a task, the days (or **Only once** with a date) and the time,
+on your PC's clock or in UTC. The line below shows when it runs next. The macro has to be running; an action that comes due
+while it's stopped still runs if it isn't later than the limit at the top of the page.
+
 ## Discord bot (remote control)
 
 An optional bot, hosted by ClaudesMacro itself, that lets you control the macro with slash commands. It connects
@@ -301,6 +361,7 @@ Setup (**Discord bot** page):
 | `/start`, `/pause`, `/stop` | Same as the Start, Pause and Stop buttons |
 | `/run` | Any Run now action. The reply goes Queued -> Running -> done / failed (optional screenshot at the end) |
 | `/use-item` | Use an item from the inventory, with item name suggestions |
+| `/redeem` | Redeem one or more codes. The reply says what the game answered to each |
 | `/aura-storage` | A screenshot of your Aura Storage, scrolled to the top. Optional: the Regular or Special tab, a search, and **exact** |
 | `/inventory` | A screenshot of your item inventory (Items tab), scrolled to the top. Optional: a search and **exact** |
 | `/stats` | Session or lifetime stats |

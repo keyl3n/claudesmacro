@@ -68,6 +68,14 @@ pub fn with_note(mut e: Value, note: &str) -> Value {
     e
 }
 
+/// Put `text` under the description as it is.
+pub fn with_text(mut e: Value, text: &str) -> Value {
+    let desc = e["description"].as_str().unwrap_or_default();
+    let joined = if desc.is_empty() { text.to_string() } else { format!("{desc}\n{text}") };
+    e["description"] = json!(clip(&joined, DESC_MAX));
+    e
+}
+
 fn rel(unix: i64) -> String {
     format!("<t:{unix}:R>")
 }

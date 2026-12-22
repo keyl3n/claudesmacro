@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 
 pub use calibration::Calibration;
 
+use crate::automation::schedule;
+use crate::platform::keys::{self, KeyCombo};
 use crate::data::{biomes, daily_quests, fishing_shop, merchants, quests};
 
 /// Who to mention in a Discord message.
@@ -116,6 +118,10 @@ pub struct WebhookConfig {
     pub screenshot_rare_biomes: bool,
     /// Periodic stats summary (minutes, 0 = off).
     pub stats_every_min: u32,
+    /// Post what happened since the last summary, once a day (see `tracking::summary`).
+    pub daily_summary: bool,
+    /// When, as "HH:MM" on this PC's clock.
+    pub daily_summary_time: String,
 }
 
 impl Default for WebhookConfig {
@@ -126,6 +132,8 @@ impl Default for WebhookConfig {
             status_messages: true,
             screenshot_rare_biomes: false,
             stats_every_min: 0,
+            daily_summary: false,
+            daily_summary_time: "09:00".into(),
         }
     }
 }
@@ -369,6 +377,7 @@ pub struct AuraConfig {
     pub ignore_after_user_input_s: u32,
     /// Ignore equip changes this long after joining a server.
     pub seed_window_s: u32,
+    pub clip: ClipConfig,
 }
 
 impl Default for AuraConfig {
@@ -381,7 +390,27 @@ impl Default for AuraConfig {
             screenshot: false,
             ignore_after_user_input_s: 10,
             seed_window_s: 15,
+            clip: ClipConfig::default(),
         }
+    }
+}
+
+/// Pressing the recorder's "save the last seconds" hotkey (Medal, ShadowPlay...) after a rare roll.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ClipConfig {
+    pub enabled: bool,
+    /// The recorder's hotkey: a key, or a combination such as "Alt+F10".
+    pub hotkey: String,
+    /// Only for auras at least this rare (1 in N).
+    pub min_rarity: u64,
+    /// Wait this long after the roll, so its cutscene is in the clip.
+    pub delay_s: u32,
+}
+
+impl Default for ClipConfig {
+    fn default() -> Self {
+        Self { enabled: false, hotkey: String::new(), min_rarity: 100_000_000, delay_s: 10 }
     }
 }
 
@@ -521,6 +550,7 @@ pub struct LimboConfig {
     pub run_biome_items_on_exit: bool,
     /// Seconds to wait after the biome ends before re-entering Limbo.
     pub reenter_delay_s: u32,
+    pub eden: EdenConfig,
 }
 
 impl Default for LimboConfig {
@@ -529,7 +559,174 @@ impl Default for LimboConfig {
             exit_biomes: biomes::DEFAULT_RARE.iter().map(|s| s.to_string()).collect(),
             run_biome_items_on_exit: true,
             reenter_delay_s: 3,
+            eden: EdenConfig::default(),
         }
+    }
+}
+
+/// Watching the chat for Eden while in Limbo (see `automation::eden`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct EdenConfig {
+    /// Post to the webhook when Eden appears.
+    pub enabled: bool,
+    pub ping: Ping,
+    pub screenshot: bool,
+    /// Walk to Eden and pick the contract. It uses up items.
+    pub sign_contract: bool,
+}
+
+impl Default for EdenConfig {
+    fn default() -> Self {
+        Self { enabled: true, ping: Ping::None, screenshot: true, sign_contract: false }
+    }
+}
+
+/// Playing the Memory Match stand (see `automation::memory_match`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct MemoryMatchConfig {
+    pub enabled: bool,
+    /// Rewards not worth a chance, by the names of their pictures in `data/memory_match`.
+    pub skip: Vec<String>,
+    /// Post the result to the webhook.
+    pub webhook_result: bool,
+    /// Attach a picture of the finished board to that message.
+    pub screenshot: bool,
+}
+
+impl Default for MemoryMatchConfig {
+    fn default() -> Self {
+        Self { enabled: false, skip: Vec::new(), webhook_result: true, screenshot: true }
+    }
+}
+
+/// Offering biome items at the Grail of Resonance (see `quest_board::resonance`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct GrailConfig {
+    pub enabled: bool,
+    /// Offer when one of these biomes starts. Each one takes its own item (`quests::GRAIL_ITEMS`).
+    pub biomes: Vec<String>,
+    /// Shortest time between two offers.
+    pub every_min: u32,
+}
+
+impl Default for GrailConfig {
+    fn default() -> Self {
+        Self { enabled: false, biomes: Vec::new(), every_min: 60 }
+    }
+}
+
+impl GrailConfig {
+    /// Whether to go to the Grail when `biome` starts.
+    pub fn wants(&self, biome: &str) -> bool {
+        self.enabled && self.biomes.iter().any(|b| biomes::same_biome(b, biome))
+    }
+}
+
+/// The tabs of Jake's Workshop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum WorkshopTab {
+    #[default]
+    Gear,
+    Aura,
+    Item,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WorkshopJob {
+    pub enabled: bool,
+    pub tab: WorkshopTab,
+    pub recipe: String,
+    /// Press Craft after adding the materials (it does nothing until the recipe is complete).
+    pub craft: bool,
+    pub every_min: f32,
+}
+
+impl Default for WorkshopJob {
+    fn default() -> Self {
+        Self { enabled: true, tab: WorkshopTab::Gear, recipe: String::new(), craft: true, every_min: 120.0 }
+    }
+}
+
+/// Adding materials to recipes at Jake's Workshop (see `automation::workshop`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct WorkshopConfig {
+    pub enabled: bool,
+    pub jobs: Vec<WorkshopJob>,
+}
+
+impl WorkshopConfig {
+    /// (recipe, how many earlier jobs have the same one), see [`ItemsConfig::interval_ref`].
+    pub fn job_ref(&self, index: usize) -> Option<(String, usize)> {
+        let j = self.jobs.get(index)?;
+        Some((j.recipe.trim().to_string(), nth_same(self.jobs.iter().map(|j| j.recipe.as_str()), index)))
+    }
+
+    /// The job named by [`WorkshopConfig::job_ref`].
+    pub fn job(&self, recipe: &str, nth: usize) -> Option<&WorkshopJob> {
+        find_nth(self.jobs.iter().map(|j| j.recipe.as_str()), recipe, nth).map(|i| &self.jobs[i])
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ScheduledWhat {
+    #[default]
+    UseItem,
+    RunTask,
+}
+
+/// Something to do at a set time, every week or on one day (see `automation::schedule`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ScheduledAction {
+    pub enabled: bool,
+    /// The days it runs on, from `automation::schedule::DAYS`.
+    pub days: Vec<String>,
+    /// "2026-12-26": only on that day, instead of every week.
+    pub date: String,
+    /// "HH:MM"
+    pub time: String,
+    /// The day and time are in UTC (as the game announces events), not on this PC's clock.
+    pub utc: bool,
+    pub what: ScheduledWhat,
+    pub item: String,
+    pub amount: u32,
+    /// An id from `automation::actions::RUN_ACTIONS`.
+    pub task: String,
+}
+
+impl Default for ScheduledAction {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            days: crate::automation::schedule::DAYS.iter().map(|d| d.to_string()).collect(),
+            date: String::new(),
+            time: "12:00".into(),
+            utc: false,
+            what: ScheduledWhat::UseItem,
+            item: String::new(),
+            amount: 1,
+            task: "crafting".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ScheduleConfig {
+    pub enabled: bool,
+    /// An action is still started this long after its time (the macro was paused, busy or closed).
+    pub late_min: u32,
+    pub actions: Vec<ScheduledAction>,
+}
+
+impl Default for ScheduleConfig {
+    fn default() -> Self {
+        Self { enabled: true, late_min: 10, actions: Vec::new() }
     }
 }
 
@@ -910,6 +1107,15 @@ impl Default for HotkeyConfig {
     }
 }
 
+impl HotkeyConfig {
+    /// Whether `combo` would also set off one of these.
+    pub fn uses(&self, combo: &KeyCombo) -> bool {
+        [&self.start, &self.pause, &self.stop, &self.pick, &self.record_stop]
+            .iter()
+            .any(|k| keys::vk_from_name(k).is_some_and(|vk| vk == combo.key))
+    }
+}
+
 /// Named path slots used by features.
 pub const PATH_SLOTS: &[(&str, &str)] = &[
     ("fishing_spot", "Spawn -> fishing spot"),
@@ -922,13 +1128,32 @@ pub const PATH_SLOTS: &[(&str, &str)] = &[
     ("stella", "Spawn -> Stella"),
     ("jake", "Spawn -> Jake"),
     ("obby", "Spawn -> through the obby to the finish (daily quest)"),
+    ("memory_match", "Spawn -> Memory Match stand"),
+    ("eden", "Limbo: where you arrive -> Eden"),
 ];
 
-/// Whether the walk in `slot` starts at spawn, after a character reset. The other one carries on
-/// from where "Spawn -> Captain Flarg" ended.
-pub fn path_starts_at_spawn(slot: &str) -> bool {
-    slot != "fishing_return"
+/// Where a walk starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathStart {
+    /// Spawn, after a character reset.
+    Spawn,
+    /// Where "Spawn -> Captain Flarg" ended.
+    Flarg,
+    /// Where you arrive in Limbo.
+    Limbo,
 }
+
+/// Where the walk in `slot` starts.
+pub fn path_start(slot: &str) -> PathStart {
+    match slot {
+        "fishing_return" => PathStart::Flarg,
+        EDEN_PATH => PathStart::Limbo,
+        _ => PathStart::Spawn,
+    }
+}
+
+/// The walk in Limbo.
+pub const EDEN_PATH: &str = "eden";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -973,7 +1198,11 @@ pub struct Config {
     pub season_pass: IntervalTask,
     pub daily_reward: DailyRewardConfig,
     pub quest_board: QuestBoardConfig,
+    pub grail: GrailConfig,
+    pub memory_match: MemoryMatchConfig,
     pub crafting: CraftingConfig,
+    pub workshop: WorkshopConfig,
+    pub schedule: ScheduleConfig,
     pub relaunch: RelaunchConfig,
     pub auto_roll: AutoRollConfig,
     pub hotkeys: HotkeyConfig,
@@ -1132,6 +1361,32 @@ impl Config {
                 "Fishing: rejoining when Captain Flarg's buy button is stuck needs a private server link (General page)."
                     .into(),
             );
+        }
+        check_ping(&self.limbo.eden.ping, "Eden", &mut out);
+        if self.webhook.daily_summary && schedule::parse_time(&self.webhook.daily_summary_time).is_none() {
+            out.push(format!("Webhook: the daily summary's time '{}' is not HH:MM.", self.webhook.daily_summary_time));
+        }
+        if self.auras.clip.enabled {
+            match KeyCombo::parse(&self.auras.clip.hotkey) {
+                None => out.push("Auras: the clip hotkey is not a key (write it like F8 or Alt+F10).".into()),
+                Some(combo) if self.hotkeys.uses(&combo) => {
+                    out.push("Auras: the clip hotkey is one of the macro's own hotkeys (General page).".into())
+                }
+                Some(_) => {}
+            }
+        }
+        if self.grail.enabled && self.grail.biomes.is_empty() {
+            out.push("Items: offering at the Grail is on, but no item is ticked.".into());
+        }
+        if self.workshop.enabled && !self.workshop.jobs.iter().any(|j| j.enabled && !j.recipe.trim().is_empty()) {
+            out.push("Crafting: Jake's Workshop is on, but no recipe is switched on.".into());
+        }
+        if self.schedule.enabled {
+            for (i, a) in self.schedule.actions.iter().enumerate().filter(|(_, a)| a.enabled) {
+                if let Some(problem) = schedule::problem(a) {
+                    out.push(format!("Schedule: action {} {problem}.", i + 1));
+                }
+            }
         }
         if self.bot.enabled && self.bot.token.trim().is_empty() {
             out.push("Discord bot: paste the bot token (or turn the bot off).".into());

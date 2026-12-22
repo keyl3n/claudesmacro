@@ -3,6 +3,7 @@ use sols_core::automation::TaskKind;
 use sols_core::config::MerchantSource;
 use sols_core::data::{auras, biomes, merchants};
 use sols_core::engine::SharedState;
+use sols_core::platform::keys::KeyCombo;
 use sols_core::util::fmt_rarity;
 
 use crate::app::App;
@@ -15,6 +16,7 @@ const BOT_COMMANDS: &[(&str, &str)] = &[
     ("/start  /pause  /stop", "Same as the Start, Pause and Stop buttons"),
     ("/run", "Any Run now action. The reply updates when it finishes"),
     ("/use-item", "Use an item from the inventory"),
+    ("/redeem", "Redeem codes. The reply says what the game answered"),
     ("/aura-storage", "A screenshot of your Aura Storage: the Regular or Special tab, optionally with a search"),
     ("/inventory", "A screenshot of your item inventory, optionally with a search"),
     ("/stats", "Session or lifetime stats"),
@@ -68,6 +70,16 @@ pub fn webhook(app: &mut App, ui: &mut Ui) {
         ui.add(egui::DragValue::new(&mut c.stats_every_min).range(0..=1440));
         ui.label("minutes (0 = off)");
     });
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut c.daily_summary, "Daily summary at");
+        ui.add(egui::TextEdit::singleline(&mut c.daily_summary_time).desired_width(50.0).hint_text("09:00"));
+        ui.weak("on this PC's clock, 24-hour");
+    });
+    help(
+        ui,
+        "What happened since the last summary: biomes, rolls from the rarest down, merchants, what was bought, used and \
+         crafted, disconnects. If the macro is closed at that time, it's posted when you open it again.",
+    );
     tutorial::mark(ui, Spot::WebhookOptions, top);
 }
 
@@ -450,8 +462,61 @@ pub fn auras(app: &mut App, ui: &mut Ui) {
     });
     tutorial::mark(ui, Spot::AuraData, top);
     let top = tutorial::top(ui);
+    clips(app, ui);
+    tutorial::mark(ui, Spot::Clips, top);
+    let top = tutorial::top(ui);
     storage_upgrades(app, ui);
     tutorial::mark(ui, Spot::StorageUpgrades, top);
+}
+
+/// Recorders with a hotkey that saves the last seconds, and that hotkey unless it was changed there.
+const RECORDERS: &[(&str, &str)] = &[("Medal", "F8"), ("NVIDIA ShadowPlay", "Alt+F10"), ("Xbox Game Bar", "Win+Alt+G")];
+
+/// Auras page: saving a clip of a rare roll.
+fn clips(app: &mut App, ui: &mut Ui) {
+    let c = &mut app.draft.auras.clip;
+    section_title(ui, "Clip rare rolls");
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut c.enabled, "Save a clip of auras rarer than 1 in");
+        ui.add(
+            egui::DragValue::new(&mut c.min_rarity)
+                .range(0..=u64::MAX)
+                .speed(100000)
+                .custom_formatter(|n, _| sols_core::util::group_thousands(n as u64))
+                .custom_parser(|s| s.replace([',', ' '], "").parse().ok()),
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.label("Press");
+        ui.add(egui::TextEdit::singleline(&mut c.hotkey).desired_width(90.0).hint_text("Alt+F10"));
+        ui.label("this long after the roll:");
+        ui.add(egui::DragValue::new(&mut c.delay_s).range(0..=300));
+        ui.label("s");
+        if ui.button("Press it now").on_hover_text("Uses the saved settings").clicked() {
+            app.engine.test_clip();
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Default hotkey of");
+        for (name, hotkey) in RECORDERS {
+            if ui.small_button(*name).on_hover_text(*hotkey).clicked() {
+                c.hotkey = hotkey.to_string();
+            }
+        }
+    });
+    let taken = KeyCombo::parse(&c.hotkey).is_some_and(|k| app.draft.hotkeys.uses(&k));
+    if taken {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            "The macro uses this key itself. Choose another one here and in the recorder, or change it on the General page.",
+        );
+    }
+    help(
+        ui,
+        "For recorders that keep the last seconds and save them when you press a hotkey. The recorder has to be running, \
+         and its clip has to be longer than the wait. The key is pressed between the macro's own steps, so it can come a \
+         little later while it's walking or reeling in a fish.",
+    );
 }
 
 /// Auras page: buying Aura Storage upgrades with Coins.

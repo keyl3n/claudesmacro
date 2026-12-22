@@ -4,13 +4,13 @@ use std::time::Instant;
 
 use crossbeam_channel::Sender;
 
-use crate::config::path_starts_at_spawn;
+use crate::config::{PathStart, path_start};
 use crate::events::SessionState;
 
 use super::ctx::{Abort, Ctx, Step, fail};
 use super::{
-    auto_roll, crafting, dailies, dialogue, fishing, fishing_shop, items, limbo, merchant, paths, quest_board,
-    relaunch, storage_upgrade, storage_view, ui,
+    auto_roll, crafting, dailies, dialogue, eden, fishing, fishing_shop, items, limbo, memory_match, merchant, paths,
+    quest_board, redeem, relaunch, storage_upgrade, storage_view, ui, workshop,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -63,6 +63,23 @@ pub enum TaskKind {
     CraftDue {
         jobs: Vec<(String, usize)>,
     },
+    /// Add materials to every enabled recipe at Jake's Workshop now.
+    Workshop,
+    /// The recipes that are due, as (recipe, nth) from [`crate::config::WorkshopConfig::job_ref`]. They share
+    /// one trip like [`TaskKind::CraftDue`].
+    WorkshopDue {
+        jobs: Vec<(String, usize)>,
+    },
+    /// Play the Memory Match stand (see `automation::memory_match`).
+    MemoryMatch,
+    /// Walk to Eden in The Limbo. `appeared_at` is unix seconds, 0 when started by hand (then only the walk).
+    Eden {
+        appeared_at: i64,
+    },
+    /// Type codes into the game's Redeem Code window.
+    RedeemCodes {
+        codes: Vec<String>,
+    },
     /// Work on one daily quest (use potions, craft, fish); `quest` is its OCR'd text.
     DailyQuest {
         quest: String,
@@ -92,8 +109,7 @@ pub enum TaskKind {
         name: String,
         /// Camera turn after the alignment (see `ui::turn_camera`); saved into the path file.
         camera_turn_px: i32,
-        /// False for a walk that starts where another one ends (see `config::path_starts_at_spawn`).
-        from_spawn: bool,
+        start: PathStart,
     },
     /// Camera alignment + turn without recording, to check which way a recording would face.
     TestCamera {
@@ -116,6 +132,8 @@ impl TaskKind {
             TaskKind::Relaunch { .. } => 100,
             TaskKind::PressStart => 95,
             TaskKind::LimboExit { .. } | TaskKind::LimboEnter => 90,
+            // It's there for 30 minutes, once in a very long time.
+            TaskKind::Eden { .. } => 85,
             TaskKind::BiomeItems { .. } => 80,
             TaskKind::Resonance { .. } => 75,
             // The merchant leaves 3 minutes after it arrives.
@@ -131,6 +149,7 @@ impl TaskKind {
             | TaskKind::TestPoint { .. }
             | TaskKind::OcrTest { .. }
             | TaskKind::UseItem { .. }
+            | TaskKind::RedeemCodes { .. }
             | TaskKind::AuraStorageShot { .. }
             | TaskKind::InventoryShot { .. }
             | TaskKind::ResetCharacter
@@ -142,8 +161,11 @@ impl TaskKind {
             | TaskKind::StorageUpgrade
             | TaskKind::Delivery { .. }
             | TaskKind::DailyQuest { .. }
+            | TaskKind::MemoryMatch
             | TaskKind::Crafting
-            | TaskKind::CraftDue { .. } => 40,
+            | TaskKind::CraftDue { .. }
+            | TaskKind::Workshop
+            | TaskKind::WorkshopDue { .. } => 40,
             TaskKind::AntiAfk => 20,
         }
     }
@@ -174,8 +196,11 @@ impl TaskKind {
                 | TaskKind::StorageUpgrade
                 | TaskKind::Delivery { .. }
                 | TaskKind::DailyQuest { .. }
+                | TaskKind::MemoryMatch
                 | TaskKind::Crafting
                 | TaskKind::CraftDue { .. }
+                | TaskKind::Workshop
+                | TaskKind::WorkshopDue { .. }
                 | TaskKind::IntervalItem { .. }
                 | TaskKind::AntiAfk
         )
@@ -198,7 +223,15 @@ impl TaskKind {
             TaskKind::QuestBoard => "Quest board".into(),
             TaskKind::FishingShop => "Buy from Captain Flarg".into(),
             TaskKind::StorageUpgrade => "Buy storage upgrades".into(),
-            TaskKind::Resonance { biome } => format!("Resonance offering ({biome})"),
+            TaskKind::Resonance { biome } if biome.is_empty() => "Offer at the Grail".into(),
+            TaskKind::Resonance { biome } => format!("Offer at the Grail ({biome})"),
+            TaskKind::MemoryMatch => "Memory Match".into(),
+            TaskKind::Eden { .. } => "Walk to Eden".into(),
+            TaskKind::RedeemCodes { codes } => format!("Redeem {}", codes.join(", ")),
+            TaskKind::Workshop => "Jake's Workshop".into(),
+            TaskKind::WorkshopDue { jobs } => {
+                format!("Jake's Workshop ({})", jobs.iter().map(|(r, _)| r.as_str()).collect::<Vec<_>>().join(", "))
+            }
             TaskKind::Delivery { quest } => format!("Hand in {quest}"),
             TaskKind::Crafting => "Stella crafting".into(),
             TaskKind::CraftDue { jobs } => {
@@ -247,8 +280,12 @@ impl TaskKind {
                 | TaskKind::Resonance { .. }
                 | TaskKind::Delivery { .. }
                 | TaskKind::DailyQuest { .. }
+                | TaskKind::MemoryMatch
+                | TaskKind::Eden { .. }
                 | TaskKind::Crafting
                 | TaskKind::CraftDue { .. }
+                | TaskKind::Workshop
+                | TaskKind::WorkshopDue { .. }
                 | TaskKind::PlayPath { .. }
         )
     }
@@ -266,8 +303,12 @@ impl TaskKind {
                 | TaskKind::Delivery { .. }
                 | TaskKind::DailyQuest { .. }
                 | TaskKind::MerchantVisit { .. }
+                | TaskKind::MemoryMatch
+                | TaskKind::Eden { .. }
                 | TaskKind::Crafting
                 | TaskKind::CraftDue { .. }
+                | TaskKind::Workshop
+                | TaskKind::WorkshopDue { .. }
                 | TaskKind::PlayPath { .. }
                 | TaskKind::RecordPath { .. }
                 | TaskKind::TestCamera { .. }
@@ -293,6 +334,8 @@ pub enum TaskUpdate {
     Started,
     /// The picture the task took (Aura Storage / inventory screenshots), sent just before `Finished`.
     Screenshot(Vec<u8>),
+    /// What came of it in words (redeemed codes), sent just before `Finished`.
+    Answer(String),
     Finished(Result<(), Abort>),
 }
 
@@ -376,6 +419,11 @@ fn run_kind(ctx: &mut Ctx, kind: &TaskKind) -> Step {
         TaskKind::Delivery { quest } => quest_board::delivery(ctx, quest),
         TaskKind::Crafting => crafting::run(ctx),
         TaskKind::CraftDue { jobs } => crafting::run_due(ctx, jobs),
+        TaskKind::Workshop => workshop::run(ctx),
+        TaskKind::WorkshopDue { jobs } => workshop::run_due(ctx, jobs),
+        TaskKind::MemoryMatch => memory_match::play(ctx),
+        TaskKind::Eden { appeared_at } => eden::visit(ctx, *appeared_at),
+        TaskKind::RedeemCodes { codes } => redeem::run(ctx, codes),
         TaskKind::DailyQuest { quest } => dailies::work(ctx, quest),
         TaskKind::AutoRollCheck => auto_roll::check(ctx),
         TaskKind::AntiAfk => ui::anti_afk(ctx),
@@ -393,12 +441,10 @@ fn run_kind(ctx: &mut Ctx, kind: &TaskKind) -> Step {
         TaskKind::InventoryShot { search, exact } => storage_view::inventory(ctx, search, *exact),
         TaskKind::PlayPath { name } => {
             ctx.require_in_game()?;
-            paths::go_to_start(ctx, path_starts_at_spawn(name))?;
+            paths::go_to_start(ctx, path_start(name))?;
             paths::play_named(ctx, name)
         }
-        TaskKind::RecordPath { name, camera_turn_px, from_spawn } => {
-            paths::record(ctx, name, *camera_turn_px, *from_spawn)
-        }
+        TaskKind::RecordPath { name, camera_turn_px, start } => paths::record(ctx, name, *camera_turn_px, *start),
         TaskKind::TestCamera { turn_px } => {
             ctx.require_in_game()?;
             ui::prelude(ctx)?;

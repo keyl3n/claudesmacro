@@ -153,6 +153,44 @@ pub fn status(title: &str, description: &str, color: u32, with_image: bool) -> V
     payload(&Ping::None, embed)
 }
 
+/// Eden's message in the chat. `with_image`: a picture of the chat is attached.
+pub fn eden(at: DateTime<Utc>, ping: &Ping, with_image: bool) -> Value {
+    let leaves = at.timestamp() + 30 * 60;
+    let mut embed = json!({
+        "title": "Eden has appeared in The Limbo!",
+        "description": format!("**Detected:** {}\n**Leaves:** ~<t:{leaves}:R>\n*Detected from chat (OCR)*", discord_time(at)),
+        "color": 0x6a4dff,
+        "footer": footer(),
+        "timestamp": at.to_rfc3339(),
+    });
+    if with_image {
+        embed["image"] = json!({ "url": "attachment://screenshot.png" });
+    }
+    payload(ping, embed)
+}
+
+/// `fields`: (title, text). Discord takes at most 1024 characters per text.
+pub fn summary(title: &str, description: &str, fields: &[(&str, String)]) -> Value {
+    let field = |(name, text): &(&str, String)| {
+        let mut value: String = text.chars().take(1024).collect();
+        if value.len() < text.len() {
+            value = value.chars().take(1021).collect::<String>() + "...";
+        }
+        json!({ "name": name, "value": value, "inline": false })
+    };
+    payload(
+        &Ping::None,
+        json!({
+            "title": title,
+            "description": description,
+            "color": STATUS_GREY,
+            "fields": fields.iter().map(field).collect::<Vec<_>>(),
+            "footer": footer(),
+            "timestamp": Utc::now().to_rfc3339(),
+        }),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

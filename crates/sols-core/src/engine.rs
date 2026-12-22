@@ -25,7 +25,7 @@ use parking_lot::{Mutex, RwLock};
 
 use crate::automation::fishing::{self, FishingState};
 use crate::automation::tasks::{self, QueuedTask, TaskKind, TaskUpdate};
-use crate::automation::{Abort, Control, Ctx, RunState, fishing_shop, merchant_ocr};
+use crate::automation::{Abort, Control, Ctx, RunState, eden, fishing_shop, memory_match, merchant_ocr, schedule};
 use crate::config::calibration::{self, CalKind, Rect};
 use crate::config::{Config, IdleActivity, MerchantSource as CfgMerchantSource, Ping, settings};
 use crate::data::{auras, biomes};
@@ -35,12 +35,13 @@ use crate::events::{DisconnectStrength, GameEvent, LogFact, MerchantSource, Sess
 use crate::platform::listener::{self, Listener, ListenerEvent};
 use crate::platform::ocr::OcrService;
 use crate::platform::setup::{self, SetupAction, SetupStep};
-use crate::platform::{capture, input, window};
+use crate::platform::{capture, input, keys, window};
 use crate::roblox::interpreter::LogInterpreter;
 use crate::roblox::logs::{LogTailer, logs_dir};
 use crate::roblox::parser::{line_timestamp, parse_line};
 use crate::roblox::{fflags, hosts, links, process};
 use crate::tracking::stats::{Stat, Stats};
+use crate::tracking::summary;
 use crate::update;
 use crate::util::fmt_duration;
 
@@ -120,6 +121,10 @@ pub struct SharedState {
     pub shop_after_rejoin: Option<bool>,
     /// A click on Storage Upgrade bought nothing. Not tried again until Roblox joins a server again.
     pub storage_upgrade_stuck: bool,
+    /// When something was last offered at the Grail (see `config::GrailConfig::every_min`).
+    pub last_grail_offer: Option<Instant>,
+    /// When Eden's message was last seen in the chat.
+    pub eden_seen: Option<Instant>,
     /// When each merchant was last visited (talked to), so one arrival gets one visit.
     pub merchant_visits: HashMap<String, Instant>,
     pub unmatched_assets: VecDeque<String>,
@@ -175,6 +180,8 @@ pub struct Shared {
     event_tx: Sender<(GameEvent, Option<Vec<u8>>)>,
     repaint: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     merchant_seen: Mutex<HashMap<String, Instant>>,
+    /// When to press the recorder's hotkey (see [`Shared::press_due_clip`]).
+    clip_at: Mutex<Option<Instant>>,
 }
 
 const LOG_MAX: usize = 2000;
@@ -272,7 +279,32 @@ impl Shared {
         capture::grab(r).map(|f| f.to_png())
     }
 
-    fn modify_config(&self, f: impl FnOnce(&mut Config)) -> Result<()> {
+    /// Press the recorder's hotkey once its time has come (after a rare roll). The actor thread calls this
+    /// while it waits, so the keys never mix with a walk's or with typed text.
+    pub fn press_due_clip(&self) {
+        {
+            let mut at = self.clip_at.lock();
+            if at.is_none_or(|t| Instant::now() < t) {
+                return;
+            }
+            *at = None;
+        }
+        let hotkey = self.config.load().auras.clip.hotkey.clone();
+        let Some(combo) = keys::KeyCombo::parse(&hotkey) else {
+            self.warn(format!("Clip: '{hotkey}' is not a key"));
+            return;
+        };
+        let held = |down| combo.modifiers.iter().map(move |vk| (*vk, down)).collect::<Vec<_>>();
+        input::key_events(&held(true));
+        std::thread::sleep(Duration::from_millis(40));
+        input::tap(combo.key, Duration::from_millis(80));
+        std::thread::sleep(Duration::from_millis(40));
+        input::key_events(&held(false));
+        self.stats.lock().record(Stat::Clip);
+        self.info(format!("Clip: pressed {hotkey}"));
+    }
+
+    pub(crate) fn modify_config(&self, f: impl FnOnce(&mut Config)) -> Result<()> {
         let _guard = self.config_lock.lock();
         let mut cfg = (*self.config.load_full()).clone();
         f(&mut cfg);
@@ -327,6 +359,7 @@ impl Engine {
             event_tx: event_tx.clone(),
             repaint: Mutex::new(None),
             merchant_seen: Mutex::new(HashMap::new()),
+            clip_at: Mutex::new(None),
         });
         shared.info(format!(
             "{} {} started. Data folder: {}",
@@ -411,6 +444,12 @@ impl Engine {
         self.shared.config.store(Arc::new(cfg));
         self.shared.info("Settings saved");
         Ok(warnings)
+    }
+
+    /// Press the recorder's hotkey in a moment, to see whether it saves a clip.
+    pub fn test_clip(&self) {
+        *self.shared.clip_at.lock() = Some(Instant::now() + Duration::from_millis(500));
+        self.shared.control.notify();
     }
 
     pub fn run_now(&self, kind: TaskKind) {
@@ -974,19 +1013,21 @@ fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
                     shared.webhook_send(payload, shot);
                 }
             }
-            let (in_limbo, quests) = {
+            let (in_limbo, quests, last_offer) = {
                 let st = shared.state.read();
-                (st.in_limbo, st.active_quests.clone())
+                (st.in_limbo, st.active_quests.clone(), st.last_grail_offer)
             };
             if cfg.general.idle_activity == IdleActivity::Limbo && in_limbo && in_list(&cfg.limbo.exit_biomes, &biome) {
                 shared.queue_task(TaskKind::LimboExit { biome: biome.clone() }, false);
             } else if !cfg.items.for_biome(&biome).is_empty() {
                 shared.queue_task(TaskKind::BiomeItems { biome: biome.clone() }, false);
             }
-            if quests
+            let for_quest = quests
                 .iter()
-                .any(|q| q.type_id == "resonance" && q.biome.as_deref().is_some_and(|b| biomes::same_biome(b, &biome)))
-            {
+                .any(|q| q.type_id == "resonance" && q.biome.as_deref().is_some_and(|b| biomes::same_biome(b, &biome)));
+            let again = Duration::from_secs(u64::from(cfg.grail.every_min) * 60);
+            let for_buff = cfg.grail.wants(&biome) && last_offer.is_none_or(|t| t.elapsed() >= again);
+            if for_quest || for_buff {
                 shared.queue_task(TaskKind::Resonance { biome: biome.clone() }, false);
             }
             if cfg.auto_roll.enabled && !cfg.auto_roll.off_in_biomes.is_empty() {
@@ -1014,7 +1055,8 @@ fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
         }
         GameEvent::AuraChanged { to, seeding, .. } => {
             let Some(id) = to else { return };
-            if seeding || !running || !cfg.auras.enabled {
+            let clip = &cfg.auras.clip;
+            if seeding || !running || !(cfg.auras.enabled || clip.enabled) {
                 return;
             }
             if listener::secs_since_user_input() < cfg.auras.ignore_after_user_input_s as f64 {
@@ -1026,6 +1068,13 @@ fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
             let display = info.map(|i| i.name.clone()).unwrap_or_else(|| auras::pretty_id(&id));
             let biome = shared.state.read().biome.as_ref().map(|(b, _)| b.clone());
             let rarity = info.and_then(|i| db.effective_rarity(i, biome.as_deref()));
+            if clip.enabled && rarity.is_some_and(|r| r >= clip.min_rarity) {
+                shared.info(format!("Clip: {display} was rolled; pressing {} in {} s", clip.hotkey, clip.delay_s));
+                *shared.clip_at.lock() = Some(Instant::now() + Duration::from_secs(u64::from(clip.delay_s)));
+            }
+            if !cfg.auras.enabled {
+                return;
+            }
             if let Some(r) = rarity
                 && r < cfg.auras.min_rarity_notify
             {
@@ -1134,6 +1183,32 @@ fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
                 shared.webhook_send(payload, shot);
             }
         }
+        GameEvent::Eden { at } => {
+            {
+                let mut st = shared.state.write();
+                if st.eden_seen.is_some_and(|t| t.elapsed() < eden::SAME_VISIT) {
+                    return;
+                }
+                st.eden_seen = Some(Instant::now());
+            }
+            shared.info("Eden has appeared in The Limbo");
+            {
+                let mut st = shared.stats.lock();
+                st.record(Stat::EdenSeen);
+                st.add_history("eden", "Eden appeared in The Limbo");
+            }
+            if !running {
+                return;
+            }
+            let ec = &cfg.limbo.eden;
+            if ec.sign_contract {
+                shared.queue_task(TaskKind::Eden { appeared_at: at.timestamp() }, false);
+            }
+            if ec.enabled {
+                let png = png.filter(|_| ec.screenshot);
+                shared.webhook_send(messages::eden(at, &ec.ping, png.is_some()), png);
+            }
+        }
         GameEvent::UnmatchedAsset { asset_id, line, .. } => {
             let mut st = shared.state.write();
             st.unmatched_assets.push_front(format!("{asset_id}: {line}"));
@@ -1188,6 +1263,8 @@ fn supervisor_thread(shared: Arc<Shared>) {
     let mut menu_press_for: Option<Instant> = None;
     let mut roblox_seen = false;
     let mut arrivals = merchant_ocr::ArrivalTracker::default();
+    let mut last_eden = Instant::now();
+    let mut eden_arrivals = merchant_ocr::ArrivalTracker::default();
     let mut chat_for: Option<(bool, Option<String>)> = None;
     loop {
         while let Ok(ev) = shared.listener.events.try_recv() {
@@ -1232,6 +1309,7 @@ fn supervisor_thread(shared: Arc<Shared>) {
         let chat_key = (shared.control.state() != RunState::Stopped, shared.state.read().job_id.clone());
         if chat_for.as_ref() != Some(&chat_key) {
             arrivals.reset();
+            eden_arrivals.reset();
             chat_for = Some(chat_key);
         }
         if running
@@ -1263,12 +1341,40 @@ fn supervisor_thread(shared: Arc<Shared>) {
             }
         }
 
+        let ec = &cfg.limbo.eden;
+        if running && (ec.enabled || ec.sign_contract) && last_eden.elapsed() >= EDEN_CHECK {
+            last_eden = Instant::now();
+            // Only somebody in The Limbo gets the message.
+            let ok = {
+                let st = shared.state.read();
+                st.session == SessionState::InGame && !st.relaunching && st.in_limbo
+            };
+            if ok
+                && shared.ocr.status().is_ok()
+                && let Some(client) =
+                    window::find_roblox_window().and_then(|w| w.is_foreground().then(|| w.client_rect()).flatten())
+                && let Some(read) = eden::read_chat(&cfg, client, &shared.ocr)
+                && !eden_arrivals.update(&read.counts, read.visible).is_empty()
+            {
+                let _ = shared.event_tx.send((GameEvent::Eden { at: Utc::now() }, Some(read.crop.to_png())));
+            }
+        }
+
         if last_save.elapsed() >= Duration::from_secs(60) {
             last_save = Instant::now();
-            if running {
-                shared.stats.lock().record(Stat::Uptime(60));
+            let due = {
+                let mut stats = shared.stats.lock();
+                if running {
+                    stats.record(Stat::Uptime(60));
+                }
+                let due = summary::take_due(&mut stats, &cfg, Utc::now());
+                stats.save();
+                due
+            };
+            if let Some(payload) = due {
+                shared.webhook_send(payload, None);
+                shared.info("Posted the daily summary");
             }
-            shared.stats.lock().save();
         }
 
         if running
@@ -1300,6 +1406,9 @@ fn supervisor_thread(shared: Arc<Shared>) {
         std::thread::sleep(Duration::from_millis(100));
     }
 }
+
+/// How often the chat is read for Eden's message, which stays in it for minutes.
+const EDEN_CHECK: Duration = Duration::from_secs(10);
 
 /// Fill in calibration keys that a newer version added to the preset the user applied (e.g. the
 /// v0.4.0 daily quest and NPC dialogue entries). Without this, everyone who calibrated before an
@@ -1398,6 +1507,8 @@ const DAILY_REWARD_AFTER_JOIN: Duration = Duration::from_secs(20);
 /// When a trip to the Fishing Shop didn't get everything on today's list, the next one is this long
 /// after it.
 const FISHING_SHOP_RETRY: Duration = Duration::from_secs(60 * 60);
+/// The same for the Memory Match, when a walk to it didn't end in a game.
+const MEMORY_MATCH_RETRY: Duration = Duration::from_secs(30 * 60);
 
 impl Scheduler {
     fn new() -> Self {
@@ -1427,6 +1538,12 @@ impl Scheduler {
         for i in 0..cfg.items.interval_rules.len() {
             if let Some((item, nth)) = cfg.items.interval_ref(i) {
                 self.due.insert(item_key(&item, nth), now + Duration::from_secs(5 + 3 * i as u64));
+            }
+        }
+        self.due.insert("memory_match".into(), now + Duration::from_secs(200));
+        for i in 0..cfg.workshop.jobs.len() {
+            if let Some((recipe, nth)) = cfg.workshop.job_ref(i) {
+                self.due.insert(workshop_key(&recipe, nth), now + Duration::from_secs(270));
             }
         }
         // Every craft job's first run is together, so they share one trip to the cauldron.
@@ -1509,6 +1626,15 @@ impl Scheduler {
                 out.push(TaskKind::FishingShop);
             }
         }
+        // Twice a day, by a time that's kept across restarts.
+        let match_due = self.due.entry("memory_match".into()).or_insert(now + Duration::from_secs(5));
+        if now >= *match_due {
+            let go = memory_match::due_now(&cfg.memory_match);
+            *match_due = now + if go { MEMORY_MATCH_RETRY } else { Duration::from_secs(60) };
+            if go {
+                out.push(TaskKind::MemoryMatch);
+            }
+        }
         // Each craft job has its own interval; the ones due now go in one task (one trip).
         let mut craft_due = Vec::new();
         if cfg.crafting.enabled {
@@ -1526,6 +1652,23 @@ impl Scheduler {
         }
         if !craft_due.is_empty() {
             out.push(TaskKind::CraftDue { jobs: craft_due });
+        }
+        let mut recipes_due = Vec::new();
+        if cfg.workshop.enabled {
+            for (i, j) in cfg.workshop.jobs.iter().enumerate() {
+                let Some((recipe, nth)) = cfg.workshop.job_ref(i) else { continue };
+                if !j.enabled || recipe.is_empty() {
+                    continue;
+                }
+                let entry = self.due.entry(workshop_key(&recipe, nth)).or_insert(now + Duration::from_secs(5));
+                if now >= *entry {
+                    *entry = now + Duration::from_secs_f32(j.every_min.max(0.5) * 60.0);
+                    recipes_due.push((recipe, nth));
+                }
+            }
+        }
+        if !recipes_due.is_empty() {
+            out.push(TaskKind::WorkshopDue { jobs: recipes_due });
         }
         let checks = self.daily_reward_checks.len();
         self.daily_reward_checks.retain(|t| *t > now);
@@ -1546,12 +1689,19 @@ impl Scheduler {
             TaskKind::QuestBoard => "quest_board".into(),
             TaskKind::FishingShop => "fishing_shop".into(),
             TaskKind::StorageUpgrade => "storage_upgrade".into(),
+            TaskKind::MemoryMatch => "memory_match".into(),
             TaskKind::AutoRollCheck => "auto_roll".into(),
             TaskKind::IntervalItem { item, nth } => item_key(item, *nth),
             TaskKind::CraftDue { jobs } => {
                 // Right after what cut it off, before the idle activity walks away from the cauldron.
                 for (potion, nth) in jobs {
                     self.due.insert(craft_key(potion, *nth), Instant::now());
+                }
+                return;
+            }
+            TaskKind::WorkshopDue { jobs } => {
+                for (recipe, nth) in jobs {
+                    self.due.insert(workshop_key(recipe, *nth), Instant::now());
                 }
                 return;
             }
@@ -1572,13 +1722,20 @@ fn craft_key(potion: &str, nth: usize) -> String {
     format!("craft:{}:{nth}", crate::util::norm_key(potion))
 }
 
+/// Scheduler key of a recipe at Jake's Workshop.
+fn workshop_key(recipe: &str, nth: usize) -> String {
+    format!("workshop:{}:{nth}", crate::util::norm_key(recipe))
+}
+
 /// Add a scheduled task to the queue. Due craft jobs join a crafting task that is already waiting,
-/// so they share its trip to the cauldron; other tasks are queued once.
+/// so they share its trip to the cauldron (or to Jake); other tasks are queued once.
 fn queue_scheduled(queue: &mut Vec<QueuedTask>, kind: TaskKind) {
-    if let TaskKind::CraftDue { jobs } = &kind
-        && let Some(TaskKind::CraftDue { jobs: queued }) =
-            queue.iter_mut().map(|q| &mut q.kind).find(|k| matches!(k, TaskKind::CraftDue { .. }))
-    {
+    for waiting in queue.iter_mut() {
+        let (jobs, queued) = match (&kind, &mut waiting.kind) {
+            (TaskKind::CraftDue { jobs }, TaskKind::CraftDue { jobs: queued })
+            | (TaskKind::WorkshopDue { jobs }, TaskKind::WorkshopDue { jobs: queued }) => (jobs, queued),
+            _ => continue,
+        };
         for j in jobs {
             if !queued.contains(j) {
                 queued.push(j.clone());
@@ -1588,6 +1745,13 @@ fn queue_scheduled(queue: &mut Vec<QueuedTask>, kind: TaskKind) {
     }
     if !queue.iter().any(|q| q.kind == kind) {
         queue.push(QueuedTask { kind, manual: false, not_before: None, seq: 0, reply: None });
+    }
+}
+
+/// Add an action from the Schedule page. `seq`: actions for the same time run in the order of the list.
+fn queue_planned(queue: &mut Vec<QueuedTask>, kind: TaskKind, seq: u64) {
+    if !queue.iter().any(|q| q.kind == kind) {
+        queue.push(QueuedTask { kind, manual: false, not_before: None, seq, reply: None });
     }
 }
 
@@ -1627,7 +1791,7 @@ fn execute(shared: &Arc<Shared>, task: &QueuedTask, fishing_state: &mut FishingS
     if ctx.sold_fish {
         fishing_state.casts_since_sell = 0;
     }
-    let screenshot = ctx.screenshot.take();
+    let (screenshot, answer) = (ctx.screenshot.take(), ctx.answer.take());
     let abort = match result {
         Ok(Ok(())) => {
             shared.info(format!("{label}: done"));
@@ -1662,6 +1826,9 @@ fn execute(shared: &Arc<Shared>, task: &QueuedTask, fishing_state: &mut FishingS
         if let Some(png) = screenshot {
             let _ = tx.send(TaskUpdate::Screenshot(png));
         }
+        if let Some(text) = answer {
+            let _ = tx.send(TaskUpdate::Answer(text));
+        }
         let _ = tx.send(TaskUpdate::Finished(abort.clone().map_or(Ok(()), Err)));
     }
     (moved, abort)
@@ -1673,6 +1840,7 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
     let mut fishing_state = FishingState::default();
     let mut idle_dirty = true;
     let mut fish_fail_streak = 0u32;
+    let mut planned = schedule::Progress::load();
     loop {
         while let Ok(t) = rx.try_recv() {
             if !queue.iter().any(|q| q.kind == t.kind) {
@@ -1680,6 +1848,7 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
             }
         }
         recompute_pending(&shared, &queue);
+        shared.press_due_clip();
         let cfg = shared.config.load_full();
         match shared.control.state() {
             RunState::Stopped => {
@@ -1700,6 +1869,10 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
             }
             RunState::Running => {}
         }
+        for kind in planned.due(&cfg.schedule, Utc::now()) {
+            shared.info(format!("Scheduled: {}", kind.label()));
+            queue_planned(&mut queue, kind, shared.task_seq.fetch_add(1, Ordering::SeqCst));
+        }
         let shop_stuck = shared.state.read().fishing_shop_stuck;
         for kind in sched.due_tasks(&cfg, shop_stuck) {
             queue_scheduled(&mut queue, kind);
@@ -1712,6 +1885,11 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
             }
             if let Some(Abort::Preempted) = abort {
                 sched.retry_soon(&t.kind);
+                // From the Schedule page, so there's no interval that brings it back.
+                if !t.manual && matches!(t.kind, TaskKind::Crafting | TaskKind::Workshop) {
+                    queue.push(t);
+                    continue;
+                }
             }
             if abort.is_none() && matches!(t.kind, TaskKind::Relaunch { .. } | TaskKind::PressStart) {
                 sched.joined();

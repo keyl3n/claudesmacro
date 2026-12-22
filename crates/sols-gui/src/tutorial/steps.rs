@@ -177,6 +177,7 @@ pub const CHAPTERS: &[Chapter] = &[
                     ),
                     Bullet("A screenshot can be added when a rare biome starts."),
                     Bullet("**Session stats summary** posts your totals every so many minutes. 0 turns it off."),
+                    Bullet("**Daily summary at** posts what happened that day, once a day."),
                 ],
                 checks: NO_CHECKS,
             },
@@ -257,6 +258,21 @@ pub const CHAPTERS: &[Chapter] = &[
                     ),
                 ],
                 checks: checks::aura_alerts,
+            },
+            Step {
+                title: "Clip rare rolls",
+                section: Section::Auras,
+                spots: &[Spot::Clips],
+                body: &[
+                    Text(
+                        "If you use a recorder that can save the last seconds, like Medal or NVIDIA ShadowPlay, the \
+                         macro can press its hotkey when you roll something rare.",
+                    ),
+                    Numbered("Tick **Save a clip of auras rarer than 1 in** and choose the rarity."),
+                    Numbered("Write the recorder's hotkey, the same as in the recorder's settings."),
+                    Numbered("Save, press **Press it now**, and check that the recorder saved a clip."),
+                ],
+                checks: checks::clips,
             },
             Step {
                 title: "Control it from Discord",
@@ -413,6 +429,24 @@ pub const CHAPTERS: &[Chapter] = &[
                 ],
                 checks: checks::limbo,
             },
+            Step {
+                title: "Eden",
+                section: Section::Limbo,
+                spots: &[Spot::Eden],
+                body: &[
+                    Text(
+                        "Eden is very rare and only appears in Limbo. While your character waits there, the macro reads \
+                         the chat and tells you when Eden is there.",
+                    ),
+                    Numbered("Tick **Post to the webhook when Eden appears** and choose who gets pinged."),
+                    Numbered("Keep the game's chat open."),
+                    Text(
+                        "**Walk to Eden and pick the contract** also does that part for you. The contract uses up rare \
+                         items. The walk goes over narrow ground, so try **Walk to Eden** a few times first.",
+                    ),
+                ],
+                checks: checks::eden,
+            },
         ],
     },
     Chapter {
@@ -494,6 +528,50 @@ pub const CHAPTERS: &[Chapter] = &[
                     Numbered("Save, then try it with **Run now** while Roblox is open. This spends your Coins."),
                 ],
                 checks: checks::storage_upgrades,
+            },
+            Step {
+                title: "Grail of Resonance",
+                section: Section::Items,
+                spots: &[Spot::Grail],
+                body: &[
+                    Text(
+                        "Some biomes have an item you can offer at the Grail while they're active. The macro can walk \
+                         there and offer it when the biome starts.",
+                    ),
+                    Numbered("Record the walk to the Grail on the Paths page. It has to end right next to it."),
+                    Numbered("Tick the items it may offer. Each offering uses one up."),
+                    Numbered("Try it with **Offer now** during one of those biomes."),
+                ],
+                checks: checks::grail,
+            },
+            Step {
+                title: "Redeem codes",
+                section: Section::Items,
+                spots: &[Spot::Codes],
+                body: &[
+                    Text(
+                        "Write one or more codes here and press **Redeem**. The macro types them into the game and tells \
+                         you what the game answered.",
+                    ),
+                    Text("With the Discord bot, /redeem does the same from your phone."),
+                ],
+                checks: checks::codes,
+            },
+            Step {
+                title: "Do things at a set time",
+                section: Section::Schedule,
+                spots: &[Spot::Schedule],
+                body: &[
+                    Text(
+                        "The macro can use an item or run a task at a time you choose, for example potions for the \
+                         event on Saturdays.",
+                    ),
+                    Numbered("Press **Add action** and choose what to do."),
+                    Numbered("Tick the days, or **Only once** for a single date."),
+                    Numbered("Write the time. The line below shows when it runs next."),
+                    Numbered("Tick **Run the actions below at their times** and save."),
+                ],
+                checks: checks::schedule,
             },
         ],
     },
@@ -602,6 +680,35 @@ pub const CHAPTERS: &[Chapter] = &[
                     Numbered("Tick **Craft on a schedule**, save, and try **Run now**."),
                 ],
                 checks: checks::crafting,
+            },
+            Step {
+                title: "Jake's Workshop",
+                section: Section::Crafting,
+                spots: &[Spot::Workshop],
+                body: &[
+                    Text("The macro can also add materials to gear, auras and items at Jake's Workshop."),
+                    Numbered("Record the walk to Jake on the Paths page. It has to end right next to him."),
+                    Numbered("Press **Add recipe**, choose the tab and what to make."),
+                    Numbered("Tick **Press Craft** if it should also be crafted once everything is in."),
+                    Numbered("Tick **Add materials on a schedule** and save."),
+                    Tip("Adding uses up everything you have for a recipe, auras too, and you can't take it back."),
+                ],
+                checks: checks::workshop,
+            },
+            Step {
+                title: "Memory Match",
+                section: Section::MemoryMatch,
+                spots: &[Spot::MemoryMatch],
+                body: &[
+                    Text(
+                        "Every 12 hours you can play Memory Match at its stand. The macro remembers every card it has \
+                         seen, so it finds most of the pairs.",
+                    ),
+                    Numbered("Tick **Play whenever it's open (every 12 hours)** and save."),
+                    Numbered("Try it with **Run now** while Roblox is open. This plays a real game."),
+                    Text("After the first game, you can tick rewards you don't want under **Rewards to skip**."),
+                ],
+                checks: checks::memory_match,
             },
         ],
     },

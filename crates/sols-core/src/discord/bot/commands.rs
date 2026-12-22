@@ -11,7 +11,8 @@ use crossbeam_channel::{Receiver, RecvTimeoutError};
 use serde_json::{Value, json};
 
 use super::{BotCtx, embeds, rest};
-use crate::automation::{RunState, TaskKind, TaskUpdate};
+use crate::automation::actions::{RUN_ACTIONS, run_action};
+use crate::automation::{RunState, TaskKind, TaskUpdate, redeem};
 use crate::config::{BotConfig, Config, settings};
 use crate::data::{auras, items};
 use crate::discord::messages::{STATUS_GREEN, STATUS_RED, STATUS_YELLOW};
@@ -20,45 +21,6 @@ use crate::engine::Engine;
 const COMMAND: u64 = 2;
 const AUTOCOMPLETE: u64 = 4;
 const EPHEMERAL: u64 = 64;
-
-/// `/run` choices: the Run now actions (Status, Auras, Quests, Crafting, Merchants, Fishing, Limbo and
-/// Relaunch pages).
-const RUN_ACTIONS: &[(&str, &str)] = &[
-    ("dailies", "Claim daily quests"),
-    ("season_pass", "Claim season pass"),
-    ("daily_reward", "Claim daily login reward"),
-    ("quest_board", "Quest board"),
-    ("close_quest_board", "Close quest board"),
-    ("crafting", "Craft at Stella"),
-    ("unequip_aura", "Unequip aura"),
-    ("auto_roll", "Auto Roll check"),
-    ("merchant", "Visit merchant"),
-    ("fishing_shop", "Buy from Captain Flarg"),
-    ("storage_upgrade", "Buy storage upgrades"),
-    ("reset_character", "Reset character"),
-    ("enter_limbo", "Enter Limbo"),
-    ("relaunch", "Relaunch Roblox"),
-];
-
-fn run_action(id: &str) -> Option<TaskKind> {
-    Some(match id {
-        "dailies" => TaskKind::Dailies,
-        "season_pass" => TaskKind::SeasonPass,
-        "daily_reward" => TaskKind::DailyReward,
-        "quest_board" => TaskKind::QuestBoard,
-        "close_quest_board" => TaskKind::CloseQuestBoard,
-        "crafting" => TaskKind::Crafting,
-        "unequip_aura" => TaskKind::UnequipAura,
-        "auto_roll" => TaskKind::AutoRollCheck,
-        "merchant" => TaskKind::MerchantVisit { merchant: String::new(), arrived_at: 0 },
-        "fishing_shop" => TaskKind::FishingShop,
-        "storage_upgrade" => TaskKind::StorageUpgrade,
-        "reset_character" => TaskKind::ResetCharacter,
-        "enter_limbo" => TaskKind::LimboEnter,
-        "relaunch" => TaskKind::Relaunch { reason: "requested from Discord".into() },
-        _ => return None,
-    })
-}
 
 /// The slash commands, as registered with Discord.
 pub(super) fn definitions() -> Value {
@@ -102,6 +64,14 @@ pub(super) fn definitions() -> Value {
                 { "type": 4, "name": "amount", "description": "How many (default 1)", "min_value": 1, "max_value": 1000 },
                 screenshot("Attach a screenshot of Roblox when it finishes"),
             ],
+        },
+        {
+            "name": "redeem",
+            "description": "Redeem codes in the game's settings",
+            "options": [{
+                "type": 3, "name": "codes", "description": "One code, or several with spaces between them",
+                "required": true, "max_length": 300,
+            }],
         },
         {
             "name": "aura-storage",
@@ -385,7 +355,7 @@ pub(super) fn handle(bot: &BotCtx, raw: &Value) {
                 (RunState::Stopped, None) => embeds::info("Already stopped", ""),
             });
         }
-        "run" => match it.str("action").and_then(run_action) {
+        "run" => match it.str("action").and_then(|id| run_action(id, "Discord")) {
             Some(kind) => run_task(out, kind, it.flag("screenshot")),
             None => out.reply(embeds::error("Unknown action", "Pick an action from the list.")),
         },
@@ -396,6 +366,14 @@ pub(super) fn handle(bot: &BotCtx, raw: &Value) {
             } else {
                 let amount = it.int("amount").unwrap_or(1).clamp(1, 1000) as u32;
                 run_task(out, TaskKind::UseItem { item, amount }, it.flag("screenshot"));
+            }
+        }
+        "redeem" => {
+            let codes = redeem::parse_codes(it.str("codes").unwrap_or_default());
+            if codes.is_empty() {
+                out.reply(embeds::error("No code", "Type the code to redeem."));
+            } else {
+                run_task(out, TaskKind::RedeemCodes { codes }, false);
             }
         }
         "aura-storage" => {
@@ -454,6 +432,7 @@ fn run_task(out: Out, kind: TaskKind, screenshot: bool) {
     let deadline = Instant::now() + Duration::from_secs(14 * 60);
     let mut started = false;
     let mut shot = None;
+    let mut answer = None;
     loop {
         match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(TaskUpdate::Started) => {
@@ -461,9 +440,11 @@ fn run_task(out: Out, kind: TaskKind, screenshot: bool) {
                 out.edit(embeds::task_running(&label), None);
             }
             Ok(TaskUpdate::Screenshot(png)) => shot = Some(png),
+            Ok(TaskUpdate::Answer(text)) => answer = Some(text),
             Ok(TaskUpdate::Finished(result)) => {
                 let png = shot.or_else(|| if screenshot { engine.screenshot() } else { None });
-                out.edit(embeds::task_finished(&label, &result), png);
+                let e = embeds::task_finished(&label, &result);
+                out.edit(if let Some(text) = &answer { embeds::with_text(e, text) } else { e }, png);
                 return;
             }
             Err(RecvTimeoutError::Disconnected) => {
@@ -490,7 +471,7 @@ fn post_late_picture(engine: &Engine, label: &str, rx: &Receiver<TaskUpdate>, mu
     // Ends when the task is dropped, too: that closes the channel.
     while let Ok(update) = rx.recv() {
         match update {
-            TaskUpdate::Started => {}
+            TaskUpdate::Started | TaskUpdate::Answer(_) => {}
             TaskUpdate::Screenshot(png) => shot = Some(png),
             TaskUpdate::Finished(result) => {
                 let (title, desc, color) = embeds::task_result(label, &result);
@@ -607,13 +588,6 @@ mod tests {
         let pages = &settings["options"][0]["options"][0]["choices"];
         assert!(pages.as_array().unwrap().iter().any(|c| c["value"] == "fishing"));
         assert!(!pages.as_array().unwrap().iter().any(|c| c["value"] == "bot"));
-    }
-
-    #[test]
-    fn every_run_action_maps_to_a_task() {
-        for (id, _) in RUN_ACTIONS {
-            assert!(run_action(id).is_some(), "{id}");
-        }
     }
 
     #[test]

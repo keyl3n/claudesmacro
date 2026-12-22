@@ -26,7 +26,9 @@ pub enum Section {
     Limbo,
     Fishing,
     Quests,
+    MemoryMatch,
     Crafting,
+    Schedule,
     Relaunch,
     Paths,
     Calibration,
@@ -56,7 +58,9 @@ pub const SECTIONS: &[(&str, &[(Section, &str)])] = &[
             (Section::Limbo, "Limbo"),
             (Section::Fishing, "Fishing"),
             (Section::Quests, "Quests"),
+            (Section::MemoryMatch, "Memory Match"),
             (Section::Crafting, "Crafting"),
+            (Section::Schedule, "Schedule"),
             (Section::Relaunch, "Relaunch"),
         ],
     ),
@@ -112,6 +116,10 @@ pub struct App {
     /// Biome whose "items" window is open (Items page).
     pub biome_window: Option<String>,
     pub biome_window_in: WindowId,
+    /// What's typed into the Items page's code box.
+    pub codes: String,
+    /// The Memory Match page's pictures.
+    pub rewards: tabs::planned::RewardPictures,
     /// Biome picked in the Items page's "Add biome" list.
     pub new_biome: String,
     /// A wiki aura download that hasn't finished yet.
@@ -196,6 +204,8 @@ impl App {
             changes_view: Default::default(),
             biome_window: None,
             biome_window_in: WindowId::Main,
+            codes: String::new(),
+            rewards: Default::default(),
             new_biome: String::new(),
             aura_fetch: None,
             aura_review: None,
@@ -445,7 +455,9 @@ impl App {
             Section::Limbo => tabs::automation::limbo(self, ui),
             Section::Fishing => tabs::automation::fishing(self, ui),
             Section::Quests => tabs::automation::quests(self, ui, st),
+            Section::MemoryMatch => tabs::planned::memory_match(self, ui),
             Section::Crafting => tabs::automation::crafting(self, ui),
+            Section::Schedule => tabs::planned::schedule(self, ui),
             Section::Relaunch => tabs::automation::relaunch(self, ui, st),
             Section::Paths => tabs::tools::paths(self, ui),
             Section::Calibration => tabs::tools::calibration(self, ui, st),

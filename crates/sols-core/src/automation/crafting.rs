@@ -212,6 +212,7 @@ fn craft_jobs(ctx: &mut Ctx, jobs: Vec<CraftJob>) -> Step {
                 ctx.sleep_ms(wait_ms)?;
             }
         }
+        ctx.stat(Stat::Crafted(&job.potion, job.cycles.max(1) as u64));
         ctx.log(format!("Crafted {} ({} cycles)", job.potion, job.cycles.max(1)));
     }
     Ok(())

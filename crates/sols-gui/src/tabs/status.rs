@@ -1,5 +1,6 @@
 use egui::Ui;
 use sols_core::automation::TaskKind;
+use sols_core::automation::actions::{RUN_ACTIONS, run_action};
 use sols_core::engine::SharedState;
 
 use crate::app::App;
@@ -7,22 +8,10 @@ use crate::tutorial::{self, Spot};
 use crate::widgets::section_title;
 
 /// What the "Run now" buttons here and in the menu do.
-pub fn run_now_actions() -> [(&'static str, TaskKind); 13] {
-    [
-        ("Claim daily quests", TaskKind::Dailies),
-        ("Claim season pass", TaskKind::SeasonPass),
-        ("Claim daily login reward", TaskKind::DailyReward),
-        ("Quest board", TaskKind::QuestBoard),
-        ("Craft at Stella", TaskKind::Crafting),
-        ("Unequip aura", TaskKind::UnequipAura),
-        ("Auto Roll check", TaskKind::AutoRollCheck),
-        ("Visit merchant", TaskKind::MerchantVisit { merchant: String::new(), arrived_at: 0 }),
-        ("Buy from Captain Flarg", TaskKind::FishingShop),
-        ("Buy storage upgrades", TaskKind::StorageUpgrade),
-        ("Reset character", TaskKind::ResetCharacter),
-        ("Enter Limbo", TaskKind::LimboEnter),
-        ("Relaunch Roblox", TaskKind::Relaunch { reason: "requested from the GUI".into() }),
-    ]
+pub fn run_now_actions() -> impl Iterator<Item = (&'static str, TaskKind)> {
+    // The Quests page has the button for closing the board.
+    let shown = RUN_ACTIONS.iter().filter(|(id, _)| *id != "close_quest_board");
+    shown.filter_map(|(id, label)| Some((*label, run_action(id, "the GUI")?)))
 }
 
 pub fn ui(app: &mut App, ui: &mut Ui, st: &SharedState) {

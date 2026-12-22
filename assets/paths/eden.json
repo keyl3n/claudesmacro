@@ -1,0 +1,80 @@
+{
+ "version": 1,
+ "name": "eden",
+ "vip": true,
+ "created": "ClaudesMacro v1.3.0 default",
+ "note": "Where you arrive in The Limbo -> Eden's platform (after camera/zoom normalization, VIP speed, no aura). Measured in the game on 2026-12-22. The two rows of stones in the middle are hardly wider than the differences between two runs, so it stops before them for half a second. It still falls off now and then, and the macro then starts over.",
+ "recorded_aura": "_None_",
+ "events": [
+  {
+   "t": 0.0,
+   "type": "key_down",
+   "key": "s"
+  },
+  {
+   "t": 0.2,
+   "type": "key_down",
+   "key": "d"
+  },
+  {
+   "t": 2.45,
+   "type": "key_up",
+   "key": "d"
+  },
+  {
+   "t": 3.1,
+   "type": "key_up",
+   "key": "s"
+  },
+  {
+   "t": 3.1,
+   "type": "key_down",
+   "key": "d"
+  },
+  {
+   "t": 4.4,
+   "type": "key_down",
+   "key": "w"
+  },
+  {
+   "t": 6.3,
+   "type": "key_up",
+   "key": "w"
+  },
+  {
+   "t": 6.45,
+   "type": "key_down",
+   "key": "w"
+  },
+  {
+   "t": 8.29,
+   "type": "key_up",
+   "key": "w"
+  },
+  {
+   "t": 9.545,
+   "type": "key_up",
+   "key": "d"
+  },
+  {
+   "t": 10.03,
+   "type": "key_down",
+   "key": "s"
+  },
+  {
+   "t": 11.53,
+   "type": "key_down",
+   "key": "d"
+  },
+  {
+   "t": 11.72,
+   "type": "key_up",
+   "key": "d"
+  },
+  {
+   "t": 16.9,
+   "type": "key_up",
+   "key": "s"
+  }
+ ]
+}

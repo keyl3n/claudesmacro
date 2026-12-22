@@ -8,6 +8,7 @@ pub mod items;
 pub mod merchants;
 pub mod quests;
 pub mod recipes;
+pub mod workshop;
 
 /// Sol's RNG place id.
 pub const SOLS_PLACE_ID: u64 = 15532962292;
