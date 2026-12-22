@@ -1,3 +1,14 @@
+## v1.4.0
+- **Added Wayland support on Linux.** The macro no longer needs an X11 session. It works on KDE Plasma, GNOME, Hyprland and sway. On smaller desktops like labwc, Wayfire, river and niri, Roblox has to be in fullscreen (F11). Nothing changes on Windows, macOS and X11
+  - Wayland doesn't let programs see the screen or use the mouse and keyboard by themselves. The Status page lists what the macro still needs, with a button for each: **Allow keyboard and mouse**, **Choose the screen**, and on GNOME **Install the extension**
+  - **Allow keyboard and mouse** asks for your password once. After that, any program you run can read your keyboard and send input, not only the macro. The README says how to undo it
+  - When your desktop asks what to share, choose the whole screen Roblox is on. The macro can only see and use that screen
+  - **This is new and barely tried in the game.** On KDE Plasma, walking worked but clicks did nothing. That should be fixed, but the fix was only tested without the game. Check every calibration group with **Test**, and watch the macro for a while before you leave it alone
+- **Fixed Roblox staying on its home screen after a relaunch on Linux.** Sober needs another kind of private server link than Roblox on Windows, so it started but never joined your server. This also affected X11. Not yet confirmed in the game
+  - If Sober hasn't joined 45 seconds after it started, the macro closes it and tries another form of the link. It remembers the one that worked until you close the macro
+  - Fixed Sober closing by itself while joining, or because the old one was still shutting down
+- When clicking the Fish button does nothing, the macro now saves a screenshot in `data/logs`, which helps when you report the problem
+
 ## v1.3.0
 - **Added Memory Match.** The macro walks to the stand every 12 hours, plays, and remembers every card it has seen, so it finds most of the pairs. It's on the new Memory Match page and off by default. Each step was tried in the game by hand, but the macro hasn't played a whole game by itself yet, so watch the first one
   - You can tick rewards to skip. The list shows their pictures after your first game, because the game only shows all cards at the end

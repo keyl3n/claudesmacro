@@ -124,7 +124,7 @@ impl LogInterpreter {
             LogFact::Teleported => {
                 self.set_session(SessionState::Joining, at, &mut out);
             }
-            LogFact::EnteredPlaySession => {}
+            LogFact::EnteredPlaySession | LogFact::ClientStarted => {}
             LogFact::LeftGame => {
                 self.set_session(SessionState::Unknown, at, &mut out);
             }

@@ -3,8 +3,8 @@
 
 //! ClaudesMacro GUI entry point.
 //!
-//! Startup order matters: DPI awareness first; the elevated `--hosts` helper exits before the
-//! single-instance mutex, logging and the window are created.
+//! Startup order matters: DPI awareness first; the elevated helpers (`--hosts`, `--input-access`)
+//! exit before the single-instance mutex, logging and the window are created.
 
 mod app;
 mod diff;
@@ -59,6 +59,9 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() >= 3 && args[1] == "--hosts" {
         std::process::exit(sols_core::engine::run_hosts_helper(&args[2]));
+    }
+    if args.len() >= 3 && args[1] == "--input-access" {
+        std::process::exit(sols_core::platform::setup::run_input_access_helper(&args[2]));
     }
 
     let Some(instance) = sols_core::platform::single_instance::acquire("Local\\ClaudesMacro") else {

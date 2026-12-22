@@ -106,6 +106,9 @@ pub fn parse_line(line: &str, merchant_ids: &BTreeMap<String, String>) -> Option
     if let Some(c) = p.joining.captures(msg) {
         return Some(LogFact::Joining { job_id: c[1].to_string() });
     }
+    if msg.contains("app: lifecycle: enter_main_loop") {
+        return Some(LogFact::ClientStarted);
+    }
     if lower.contains("[flog::sessiontransitionfsm] entered play session") {
         return Some(LogFact::EnteredPlaySession);
     }
@@ -217,6 +220,20 @@ mod tests {
             Some(LogFact::Joining { job_id: "3b8b5ffe-a4a7-42bb-a8e1-0cd6d1883c92".into() })
         );
         assert_eq!(parse("[FLog::SessionTransitionFSM] Entered play session."), Some(LogFact::EnteredPlaySession));
+        // Sober's log (from a private server link, vinegarhq/sober#2625).
+        let sober = |l: &str| parse_line(l, &default_asset_map());
+        assert_eq!(
+            sober("info: app: lifecycle: enter_main_loop delta=0.004166997969150543ms"),
+            Some(LogFact::ClientStarted)
+        );
+        assert_eq!(sober("info: app: lifecycle: pre_main_loop delta=0.02996700257062912ms"), None);
+        assert_eq!(
+            sober(
+                "info: Roblox: 2026-12-14T22:02:32.386Z,9.386298,6ce86c0,6 [FLog::Output] ! Joining game \
+                 '4adcad94-1e67-45f8-a119-a9ea318458a7' place 16732694052 at 10.34.6.154"
+            ),
+            Some(LogFact::Joining { job_id: "4adcad94-1e67-45f8-a119-a9ea318458a7".into() })
+        );
         assert_eq!(parse("[FLog::SessionTransitionFSM] Teleported."), Some(LogFact::Teleported));
         assert_eq!(parse("[FLog::SingleSurfaceApp] leaveUGCGameInternal"), Some(LogFact::LeftGame));
     }

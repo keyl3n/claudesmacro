@@ -70,6 +70,20 @@ pub fn ui(app: &mut App, ui: &mut Ui, st: &SharedState) {
     });
     tutorial::mark(ui, Spot::StatusTable, top);
 
+    let steps = app.engine.setup_steps();
+    if !steps.is_empty() {
+        section_title(ui, "Needed before the macro works");
+        for step in &steps {
+            ui.add(egui::Label::new(&step.text).wrap());
+            if let Some(action) = step.action
+                && ui.button(action.label()).clicked()
+            {
+                app.engine.run_setup(action);
+            }
+            ui.add_space(4.0);
+        }
+    }
+
     let hk_errors = app.engine.hotkey_errors();
     if !hk_errors.is_empty() || !st.fflag_warnings.is_empty() {
         section_title(ui, "Warnings");

@@ -31,9 +31,10 @@ use crate::config::{Config, IdleActivity, MerchantSource as CfgMerchantSource, P
 use crate::data::{auras, biomes};
 use crate::discord::messages::{self, STATUS_GREEN, STATUS_GREY, STATUS_RED, STATUS_YELLOW};
 use crate::discord::webhook::{self, Attachment, WebhookSender};
-use crate::events::{DisconnectStrength, GameEvent, MerchantSource, SessionState};
+use crate::events::{DisconnectStrength, GameEvent, LogFact, MerchantSource, SessionState};
 use crate::platform::listener::{self, Listener, ListenerEvent};
 use crate::platform::ocr::OcrService;
+use crate::platform::setup::{self, SetupAction, SetupStep};
 use crate::platform::{capture, input, keys, window};
 use crate::roblox::interpreter::LogInterpreter;
 use crate::roblox::logs::{LogTailer, logs_dir};
@@ -85,6 +86,10 @@ pub struct SharedState {
     pub aura: Option<String>,
     pub aura_known: bool,
     pub job_id: Option<String>,
+    /// How many times the client finished starting (only Sober says so) and joined a server since
+    /// the macro started, so a relaunch can tell what its link did.
+    pub client_starts: u32,
+    pub joins: u32,
     pub roblox_pid: Option<u32>,
     pub log_file: Option<PathBuf>,
     pub current_task: Option<String>,
@@ -727,6 +732,20 @@ impl Engine {
         self.shared.listener.errors.lock().clone()
     }
 
+    /// What the user has to allow or install before the macro can work (only on Wayland).
+    pub fn setup_steps(&self) -> Vec<SetupStep> {
+        setup::steps()
+    }
+
+    /// Do one of the steps. The system asks the user something, so it can take a while.
+    pub fn run_setup(&self, action: SetupAction) {
+        let s = self.shared.clone();
+        std::thread::spawn(move || {
+            s.notice(setup::run(action).unwrap_or_else(|e| e));
+            s.repaint();
+        });
+    }
+
     /// Stop everything and wait (at most [`BOT_CLOSE_WAIT`]) for the Discord bot to disconnect.
     pub fn shutdown(&self) {
         self.begin_shutdown();
@@ -806,6 +825,9 @@ fn start_macro(shared: &Arc<Shared>) {
     let cfg = shared.config.load_full();
     for w in cfg.validate() {
         shared.warn(w);
+    }
+    for step in setup::steps() {
+        shared.warn(step.text);
     }
     shared.stats.lock().session = Default::default();
     {
@@ -907,6 +929,11 @@ fn log_thread(shared: Arc<Shared>, tx: Sender<(GameEvent, Option<Vec<u8>>)>) {
         let mut changed = false;
         for line in &batch.lines {
             let Some(fact) = parse_line(line, ids) else { continue };
+            match fact {
+                LogFact::ClientStarted => shared.state.write().client_starts += 1,
+                LogFact::Joining { .. } => shared.state.write().joins += 1,
+                _ => {}
+            }
             let at = line_timestamp(line).unwrap_or_else(Utc::now);
             let events = interp.feed(fact, at);
             if !events.is_empty() {

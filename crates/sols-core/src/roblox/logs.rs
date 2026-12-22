@@ -73,7 +73,8 @@ pub fn find_latest_log(dir: &Path) -> Option<PathBuf> {
     let mut best: Option<(String, SystemTime, PathBuf)> = None;
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        if !is_client_log(&name) {
+        // Sober's `latest.log` may be a link to its newest log, which is in the folder too.
+        if !is_client_log(&name) || e.file_type().is_ok_and(|t| t.is_symlink()) {
             continue;
         }
         let mtime = e.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
@@ -181,6 +182,18 @@ impl LogTailer {
         }
     }
 
+    /// Is the log at our path another file now (the old one was renamed and a new one started)?
+    fn replaced(&self) -> bool {
+        #[cfg(unix)]
+        if let (Some(path), Some(file)) = (&self.path, &self.file)
+            && let (Ok(now), Ok(open)) = (std::fs::metadata(path), file.metadata())
+        {
+            use std::os::unix::fs::MetadataExt;
+            return (now.dev(), now.ino()) != (open.dev(), open.ino());
+        }
+        false
+    }
+
     /// Check for a newer log and read any new complete lines.
     pub fn poll(&mut self) -> TailBatch {
         let mut batch = TailBatch::default();
@@ -188,7 +201,7 @@ impl LogTailer {
         if rescan || self.file.is_none() {
             self.last_scan = Some(Instant::now());
             if let Some(latest) = find_latest_log(&self.dir)
-                && self.path.as_deref() != Some(latest.as_path())
+                && (self.path.as_deref() != Some(latest.as_path()) || self.replaced())
             {
                 let first = !self.attached_once;
                 self.attach(latest, &mut batch);
@@ -256,6 +269,37 @@ mod tests {
         let b = t.poll();
         assert_eq!(b.new_file.as_deref(), Some(p2.as_path()));
         assert_eq!(b.lines, vec!["second1"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Sober's folder: dated logs, and maybe a `latest.log` that's a link to the newest or that is
+    /// renamed when the next one starts.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sober_latest_log() {
+        let dir = std::env::temp_dir().join(format!("sols-tail-sober-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dated = dir.join("2026-12-21_10-00-00.log");
+        std::fs::write(&dated, b"a\n").unwrap();
+        std::os::unix::fs::symlink(&dated, dir.join("latest.log")).unwrap();
+        assert_eq!(find_latest_log(&dir).as_deref(), Some(dated.as_path()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        std::fs::create_dir_all(&dir).unwrap();
+        let latest = dir.join("latest.log");
+        std::fs::write(&latest, b"old\n").unwrap();
+        let mut t = LogTailer::new(dir.clone());
+        assert_eq!(t.poll().backlog, vec!["old"]);
+        let renamed = dir.join("2026-12-21_10-00-00.log");
+        std::fs::rename(&latest, &renamed).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&renamed).unwrap().set_modified(old).unwrap();
+        std::fs::write(&latest, b"new1\nnew2\n").unwrap();
+        t.last_scan = None;
+        let b = t.poll();
+        assert_eq!(b.new_file.as_deref(), Some(latest.as_path()));
+        assert_eq!(b.lines, vec!["new1", "new2"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

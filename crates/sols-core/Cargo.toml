@@ -23,15 +23,26 @@ reqwest.workspace = true
 tungstenite.workspace = true
 tracing.workspace = true
 
+[dev-dependencies]
+tracing-subscriber.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
-# Sober (the Roblox client on Linux) is an X11 window.
+# Sober (the Roblox client on Linux) is an X11 window in an X11 session (x11rb) and a Wayland window
+# in a Wayland session (the others).
 [target.'cfg(target_os = "linux")'.dependencies]
+evdev.workspace = true
+libloading.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+wayland-protocols-wlr.workspace = true
 x11rb.workspace = true
+xkbcommon-dl.workspace = true
+zbus.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics.workspace = true

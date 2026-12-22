@@ -46,9 +46,10 @@ pub fn kill_roblox() -> usize {
             n += 1;
         }
     }
-    // Sober runs in a Flatpak sandbox; this also ends the sandbox's helper processes.
+    // Sober runs in a Flatpak sandbox; this also ends the sandbox's helper processes, and a sandbox
+    // left without Sober in it.
     #[cfg(target_os = "linux")]
-    if n > 0 {
+    if n > 0 || !roblox_closed() {
         let _ = std::process::Command::new("flatpak")
             .args(["kill", super::SOBER_APP_ID])
             .stdout(std::process::Stdio::null())
@@ -56,6 +57,25 @@ pub fn kill_roblox() -> usize {
             .status();
     }
     n
+}
+
+/// Has every Roblox client exited? On Linux that includes Sober's Flatpak sandbox: Sober started
+/// while the old one is still shutting down quits with "An instance of Sober is already running".
+pub fn roblox_closed() -> bool {
+    if roblox_running() {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let ps = std::process::Command::new("flatpak")
+            .args(["ps", "--columns=application"])
+            .stderr(std::process::Stdio::null())
+            .output();
+        if let Ok(out) = ps {
+            return !String::from_utf8_lossy(&out.stdout).lines().any(|l| l.trim() == super::SOBER_APP_ID);
+        }
+    }
+    true
 }
 
 /// The newest running Roblox client (by creation time).

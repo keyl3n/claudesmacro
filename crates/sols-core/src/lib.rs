@@ -6,7 +6,7 @@
 //! - [`roblox`]: Roblox log tailing/parsing, process + launch handling, hosts helper.
 //! - [`discord`]: webhook delivery, message builders and the slash-command remote-control bot.
 //! - [`platform`]: operating-system glue (window focus, input, capture, OCR, hotkeys), with a backend for
-//!   Windows, Linux (X11, for the Sober client) and macOS.
+//!   Windows, Linux (X11 and Wayland, for the Sober client) and macOS.
 //! - [`automation`]: in-game action flows and the task scheduler.
 //! - [`tracking`]: persistent statistics.
 //! - [`update`]: updating the program from its GitHub releases.
