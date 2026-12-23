@@ -84,21 +84,32 @@ pub fn status() -> HostsStatus {
 
 /// Remove our block from `text` and optionally append a fresh one.
 pub fn rewrite(text: &str, enabled: bool) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let last_end = lines.iter().rposition(|line| line.trim() == MARKER_END);
+    let macro_lines = [format!("0.0.0.0 {DOMAIN}"), format!(":: {DOMAIN}")];
     let mut out: Vec<&str> = Vec::new();
     let mut inside = false;
-    for line in text.lines() {
+    let mut unterminated = false;
+    for (i, &line) in lines.iter().enumerate() {
         let t = line.trim();
         if t == MARKER_START {
-            inside = true;
+            if last_end.is_some_and(|end| i < end) {
+                inside = true;
+            } else {
+                // No end mark after this start: keep entries the macro did not
+                // write instead of dropping the rest of the file.
+                unterminated = true;
+            }
             continue;
         }
         if t == MARKER_END {
             inside = false;
             continue;
         }
-        if !inside {
-            out.push(line);
+        if inside || (unterminated && macro_lines.iter().any(|own| own.as_str() == t)) {
+            continue;
         }
+        out.push(line);
     }
     while out.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
         out.pop();
@@ -109,8 +120,10 @@ pub fn rewrite(text: &str, enabled: bool) -> String {
             s.push_str(EOL);
             s.push_str(EOL);
         }
-        for line in [MARKER_START.to_string(), format!("0.0.0.0 {DOMAIN}"), format!(":: {DOMAIN}")] {
-            s.push_str(&line);
+        s.push_str(MARKER_START);
+        s.push_str(EOL);
+        for line in &macro_lines {
+            s.push_str(line);
             s.push_str(EOL);
         }
         s.push_str(MARKER_END);
@@ -246,6 +259,22 @@ mod tests {
         // Foreign entries are detected.
         assert!(status_of("0.0.0.0 assetdelivery.roblox.com\n").other);
         assert!(!status_of("# 0.0.0.0 assetdelivery.roblox.com\n").other);
+    }
+
+    #[test]
+    fn rewrite_without_end_mark_keeps_user_entries() {
+        let user_entry = "127.0.0.1 keep.example";
+        let broken =
+            format!("# user comment{EOL}{MARKER_START}{EOL}0.0.0.0 {DOMAIN}{EOL}:: {DOMAIN}{EOL}{user_entry}{EOL}");
+
+        let off = rewrite(&broken, false);
+        assert_eq!(off, format!("# user comment{EOL}{user_entry}{EOL}"));
+
+        let on = rewrite(&broken, true);
+        assert!(on.contains(user_entry));
+        assert!(status_of(&on).ours);
+        assert_eq!(on.matches(MARKER_START).count(), 1);
+        assert_eq!(rewrite(&on, false), format!("# user comment{EOL}{user_entry}{EOL}"));
     }
 
     #[test]
