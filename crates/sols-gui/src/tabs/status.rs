@@ -1,4 +1,5 @@
 use egui::Ui;
+use sols_core::automation::RunState;
 use sols_core::automation::TaskKind;
 use sols_core::automation::actions::{RUN_ACTIONS, run_action};
 use sols_core::engine::SharedState;
@@ -17,6 +18,9 @@ pub fn run_now_actions() -> impl Iterator<Item = (&'static str, TaskKind)> {
 pub fn ui(app: &mut App, ui: &mut Ui, st: &SharedState) {
     let top = tutorial::top(ui);
     section_title(ui, "Status");
+    if app.dirty() && app.engine.run_state() != RunState::Stopped {
+        ui.colored_label(ui.visuals().warn_fg_color, "Unsaved settings aren't used yet");
+    }
     egui::Grid::new("status_grid").num_columns(2).striped(true).show(ui, |ui| {
         ui.label("Roblox");
         ui.label(match st.roblox_pid {
