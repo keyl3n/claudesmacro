@@ -154,6 +154,15 @@ impl Stats {
         std::fs::read_to_string(Self::path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
     }
 
+    /// Copy the saved stats file to `stats.json.bak` so a reset can be undone.
+    pub fn backup() -> std::io::Result<()> {
+        let path = Self::path();
+        if path.exists() {
+            std::fs::copy(&path, data_dir().join("stats.json.bak"))?;
+        }
+        Ok(())
+    }
+
     pub fn save(&self) {
         if let Ok(json) = serde_json::to_string_pretty(self)
             && let Err(e) = atomic_write(&Self::path(), json.as_bytes())

@@ -112,8 +112,13 @@ pub fn save(p: &PathFile) -> Result<()> {
     crate::util::atomic_write(&file_for(&p.name), json.as_bytes()).context("saving path")
 }
 
+/// Move the saved path to `<name>.json.bak` so the recording can be restored after a misclick.
 pub fn delete(name: &str) -> Result<()> {
-    std::fs::remove_file(file_for(name)).context("deleting path")
+    let backup = paths_dir().join(format!("{name}.json.bak"));
+    if backup.exists() {
+        std::fs::remove_file(&backup).context("replacing path backup")?;
+    }
+    std::fs::rename(file_for(name), backup).context("backing up path")
 }
 
 /// Saved path names (user files only).

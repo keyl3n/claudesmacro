@@ -718,6 +718,9 @@ impl Engine {
     }
 
     pub fn reset_stats(&self) {
+        if let Err(e) = Stats::backup() {
+            tracing::warn!("backing up stats before reset failed: {e}");
+        }
         let mut st = self.shared.stats.lock();
         st.reset_lifetime();
         st.session = Default::default();
