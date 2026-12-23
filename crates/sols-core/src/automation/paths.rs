@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::config::PathStart;
@@ -85,12 +85,26 @@ pub fn paths_dir() -> PathBuf {
     crate::util::data_subdir("paths")
 }
 
+/// Characters that cannot be part of a path name because it becomes a file name.
+const INVALID_NAME_CHARS: &[char] = &['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
+
+fn validate_name(name: &str) -> Result<()> {
+    if name.trim().is_empty() {
+        bail!("path name cannot be empty");
+    }
+    if let Some(c) = name.chars().find(|c| INVALID_NAME_CHARS.contains(c)) {
+        bail!("path name cannot contain '{c}'");
+    }
+    Ok(())
+}
+
 fn file_for(name: &str) -> PathBuf {
     paths_dir().join(format!("{name}.json"))
 }
 
 /// User path from `data/paths`, else the bundled default.
 pub fn load(name: &str) -> Option<PathFile> {
+    validate_name(name).ok()?;
     if let Ok(text) = std::fs::read_to_string(file_for(name))
         && let Ok(p) = serde_json::from_str::<PathFile>(&text)
     {
@@ -104,15 +118,17 @@ pub fn exists(name: &str) -> bool {
 }
 
 pub fn is_bundled_default(name: &str) -> bool {
-    !file_for(name).exists() && BUNDLED.iter().any(|(n, _)| *n == name)
+    validate_name(name).is_ok() && !file_for(name).exists() && BUNDLED.iter().any(|(n, _)| *n == name)
 }
 
 pub fn save(p: &PathFile) -> Result<()> {
+    validate_name(&p.name)?;
     let json = serde_json::to_string_pretty(p)?;
     crate::util::atomic_write(&file_for(&p.name), json.as_bytes()).context("saving path")
 }
 
 pub fn delete(name: &str) -> Result<()> {
+    validate_name(name)?;
     std::fs::remove_file(file_for(name)).context("deleting path")
 }
 
@@ -136,6 +152,7 @@ pub fn list() -> Vec<String> {
 
 /// Import an EndSol/Noteab/ClaudesMacro path file under `name`.
 pub fn import(src: &std::path::Path, name: &str) -> Result<PathFile> {
+    validate_name(name)?;
     let text = std::fs::read_to_string(src).context("reading the path file")?;
     let mut p: PathFile = serde_json::from_str(&text).context("not a path file")?;
     p.name = name.to_string();
@@ -288,6 +305,7 @@ pub fn go_to_start(ctx: &mut Ctx, start: PathStart) -> Step {
 /// camera turn, then capture physical key presses until the record-stop hotkey (F8) or Stop.
 pub fn record(ctx: &mut Ctx, name: &str, camera_turn_px: i32, start: PathStart) -> Step {
     use std::sync::atomic::Ordering;
+    validate_name(name).map_err(|e| Abort::Failed(e.to_string()))?;
     ctx.require_in_game()?;
     go_to_start(ctx, start)?;
     ui::turn_camera(ctx, camera_turn_px)?;
@@ -431,6 +449,17 @@ mod tests {
         let cfg: crate::config::PathsConfig = serde_json::from_str(r#"{"speed_multiplier":1.0}"#).unwrap();
         assert_eq!(cfg.camera_turn_px.get("quest_board"), Some(&crate::config::QUEST_BOARD_DEFAULT_TURN_PX));
         assert_eq!(cfg.camera_turn_px.get("fishing_spot"), None);
+    }
+
+    #[test]
+    fn invalid_path_names_are_refused() {
+        for bad in [r"..\x", "a:b", "a/b", "a*b", "a?b", "a\"b", "a<b", "a>b", "a|b"] {
+            assert!(validate_name(bad).is_err(), "accepted {bad:?}");
+            let p = PathFile { name: bad.into(), ..Default::default() };
+            assert!(save(&p).is_err(), "saved {bad:?}");
+            assert!(import(std::path::Path::new("missing.json"), bad).is_err(), "imported {bad:?}");
+        }
+        assert!(validate_name("fishing_return").is_ok());
     }
 
     #[test]
