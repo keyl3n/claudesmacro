@@ -1481,9 +1481,9 @@ fn watchdog(shared: &Arc<Shared>, cfg: &Config, menu_press_for: &mut Option<Inst
 
 fn force_relaunch(shared: &Arc<Shared>, reason: &str) {
     shared.warn(format!("Relaunching: {reason}"));
-    shared.queue_task(TaskKind::Relaunch { reason: reason.to_string() }, false);
     // Abort whatever the actor is doing (it cannot work without a game).
     shared.control.bump_epoch();
+    shared.queue_task(TaskKind::Relaunch { reason: reason.to_string() }, false);
 }
 
 // ---------------------------------------------------------------------------------------------
