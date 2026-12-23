@@ -23,7 +23,7 @@ pub fn open_url(url: &str) -> Result<()> {
         .status()
         .context("running open")?;
     if !status.success() {
-        bail!("open failed ({status}) for {url}");
+        bail!("open failed ({status})");
     }
     Ok(())
 }
