@@ -190,9 +190,10 @@ You can change these on the General page.
 - **Logs**: biome, aura, merchant and connection state come from the Roblox log (`%LOCALAPPDATA%\Roblox\logs`
   on Windows, `~/Library/Logs/Roblox` on macOS, Sober's `sober_logs` folder on Linux), so they work even when
   Roblox is in the background.
-- **Task order**: one thread owns the mouse and keyboard and runs tasks by priority: relaunch > Limbo >
-  biome items > Eden > aura unequip > daily login reward > interval items > codes > Auto Roll > crafting / quest board /
-  dailies / season pass / Memory Match / Jake's Workshop / the Grail / buying from Captain Flarg / storage upgrades.
+- **Task order**: one thread owns the mouse and keyboard and runs tasks by priority: relaunch > Press Start > Limbo >
+  Eden > biome items > the Grail (Resonance) > merchant visits > aura unequip > daily login reward > interval items >
+  Auto Roll > codes > crafting / quest board / dailies / season pass / Memory Match / Jake's Workshop / buying from
+  Captain Flarg / storage upgrades > anti-AFK.
   When nothing is due, it runs the idle activity.
 - **Waiting for you**: before clicking anything, the macro waits until you've stopped using the mouse and
   keyboard for a few seconds. You can turn this off on the General page.
