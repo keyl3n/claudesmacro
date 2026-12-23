@@ -398,7 +398,7 @@ fn auto_buy(app: &mut App, ui: &mut Ui) {
                 .show(ui, |ui| {
                     help(
                         ui,
-                        "Before buying from the Jester, give him these for Dark Points. Keep: how many to hold on to                          (e.g. Void Coins for the Oblivion Potion, Eternal Flames for crafting).",
+                        "Before buying from the Jester, give him these for Dark Points. Keep: how many to hold on to (e.g. Void Coins for the Oblivion Potion, Eternal Flames for crafting).",
                     );
                     egui::Grid::new("auto_exchange_items").num_columns(3).striped(true).show(ui, |ui| {
                         ui.weak("Exchange");
