@@ -63,10 +63,23 @@ impl AuraDb {
         Ok(Self { by_key })
     }
 
-    /// Add the auras of `other` that this one doesn't have.
+    /// Add the auras of `other` that this one doesn't have, and fill in the rarity fields of
+    /// saved auras that have none yet (an aura saved before its rarity was known). An entry that
+    /// already has a rarity was edited by the user or an older download, so it is left alone.
     fn add_missing(&mut self, other: AuraDb) {
         for (key, info) in other.by_key {
-            self.by_key.entry(key).or_insert(info);
+            match self.by_key.get_mut(&key) {
+                None => {
+                    self.by_key.insert(key, info);
+                }
+                Some(saved) if !saved.entry.has_rarity() => {
+                    let bundled = info.entry;
+                    saved.entry.rarity = saved.entry.rarity.or(bundled.rarity);
+                    saved.entry.native_rarity = saved.entry.native_rarity.or(bundled.native_rarity);
+                    saved.entry.native_biome = saved.entry.native_biome.take().or(bundled.native_biome);
+                }
+                Some(_) => {}
+            }
         }
     }
 
@@ -369,6 +382,23 @@ mod tests {
         assert_eq!(db.len(), AuraDb::from_json(BUNDLED).unwrap().len());
         assert_eq!(db.lookup("AbyssalHunter").unwrap().entry.rarity, Some(5));
         assert!(db.lookup("Entropy").is_some());
+    }
+
+    #[test]
+    fn saved_data_fills_missing_rarity() {
+        let bundled = AuraDb::from_json(BUNDLED).unwrap();
+        let gaze = bundled.lookup("Gaze").unwrap().entry.clone();
+        assert!(gaze.has_rarity());
+
+        let mut db = AuraDb::from_json(r#"{"Gaze": {}}"#).unwrap();
+        db.add_missing(AuraDb::from_json(BUNDLED).unwrap());
+        assert_eq!(db.lookup("Gaze").unwrap().entry, gaze);
+
+        let mut db = AuraDb::from_json(r#"{"Gaze": {"rarity": 12345, "native_biome": "Dreamspace"}}"#).unwrap();
+        db.add_missing(AuraDb::from_json(BUNDLED).unwrap());
+        let entry = &db.lookup("Gaze").unwrap().entry;
+        assert_eq!(entry.rarity, Some(12345));
+        assert_eq!(entry.native_biome.as_deref(), Some("Dreamspace"));
     }
 
     #[test]
