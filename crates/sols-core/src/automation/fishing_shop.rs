@@ -735,7 +735,7 @@ fn may_rejoin(cfg: &FishingShopConfig, has_link: bool, rejoins: u32) -> Result<(
 fn stuck(ctx: &mut Ctx) {
     ctx.shared.state.write().fishing_shop_stuck = true;
     let shot = ctx.save_shot("fishing-shop", "stuck");
-    let has_link = !links::deep_links(&ctx.cfg.general.private_server_link).is_empty();
+    let has_link = links::is_valid(&ctx.cfg.general.private_server_link);
     let rejoin = may_rejoin(&ctx.cfg.fishing.auto_buy, has_link, load().rejoins);
     let next = rejoin.as_ref().err().map_or("Rejoining now to buy the rest.", String::as_str);
     let text = format!(
