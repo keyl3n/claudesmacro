@@ -35,11 +35,8 @@ pub fn reset_character(ctx: &mut Ctx) -> Step {
         // If the chat box has the keyboard (someone clicked into it), Esc would only release it,
         // and "r" + Enter would then be typed and sent as a chat message instead of resetting.
         release_chat_focus(ctx)?;
-        ctx.tap("esc", 60)?;
-        ctx.sleep_ms(650)?;
-        ctx.tap("r", 60)?;
-        ctx.sleep_ms(650)?;
-        ctx.tap("enter", 60)?;
+        // Together: a Stop in between would leave Roblox's menu open, and the next reset's Esc would close it.
+        ctx.tap_together(&[("esc", 650), ("r", 650), ("enter", 0)])?;
         ctx.sleep_ms(6500)
     })?;
     ctx.moved = true;

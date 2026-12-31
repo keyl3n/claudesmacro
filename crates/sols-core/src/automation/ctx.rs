@@ -320,6 +320,27 @@ impl Ctx {
         Ok(())
     }
 
+    /// Tap keys that belong together, each followed by a wait (ms). Not even Stop comes in between, so keep it short.
+    pub fn tap_together(&mut self, keys: &[(&str, u64)]) -> Step {
+        let mut codes = Vec::new();
+        for (name, wait) in keys {
+            let vk = keys::vk_from_name(name).ok_or_else(|| Abort::Failed(format!("unknown key '{name}'")))?;
+            codes.push((vk, Duration::from_millis(*wait)));
+        }
+        self.checkpoint()?;
+        self.ensure_focus()?;
+        let w = self.window()?;
+        for (i, (vk, wait)) in codes.into_iter().enumerate() {
+            if i > 0 && !w.is_foreground() {
+                return fail("another window came to the front between two key presses");
+            }
+            input::tap(vk, Duration::from_millis(60));
+            std::thread::sleep(wait);
+        }
+        self.after_input();
+        self.checkpoint()
+    }
+
     pub fn ctrl_a(&mut self) -> Step {
         self.checkpoint()?;
         self.ensure_focus()?;
