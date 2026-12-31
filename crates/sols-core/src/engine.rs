@@ -1504,7 +1504,7 @@ struct Watchdog {
     /// Since when both Roblox and the macro run, with no relaunch going on.
     up_since: Option<DateTime<Utc>>,
     start_pressed: Option<DateTime<Utc>>,
-    /// The last warning, given once.
+    /// The last warning, given once until Roblox is in the game again.
     told: Option<&'static str>,
 }
 
@@ -1513,7 +1513,7 @@ impl Watchdog {
         let running = process::roblox_running();
         self.roblox_seen |= running;
         if shared.control.state() != RunState::Running || !cfg.relaunch.enabled {
-            (self.up_since, self.told) = (None, None);
+            (self.up_since, self.start_pressed, self.told) = (None, None, None);
             return;
         }
         let relaunch_prio = (TaskKind::Relaunch { reason: String::new() }).priority();
@@ -1528,6 +1528,7 @@ impl Watchdog {
             let mut st = shared.state.write();
             if running && st.session == SessionState::InGame && st.lost.is_none() {
                 st.relaunch_failed = None;
+                self.told = None;
             }
             watchdog::View {
                 now,
@@ -1543,7 +1544,7 @@ impl Watchdog {
             }
         };
         match watchdog::decide(&view, &cfg.relaunch) {
-            Action::Wait => self.told = None,
+            Action::Wait => {}
             Action::PressStart => {
                 self.start_pressed = Some(now);
                 shared.info("Stuck in the main menu; pressing Start");

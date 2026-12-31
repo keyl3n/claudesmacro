@@ -63,18 +63,30 @@ pub enum Action {
 
 /// Joining a server takes 15 to 30 seconds, and a few minutes on a slow PC. Longer than this, it's stuck.
 const JOINING_LIMIT: Duration = Duration::minutes(5);
+/// Pressing Start takes a minute at most. If the game is still on the title screen this long after it was asked for,
+/// it didn't work.
+const PRESS_LIMIT: Duration = Duration::minutes(2);
+/// While a relaunch isn't possible, Start is pressed again this long after the last time.
+const PRESS_AGAIN: Duration = Duration::minutes(5);
 /// Roblox may stay outside the game for this long: on its home page, or in an error window.
 const OUTSIDE_LIMIT: Duration = Duration::minutes(5);
 
 pub fn decide(v: &View, cfg: &RelaunchConfig) -> Action {
-    match needed(v, cfg) {
-        Action::Relaunch(_) if !v.has_link => Action::Warn(
-            "Roblox isn't in the game, and the macro can't relaunch it without a valid private server link \
-             (General page)",
-        ),
-        Action::Relaunch(_) if v.failed.is_some_and(|f| v.now - f.last < pause_after(f.times, cfg)) => Action::Wait,
-        action => action,
+    let action = needed(v, cfg);
+    let pausing = v.failed.is_some_and(|f| v.now - f.last < pause_after(f.times, cfg));
+    if !matches!(action, Action::Relaunch(_)) || (v.has_link && !pausing) {
+        return action;
     }
+    let on_title_screen = v.running == Some(true) && v.session == SessionState::Menu && v.lost.is_none();
+    if on_title_screen && v.pressed_at.is_some_and(|at| v.now - at >= PRESS_AGAIN) {
+        return Action::PressStart;
+    }
+    if v.has_link {
+        return Action::Wait;
+    }
+    Action::Warn(
+        "Roblox isn't in the game, and the macro can't relaunch it without a valid private server link (General page)",
+    )
 }
 
 /// [`decide`], if a relaunch always worked.
@@ -102,9 +114,12 @@ fn needed(v: &View, cfg: &RelaunchConfig) -> Action {
     if v.session == SessionState::Menu
         && let Some(at) = v.session_at
         && since(at) >= secs(cfg.menu_stuck_s)
-        && v.pressed_at.is_none_or(|pressed| pressed < at)
     {
-        return Action::PressStart;
+        return match v.pressed_at.filter(|pressed| *pressed >= at) {
+            None => Action::PressStart,
+            Some(pressed) if since(pressed) >= PRESS_LIMIT => Action::Relaunch("stuck in the main menu".into()),
+            Some(_) => Action::Wait,
+        };
     }
     if v.session == SessionState::Unknown
         && let Some(up) = v.up_since
@@ -250,6 +265,17 @@ mod tests {
         assert_eq!(act(View { now: t(40), ..v.clone() }), Action::PressStart);
         assert_eq!(act(View { now: t(60), pressed_at: Some(t(40)), ..v.clone() }), Action::Wait);
         // Pressed the last time it was on the title screen.
-        assert_eq!(act(View { now: t(60), pressed_at: Some(t(-500)), ..v }), Action::PressStart);
+        assert_eq!(act(View { now: t(60), pressed_at: Some(t(-500)), ..v.clone() }), Action::PressStart);
+        // Pressing it didn't help.
+        let v = View { pressed_at: Some(t(40)), ..v };
+        assert_eq!(act(View { now: t(159), ..v.clone() }), Action::Wait);
+        assert_eq!(act(View { now: t(160), ..v.clone() }), relaunch("stuck in the main menu"));
+        // Neither did the relaunches, or there's no link for one.
+        let paused = View { failed: Some(Failed { times: 6, last: t(1) }), ..v.clone() };
+        let no_link = View { has_link: false, ..v };
+        assert_eq!(act(View { now: t(339), ..paused.clone() }), Action::Wait);
+        assert_eq!(act(View { now: t(340), ..paused }), Action::PressStart);
+        assert!(matches!(act(View { now: t(339), ..no_link.clone() }), Action::Warn(_)));
+        assert_eq!(act(View { now: t(340), ..no_link }), Action::PressStart);
     }
 }
