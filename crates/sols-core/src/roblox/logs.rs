@@ -69,8 +69,13 @@ fn session_stamp(name: &str) -> Option<String> {
 
 /// Newest client log in `dir`.
 pub fn find_latest_log(dir: &Path) -> Option<PathBuf> {
-    let entries = std::fs::read_dir(dir).ok()?;
-    let mut best: Option<(String, SystemTime, PathBuf)> = None;
+    newest_logs(dir, 1).pop()
+}
+
+/// The newest `n` client logs in `dir`, newest first.
+fn newest_logs(dir: &Path, n: usize) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut found: Vec<(String, SystemTime, PathBuf)> = Vec::new();
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         // Sober's `latest.log` may be a link to its newest log, which is in the folder too.
@@ -79,12 +84,23 @@ pub fn find_latest_log(dir: &Path) -> Option<PathBuf> {
         }
         let mtime = e.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
         let stamp = session_stamp(&name).unwrap_or_default();
-        let candidate = (stamp, mtime, e.path());
-        if best.as_ref().map(|b| (&candidate.0, candidate.1) > (&b.0, b.1)).unwrap_or(true) {
-            best = Some(candidate);
-        }
+        found.push((stamp, mtime, e.path()));
     }
-    best.map(|b| b.2)
+    found.sort_by(|a, b| (&b.0, b.1).cmp(&(&a.0, a.1)));
+    found.into_iter().take(n).map(|f| f.2).collect()
+}
+
+/// Does the end of one of the newest logs have a line that `known` accepts? Reads the newest first.
+pub fn any_recent_line(dir: &Path, known: impl Fn(&str) -> bool) -> bool {
+    newest_logs(dir, 5).iter().any(|path| {
+        let Ok(mut file) = File::open(path) else { return false };
+        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let mut end = Vec::new();
+        let read = file
+            .seek(SeekFrom::Start(len.saturating_sub(WARM_START_BYTES)))
+            .and_then(|_| file.take(WARM_START_BYTES).read_to_end(&mut end));
+        read.is_ok() && String::from_utf8_lossy(&end).lines().any(&known)
+    })
 }
 
 #[derive(Default, Debug)]
@@ -269,6 +285,24 @@ mod tests {
         let b = t.poll();
         assert_eq!(b.new_file.as_deref(), Some(p2.as_path()));
         assert_eq!(b.lines, vec!["second1"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn looks_for_a_line_in_the_newest_logs() {
+        let dir = std::env::temp_dir().join(format!("sols-tail-recent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!any_recent_line(&dir, |_| true));
+        for day in 1..=7 {
+            let text = format!("day {day}\n");
+            std::fs::write(dir.join(format!("0.1_2026010{day}T000000Z_Player_AAAA_last.log")), text).unwrap();
+        }
+        assert!(any_recent_line(&dir, |l| l == "day 7"));
+        assert!(any_recent_line(&dir, |l| l == "day 3"));
+        // Too old.
+        assert!(!any_recent_line(&dir, |l| l == "day 2"));
+        assert!(find_latest_log(&dir).unwrap().to_string_lossy().contains("20260107"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

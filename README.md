@@ -46,8 +46,8 @@ It runs on **Windows** (the Roblox client), **Linux** (the [Sober](https://sober
 - **Schedule**: uses an item or runs a task at a set time, on chosen days or once.
 - **Quest Board**: walks there, reads each quest by OCR, then claims finished ones, accepts wanted ones and
   dismisses blacklisted ones.
-- **Auto-relaunch** into the private server when Roblox closes, a disconnect isn't recovered, or the client is
-  stuck on the title screen. It presses Start for you. On Windows it opens the link with the program your browser
+- **Auto-relaunch** into the private server when Roblox closes, a disconnect isn't recovered, or Roblox stays
+  outside the game for 5 minutes. It presses Start on the title screen for you. On Windows it opens the link with the program your browser
   uses for Roblox (Bloxstrap, Fishstrap or the Roblox client from roblox.com), never the Microsoft Store app. If
   Roblox comes back in fullscreen but your calibration is windowed (or the other way round), it presses F11.
 - **Auto Roll guard**, **anti-AFK**, **stats** (session and lifetime), and a **log replay** tool.
@@ -197,7 +197,8 @@ You can change these on the General page.
 - **Waiting for you**: before clicking anything, the macro waits until you've stopped using the mouse and
   keyboard for a few seconds. You can turn this off on the General page.
 - **Disconnects**: disconnect lines caused by teleports (reason 285) are ignored. For real drops, the client
-  gets time to rejoin by itself before the macro relaunches it. On the title screen, the macro waits for the
+  gets time to rejoin by itself before the macro relaunches it. It's also relaunched after 5 minutes on
+  Roblox's home page, in an error window or while joining a server. On the title screen, the macro waits for the
   game's own auto-start (~20 s) before pressing Start.
 - **Run now**: the Status page buttons run a single action even while the macro is stopped. Use them to test
   each feature.
