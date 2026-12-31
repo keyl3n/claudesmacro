@@ -76,13 +76,14 @@ pub(super) fn close_auras(ctx: &mut Ctx) -> Step {
     close(ctx, &AURAS)
 }
 
-/// Close the Aura Storage and the inventory if something left them open. This goes before every camera
-/// zoom: the wheel scrolls their lists instead, and neither a search nor opening them again scrolls them
-/// back up, so the first slot wouldn't show the first item anymore.
+/// Close the Aura Storage and the inventory if something left them open. This goes before using an item,
+/// because the inventory's button also closes it, and before every camera zoom: the wheel scrolls their lists
+/// instead, and neither a search nor opening them again scrolls them back up, so the first slot wouldn't show
+/// the first item anymore.
 pub(super) fn close_leftovers(ctx: &mut Ctx) -> Step {
     for w in [&AURAS, &INVENTORY] {
         if ctx.has_key(w.close) && is_open(ctx, w)? == Some(true) {
-            ctx.log(format!("The {} was left open; closing it before zooming the camera", w.name));
+            ctx.log(format!("The {} was left open; closing it first", w.name));
             close(ctx, w)?;
         }
     }

@@ -267,8 +267,30 @@ pub fn use_item_checked(ctx: &mut Ctx, item: &str, amount: u32, must_verify: boo
         ));
         return Ok(false);
     }
+    // Other tasks may still take over while this waits for the user.
     ctx.focus()?;
     ctx.status(format!("Using {amount}x {item}"));
+    // Not from here on: the inventory would stay open, and its button closes it the next time. The item could also
+    // be used already, and would be used again.
+    ctx.critical(|ctx| {
+        super::storage_view::close_leftovers(ctx)?;
+        let used =
+            use_in_inventory(ctx, item, amount, godly, (ctx.cfg.items.verify_with_ocr || must_verify) && can_verify);
+        // Whatever happened. (After a Stop nothing can be clicked, and the next use closes it.)
+        if !matches!(used, Err(Abort::Stopped | Abort::Rejoined)) {
+            ctx.click_key("inventory_close_button")?;
+            ctx.sleep_ms(250)?;
+        }
+        if used == Ok(true) {
+            ctx.stat(crate::tracking::stats::Stat::ItemUsed(item, amount.max(1) as u64));
+            ctx.log(format!("Used {amount}x {item}"));
+        }
+        used
+    })
+}
+
+/// The part of [`use_item_checked`] in the inventory, which is closed before and stays open after it.
+fn use_in_inventory(ctx: &mut Ctx, item: &str, amount: u32, godly: Option<GodlyPotion>, verify: bool) -> Step<bool> {
     ctx.click_key("inventory_menu")?;
     ctx.sleep_ms(300)?;
     ctx.click_key("items_tab")?;
@@ -291,7 +313,6 @@ pub fn use_item_checked(ctx: &mut Ctx, item: &str, amount: u32, must_verify: boo
         Some(potion) => {
             let Some(slot) = find_godly_slot(ctx, potion)? else {
                 ctx.warn(format!("No slot in the inventory has the name colour of '{item}'; not using it"));
-                ctx.click_key("inventory_close_button")?;
                 return Ok(false);
             };
             ctx.click_xy(slot.0, slot.1)?;
@@ -301,7 +322,7 @@ pub fn use_item_checked(ctx: &mut Ctx, item: &str, amount: u32, must_verify: boo
         None => {
             ctx.click_key("first_item_inventory_slot_pos")?;
             ctx.sleep_ms(450)?;
-            if (ctx.cfg.items.verify_with_ocr || must_verify) && can_verify {
+            if verify {
                 let text = ctx.ocr_key("first_item_slot_ocr_pos", OcrOptions::default()).unwrap_or_default();
                 let ok = fuzzy::contains_fuzzy(&text, item, 0.6) || first_word_match(&text, item);
                 if !ok {
@@ -309,7 +330,6 @@ pub fn use_item_checked(ctx: &mut Ctx, item: &str, amount: u32, must_verify: boo
                         "First inventory slot does not look like '{item}' (OCR: {:?}); not using it",
                         text.replace('\n', " ")
                     ));
-                    ctx.click_key("inventory_close_button")?;
                     return Ok(false);
                 }
             }
@@ -327,10 +347,6 @@ pub fn use_item_checked(ctx: &mut Ctx, item: &str, amount: u32, must_verify: boo
     ctx.sleep_ms(200)?;
     ctx.click_key("use_button")?;
     ctx.sleep_ms(400)?;
-    ctx.click_key("inventory_close_button")?;
-    ctx.sleep_ms(250)?;
-    ctx.stat(crate::tracking::stats::Stat::ItemUsed(item, amount.max(1) as u64));
-    ctx.log(format!("Used {amount}x {item}"));
     Ok(true)
 }
 
