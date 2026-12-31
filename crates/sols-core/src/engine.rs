@@ -847,7 +847,6 @@ fn start_macro(shared: &Arc<Shared>) {
     {
         let mut st = shared.state.write();
         st.started_at = Some(Instant::now());
-        st.lost = None;
         st.relaunch_failed = None;
     }
     shared.control.set_state(RunState::Running);

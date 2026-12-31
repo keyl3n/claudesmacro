@@ -181,6 +181,18 @@ mod tests {
         assert_eq!(act(v), relaunch("no rejoin after 'x'"));
     }
 
+    /// What happened to Roblox before the macro was started, or even the program, counts like anything later.
+    #[test]
+    fn started_when_something_is_already_wrong() {
+        let up_since = Some(t(5000));
+        let v = View { up_since, lost: lost(1000, DisconnectStrength::Strong), ..view(SessionState::InGame, 5001) };
+        assert_eq!(act(v), relaunch("disconnected (x)"));
+        assert_eq!(act(View { up_since, ..view(SessionState::Menu, 5001) }), Action::PressStart);
+        // It only just happened: Roblox gets its time to rejoin.
+        let v = View { up_since, lost: lost(4990, DisconnectStrength::Strong), ..view(SessionState::InGame, 5001) };
+        assert_eq!(act(v), Action::Wait);
+    }
+
     /// Longer than the recovery window, which is for clients that don't rejoin at all.
     #[test]
     fn a_slow_join() {
