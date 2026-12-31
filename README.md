@@ -216,7 +216,8 @@ On the Merchants page:
    The block affects every Roblox game on this PC.
 
 The **Unmatched failed assets** list shows other failed asset ids, which helps confirm the trick works.
-Alternatively, select **Chat OCR**: it reads the chat box (keep the chat open) using each merchant's text color.
+Alternatively, select **Chat OCR**: it reads the chat box (keep the chat open) using each merchant's text color. If the
+chat stays closed for 10 minutes, you get a warning in the log and on the webhook.
 
 ## Automatic merchant purchasing
 

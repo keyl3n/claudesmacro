@@ -9,6 +9,7 @@ use crate::platform::fuzzy;
 use crate::platform::input;
 use crate::platform::ocr::OcrOptions;
 
+use super::chat;
 use super::ctx::{Ctx, Step, fail};
 
 /// Esc -> R -> Enter (respawn at spawn; also leaves Limbo). Waits for the respawn.
@@ -66,9 +67,14 @@ fn chat_keys_set(ctx: &Ctx) -> bool {
     ctx.has_key("chat_hover_pos") && ctx.has_key("chat_tab_ocr_pos") && ctx.has_key("chat_close_button")
 }
 
-/// Is the chat window open? Hovers it (the tabs fade out when the mouse is elsewhere) and reads
-/// its tab names. `None` when the chat keys aren't calibrated or OCR isn't available.
+/// Is the chat window open? Looks at the chat button. If that doesn't tell, it hovers the chat (the tabs fade
+/// out when the mouse is elsewhere) and reads its tab names. `None` when the chat keys aren't calibrated or OCR
+/// isn't available.
 pub fn chat_is_open(ctx: &mut Ctx) -> Step<Option<bool>> {
+    let client = ctx.client()?;
+    if let Some(open) = chat::is_open(&ctx.cfg.calibration, client) {
+        return Ok(Some(open));
+    }
     if !chat_keys_set(ctx) || ctx.shared.ocr.status().is_err() {
         return Ok(None);
     }
@@ -92,6 +98,7 @@ pub fn close_chat(ctx: &mut Ctx) -> Step<bool> {
         return Ok(false);
     }
     ctx.log("Closing the chat for a moment (it covers the button the macro needs)");
+    chat::set_closed_by_macro(ctx, true);
     ctx.click_key("chat_close_button")?;
     ctx.sleep_ms(400)?;
     Ok(true)
@@ -104,6 +111,7 @@ pub fn reopen_chat(ctx: &mut Ctx) -> Step {
         ctx.click_key("chat_close_button")?;
         ctx.sleep_ms(400)?;
         if chat_is_open(ctx)? != Some(false) {
+            chat::set_closed_by_macro(ctx, false);
             return Ok(());
         }
     }
@@ -113,7 +121,7 @@ pub fn reopen_chat(ctx: &mut Ctx) -> Step {
 
 /// Run `f` with the chat window closed when it would be in the way, then put it back the way it
 /// was. Runs uninterrupted by other tasks so the chat isn't left closed by a preemption; after a
-/// failure inside `f` the chat is still reopened (only Stop leaves it closed).
+/// failure inside `f` the chat is still reopened (after a Stop, [`chat::restore`] does it later).
 pub fn with_chat_closed<T>(ctx: &mut Ctx, f: impl FnOnce(&mut Ctx) -> Step<T>) -> Step<T> {
     ctx.critical(|ctx| {
         let closed = close_chat(ctx)?;

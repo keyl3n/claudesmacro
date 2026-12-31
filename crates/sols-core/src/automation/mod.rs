@@ -4,6 +4,7 @@
 pub mod actions;
 pub mod aura_storage;
 pub mod auto_roll;
+pub mod chat;
 pub mod control;
 pub mod crafting;
 pub mod ctx;

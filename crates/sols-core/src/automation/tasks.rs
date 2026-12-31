@@ -9,8 +9,8 @@ use crate::events::SessionState;
 
 use super::ctx::{Abort, Ctx, Step, fail};
 use super::{
-    auto_roll, crafting, dailies, dialogue, eden, fishing, fishing_shop, items, limbo, memory_match, merchant, paths,
-    quest_board, redeem, relaunch, storage_upgrade, storage_view, ui, workshop,
+    auto_roll, chat, crafting, dailies, dialogue, eden, fishing, fishing_shop, items, limbo, memory_match, merchant,
+    paths, quest_board, redeem, relaunch, storage_upgrade, storage_view, ui, workshop,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -372,12 +372,13 @@ impl Ord for QueuedTask {
     }
 }
 
-/// Execute a task, with no NPC conversation or fishing result window open before it and no
-/// conversation left open after it.
+/// Execute a task, with no NPC conversation or fishing result window open before it (and the chat open again if
+/// the macro had closed it), and no conversation left open after it.
 pub fn run(ctx: &mut Ctx, kind: &TaskKind) -> Step {
     if kind.needs_clear_screen() && ctx.session() == SessionState::InGame {
         allow_failure(dialogue::sweep(ctx))?;
         allow_failure(fishing::clear_screen(ctx))?;
+        allow_failure(chat::restore(ctx))?;
     }
     let result = run_kind(ctx, kind);
     if kind.may_start_dialogue() && matches!(result, Ok(()) | Err(Abort::Failed(_))) {
