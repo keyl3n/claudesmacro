@@ -404,6 +404,7 @@ pub fn run(ctx: &mut Ctx, kind: &TaskKind) -> Step {
     if kind.needs_clear_screen() && ctx.session() == SessionState::InGame {
         allow_failure(dialogue::sweep(ctx))?;
         allow_failure(fishing::clear_screen(ctx))?;
+        allow_failure(ui::close_left_menu(ctx))?;
         allow_failure(chat::restore(ctx))?;
     }
     let result = run_kind(ctx, kind);

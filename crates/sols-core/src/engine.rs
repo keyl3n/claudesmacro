@@ -27,7 +27,7 @@ use crate::automation::fishing::{self, FishingState};
 use crate::automation::tasks::{self, QueuedTask, TaskKind, TaskUpdate};
 use crate::automation::{
     Abort, Control, Ctx, RunState, chat, eden, fishing_shop, memory_match, merchant, merchant_ocr, roll_question,
-    schedule,
+    schedule, ui,
 };
 use crate::config::calibration::{self, CalKind, Rect};
 use crate::config::{Config, IdleActivity, MerchantSource as CfgMerchantSource, Ping, settings};
@@ -112,6 +112,8 @@ pub struct SharedState {
     /// The macro opened the Quest Board and has not confirmed it closed (e.g. stopped mid-visit).
     /// The next character reset clicks the board's close button first.
     pub quest_board_open: bool,
+    /// The quest menu or the season pass may be open (see `ui::open_menu`).
+    pub menu_open: bool,
     /// The macro closed the chat and hasn't opened it again yet (see `automation::chat`).
     pub chat_closed_by_macro: bool,
     /// A merchant's shop / Item Exchanger is open (a visit was stopped halfway); the next character
@@ -165,6 +167,7 @@ impl SharedState {
     pub fn left_server(&mut self) {
         self.in_limbo = false;
         self.quest_board_open = false;
+        self.menu_open = false;
         self.merchant_window_open = false;
         self.fishing_shop_open = false;
         self.fishing_shop_stuck = false;
@@ -2081,6 +2084,7 @@ fn idle_step(
             shared.state.write().current_task = Some("Fishing".into());
             let mut ctx = Ctx::new(shared.clone(), 10, true, false);
             let result = (|| {
+                ui::close_left_menu(&mut ctx)?;
                 chat::restore(&mut ctx)?;
                 if *idle_dirty || !fishing_state.ready {
                     fishing::setup(&mut ctx, fishing_state)?;
