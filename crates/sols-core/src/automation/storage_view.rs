@@ -20,7 +20,7 @@ use crate::platform::input;
 use crate::platform::ocr::OcrOptions;
 
 use super::ctx::{Abort, Ctx, Step, fail};
-use super::{aura_storage, ui};
+use super::{aura_storage, storage_count, ui};
 
 /// Wheel notches per burst while scrolling to the top (see the module docs).
 const BURST: i32 = 3;
@@ -278,6 +278,9 @@ fn open(ctx: &mut Ctx, w: &Window) -> Step {
 }
 
 fn close(ctx: &mut Ctx, w: &Window) -> Step {
+    if w.menu == AURAS.menu {
+        storage_count::note(ctx)?;
+    }
     for _ in 0..2 {
         ctx.click_key(w.close)?;
         ctx.sleep_ms(500)?;

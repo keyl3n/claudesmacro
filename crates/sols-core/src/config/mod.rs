@@ -862,6 +862,8 @@ pub struct StorageUpgradeConfig {
     pub min_coins: u64,
     /// Never go below this many Coins.
     pub keep_coins: u64,
+    /// Go below it when the storage is full.
+    pub spend_kept_when_full: bool,
     /// The most one upgrade may cost (0 = any price).
     pub max_price: u64,
     /// Post what was bought to the webhook.
@@ -878,6 +880,7 @@ impl Default for StorageUpgradeConfig {
             max_per_visit: 1,
             min_coins: 0,
             keep_coins: 0,
+            spend_kept_when_full: false,
             max_price: 0,
             webhook_summary: true,
             screenshot: false,
