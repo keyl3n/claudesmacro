@@ -254,11 +254,7 @@ pub fn relaunch(ctx: &mut Ctx, reason: &str) -> Step {
             ctx.sleep_ms(15_000)?;
         }
         close_roblox(ctx)?;
-        {
-            let mut st = ctx.shared.state.write();
-            st.in_limbo = false;
-            st.fishing_shop_open = false;
-        }
+        ctx.shared.state.write().left_server();
         let mut forms = deep.clone();
         if let Some(i) = LAST_GOOD.lock().as_ref().and_then(|good| forms.iter().position(|u| u == good)) {
             let good = forms.remove(i);

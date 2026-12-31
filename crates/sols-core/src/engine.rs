@@ -160,6 +160,16 @@ impl SharedState {
         let lost = self.lost.as_ref().is_some_and(|l| l.strength == DisconnectStrength::Strong);
         self.session == SessionState::InGame && !self.relaunching && !lost
     }
+
+    /// The character starts over on another server: outside Limbo, with no window open.
+    pub fn left_server(&mut self) {
+        self.in_limbo = false;
+        self.quest_board_open = false;
+        self.merchant_window_open = false;
+        self.fishing_shop_open = false;
+        self.fishing_shop_stuck = false;
+        self.storage_upgrade_stuck = false;
+    }
 }
 
 /// Result of [`Engine::set_setting`].
@@ -1158,10 +1168,7 @@ fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
         }
         GameEvent::Joining { job_id, .. } => {
             shared.info(format!("Joining server {job_id}"));
-            let mut st = shared.state.write();
-            st.in_limbo = false;
-            st.fishing_shop_stuck = false;
-            st.storage_upgrade_stuck = false;
+            shared.state.write().left_server();
         }
         GameEvent::Disconnect { strength, line, .. } => {
             if strength == DisconnectStrength::Strong {
@@ -1947,6 +1954,8 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
     let mut idle_dirty = true;
     let mut fish_fail_streak = 0u32;
     let mut planned = schedule::Progress::load();
+    // The last join that was dealt with.
+    let mut seen_join: Option<u32> = None;
     // Since when tasks wait for Roblox to be in the game, and whether that was reported.
     let mut waiting_since: Option<(Instant, bool)> = None;
     loop {
@@ -1961,6 +1970,10 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
         match shared.control.state() {
             RunState::Stopped => {
                 sched.reset();
+                seen_join = {
+                    let st = shared.state.read();
+                    st.playing().then_some(st.joins)
+                };
                 fishing_state = FishingState::default();
                 idle_dirty = true;
                 queue.retain(|t| t.manual);
@@ -1987,7 +2000,17 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
         for kind in sched.due_tasks(&cfg, shop_stuck) {
             queue_scheduled(&mut queue, kind);
         }
-        let playing = shared.state.read().playing();
+        let (playing, joins) = {
+            let st = shared.state.read();
+            (st.playing(), st.joins)
+        };
+        // In the game after a join, whether the macro's or the game's own.
+        if playing && seen_join != Some(joins) {
+            seen_join = Some(joins);
+            sched.joined();
+            idle_dirty = true;
+            fishing_state.moved_away();
+        }
         if playing || queue.is_empty() {
             waiting_since = None;
         } else if waiting_since.get_or_insert_with(|| (Instant::now(), false)).0.elapsed() >= TASKS_WAIT_WARNING
@@ -2022,10 +2045,6 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
                 if t.kind.again_after_rejoin() {
                     queue.push(t);
                 }
-                continue;
-            }
-            if abort.is_none() && matches!(t.kind, TaskKind::Relaunch { .. } | TaskKind::PressStart) {
-                sched.joined();
             }
             continue;
         }
@@ -2152,6 +2171,27 @@ mod tests {
         assert_eq!(next(true), Some(TaskKind::UnequipAura));
         assert_eq!(next(true), Some(TaskKind::FishingShop));
         assert_eq!(next(true), None);
+    }
+
+    #[test]
+    fn a_new_server_has_no_windows_open() {
+        let mut st = SharedState {
+            session: SessionState::InGame,
+            in_limbo: true,
+            quest_board_open: true,
+            merchant_window_open: true,
+            fishing_shop_open: true,
+            fishing_shop_stuck: true,
+            storage_upgrade_stuck: true,
+            ..Default::default()
+        };
+        st.left_server();
+        assert!(!st.in_limbo && !st.quest_board_open && !st.merchant_window_open && !st.fishing_shop_open);
+        assert!(!st.fishing_shop_stuck && !st.storage_upgrade_stuck);
+        let mut fishing = FishingState::default();
+        (fishing.casts_since_sell, fishing.ready) = (7, true);
+        fishing.moved_away();
+        assert_eq!((fishing.casts_since_sell, fishing.ready), (7, false));
     }
 
     #[test]

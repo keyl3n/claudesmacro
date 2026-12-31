@@ -34,6 +34,13 @@ pub struct FishingState {
     shots: HashMap<&'static str, Instant>,
 }
 
+impl FishingState {
+    /// The character isn't at the water anymore. The fish are still there.
+    pub fn moved_away(&mut self) {
+        (self.ready, self.consecutive_misses) = (false, 0);
+    }
+}
+
 /// Calibration entries fishing can't run without (see [`Spots::read`]).
 pub const REQUIRED: &[&str] = &["fishing_click_position", "fishing_detect_pixel", "fishing_bar_region"];
 /// Calibration entries selling at Captain Flarg can't run without.
