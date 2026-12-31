@@ -25,7 +25,9 @@ use parking_lot::{Mutex, RwLock};
 
 use crate::automation::fishing::{self, FishingState};
 use crate::automation::tasks::{self, QueuedTask, TaskKind, TaskUpdate};
-use crate::automation::{Abort, Control, Ctx, RunState, eden, fishing_shop, memory_match, merchant_ocr, schedule};
+use crate::automation::{
+    Abort, Control, Ctx, RunState, eden, fishing_shop, memory_match, merchant_ocr, roll_question, schedule,
+};
 use crate::config::calibration::{self, CalKind, Rect};
 use crate::config::{Config, IdleActivity, MerchantSource as CfgMerchantSource, Ping, settings};
 use crate::data::{auras, biomes};
@@ -1266,6 +1268,8 @@ fn supervisor_thread(shared: Arc<Shared>) {
     let mut last_eden = Instant::now();
     let mut eden_arrivals = merchant_ocr::ArrivalTracker::default();
     let mut chat_for: Option<(bool, Option<String>)> = None;
+    let mut last_question = Instant::now();
+    let mut question = roll_question::Watch::default();
     loop {
         while let Ok(ev) = shared.listener.events.try_recv() {
             match ev {
@@ -1360,6 +1364,15 @@ fn supervisor_thread(shared: Arc<Shared>) {
             }
         }
 
+        if running && last_question.elapsed() >= ROLL_QUESTION_CHECK {
+            last_question = Instant::now();
+            if question.update(roll_question_shown(&shared, &cfg), Instant::now()) {
+                shared.warn(format!("{ROLL_QUESTION} The macro leaves that to you."));
+                shared.notice(ROLL_QUESTION);
+                shared.send_status("Equip or Delete?", ROLL_QUESTION, STATUS_YELLOW, shared.client_screenshot());
+            }
+        }
+
         if last_save.elapsed() >= Duration::from_secs(60) {
             last_save = Instant::now();
             let due = {
@@ -1409,6 +1422,26 @@ fn supervisor_thread(shared: Arc<Shared>) {
 
 /// How often the chat is read for Eden's message, which stays in it for minutes.
 const EDEN_CHECK: Duration = Duration::from_secs(10);
+
+/// How often the screen is checked for the game's question about a rolled aura.
+const ROLL_QUESTION_CHECK: Duration = Duration::from_secs(3);
+const ROLL_QUESTION: &str = "The game asks whether to equip or delete an aura you rolled, because your Aura Storage is \
+                             full. Nothing more is rolled until you answer.";
+
+/// Whether the game asks what to do with a rolled aura. `None` when that can't be said: another window, or
+/// one that a task opened, may be in front of it.
+fn roll_question_shown(shared: &Shared, cfg: &Config) -> Option<bool> {
+    let idle = {
+        let st = shared.state.read();
+        if st.session != SessionState::InGame || st.relaunching {
+            return None;
+        }
+        st.current_kind.is_none()
+    };
+    let w = window::find_roblox_window()?;
+    let shown = roll_question::shown(&cfg.calibration, w.client_rect()?)?;
+    (shown || (idle && w.is_foreground())).then_some(shown)
+}
 
 /// Fill in calibration keys that a newer version added to the preset the user applied (e.g. the
 /// v0.4.0 daily quest and NPC dialogue entries). Without this, everyone who calibrated before an

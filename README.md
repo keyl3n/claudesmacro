@@ -294,6 +294,9 @@ as bought when your Coins went down by its price. If a click doesn't buy anythin
 
 The button and your Coins are in the **Auras** calibration group, and only the 1920x1080 windowed preset includes them.
 
+When the storage is full, the game asks **Equip** or **Delete** for an aura you roll, and rolls nothing more until you
+answer. The macro never answers it. It posts a screenshot of the question to the webhook, and carries on with its tasks.
+
 ## Memory Match
 
 On the Memory Match page, tick **Play whenever it's open (every 12 hours)**. The macro walks to the stand, reads the time

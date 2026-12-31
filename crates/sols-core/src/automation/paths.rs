@@ -277,7 +277,7 @@ pub fn go_to_start(ctx: &mut Ctx, start: PathStart) -> Step {
         PathStart::Flarg => {
             ctx.require_in_game()?;
             ctx.focus()?;
-            super::dialogue::close_if_open(ctx, "an NPC")?;
+            super::dialogue::sweep(ctx)?;
             ctx.log("This walk starts where Spawn -> Captain Flarg ends, so the character isn't reset");
             Ok(())
         }

@@ -9,6 +9,7 @@ use crate::platform::fuzzy;
 use crate::platform::ocr::OcrOptions;
 
 use super::ctx::{Ctx, Step, fail};
+use super::roll_question;
 
 /// Two colors differ when a channel is at least this far apart.
 const DIFFERENT: i32 = 24;
@@ -26,13 +27,13 @@ const LEAVE_ROUNDS: u32 = 8;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Dialogue {
     Closed,
-    /// The text box without option buttons: the NPC is still talking.
+    /// The text box without option buttons: the NPC is still talking. Also while the box slides in.
     Talking,
     /// The option buttons (screen x ranges, left to right).
     Options(Vec<(i32, i32)>),
 }
 
-fn diff(a: [u8; 3], b: [u8; 3]) -> i32 {
+pub(super) fn diff(a: [u8; 3], b: [u8; 3]) -> i32 {
     (0..3).map(|i| (a[i] as i32 - b[i] as i32).abs()).max().unwrap_or(0)
 }
 
@@ -105,8 +106,9 @@ fn fit_layout(sides: &[i32], all: &[i32], row_w: i32) -> Vec<(i32, i32)> {
     for n in (2..=6).rev() {
         // One side may be missed (washed out by the world behind it) when there are many.
         let may_miss = if n >= 3 { 1 } else { 0 };
-        for &first_end in &sides[1..] {
-            let w = (first_end - l) as f32;
+        // As wide as the first button, or as the last one if a side of the first is the one that's missed.
+        let widths = all.iter().filter(|&&s| s > l).map(|s| s - l).chain(all.iter().filter(|&&s| s < r).map(|s| r - s));
+        for w in widths.map(|w| w as f32) {
             let gap = ((r - l) as f32 - n as f32 * w) / (n - 1) as f32;
             if w < 40.0 || gap < 5.0 || gap > w {
                 continue;
@@ -149,12 +151,14 @@ fn box_shown(f: &Frame) -> bool {
     matches!((s.first(), s.last()), (Some(&l), Some(&r)) if l <= near && r >= f.width() - 1 - near)
 }
 
-/// What the options row and the strip through the text box show together.
+/// What the options row and the strip through the text box show together. Buttons without a text box
+/// aren't an NPC's: the game asks its own questions in the same place (see [`roll_question`]).
 fn read(row: Option<&Frame>, text_box: Option<&Frame>) -> Dialogue {
-    let buttons = row.map(option_buttons).unwrap_or_default();
-    if !buttons.is_empty() {
-        Dialogue::Options(buttons)
-    } else if text_box.is_some_and(box_shown) {
+    if text_box.is_some_and(box_shown) {
+        let buttons = row.filter(|r| !roll_question::on_row(r)).map(option_buttons).unwrap_or_default();
+        if buttons.is_empty() { Dialogue::Talking } else { Dialogue::Options(buttons) }
+    } else if row.is_some_and(box_shown) && row.is_some_and(|r| option_buttons(r).len() == 1) {
+        // Not a wide button but the text box, which slides up through the options row when it opens.
         Dialogue::Talking
     } else {
         Dialogue::Closed
@@ -186,10 +190,20 @@ pub fn is_open(ctx: &mut Ctx) -> bool {
     look(ctx) != Dialogue::Closed
 }
 
-/// End a conversation left open (a stopped or failed visit, a stray E). It stays through a
+/// End a conversation that a visit to `who` left open (it was stopped or failed). It stays through a
 /// character reset and swallows clicks and keys until someone leaves it. Does nothing when no
 /// conversation is open. Returns whether one was.
 pub fn close_if_open(ctx: &mut Ctx, who: &str) -> Step<bool> {
+    close(ctx, who, true)
+}
+
+/// [`close_if_open`] for whatever conversation there is (a stray E). Nobody knows what the last option
+/// of an unknown NPC does, so this only clicks an option that reads like "Leave", or the only one.
+pub fn sweep(ctx: &mut Ctx) -> Step<bool> {
+    close(ctx, "an NPC", false)
+}
+
+fn close(ctx: &mut Ctx, who: &str, last_leaves: bool) -> Step<bool> {
     if !is_open(ctx) {
         return Ok(false);
     }
@@ -198,18 +212,18 @@ pub fn close_if_open(ctx: &mut Ctx, who: &str) -> Step<bool> {
     if !is_open(ctx) {
         return Ok(false);
     }
-    leave(ctx, who)?;
+    end_conversation(ctx, who, last_leaves)?;
     Ok(true)
 }
 
-/// [`close_if_open`] for a conversation that may still be about to show up: E was pressed a
-/// moment ago, or a shop was just closed. Looks for `ms`.
-pub fn close_if_opens(ctx: &mut Ctx, who: &str, ms: u64) -> Step<bool> {
+/// [`sweep`] for a conversation that may still be about to show up: E was pressed a moment ago, or a
+/// shop was just closed. Looks for `ms`.
+pub fn sweep_if_opens(ctx: &mut Ctx, ms: u64) -> Step<bool> {
     let end = Instant::now() + Duration::from_millis(ms);
     while !is_open(ctx) && Instant::now() < end {
         ctx.sleep_ms(100)?;
     }
-    close_if_open(ctx, who)
+    sweep(ctx)
 }
 
 /// Click the dialogue box ("Click to skip") until the option buttons show. Returns them (see
@@ -221,19 +235,32 @@ pub fn wait_options(ctx: &mut Ctx, max_clicks: u32) -> Step<Option<Vec<(i32, i32
         }
     }
     let row = ctx.region("npc_dialogue_options_region")?;
+    let mut without_box = 0;
+    let mut question = false;
     for _ in 0..max_clicks {
-        if ctx.grab(row).is_some_and(|f| !option_buttons(&f).is_empty()) {
+        if let Dialogue::Options(_) = look(ctx) {
             // Let the buttons finish appearing, then re-read so a late extra option is not missed.
             ctx.sleep_ms(400)?;
-            let buttons = ctx.grab(row).map(|f| option_buttons(&f)).unwrap_or_default();
-            if !buttons.is_empty() {
+            if let Dialogue::Options(buttons) = look(ctx) {
                 return Ok(Some(buttons));
             }
-            // Not buttons but the text box sliding past on its way up: they are still to come.
             continue;
         }
-        ctx.click_key("npc_dialogue_box")?;
+        let seen = ctx.grab(row);
+        question = seen.as_ref().is_some_and(roll_question::on_row);
+        if !question {
+            without_box += u32::from(seen.is_some_and(|f| option_buttons(&f).len() > 1));
+            ctx.click_key("npc_dialogue_box")?;
+        }
         ctx.sleep_ms(250)?;
+    }
+    if question {
+        ctx.warn("No conversation opened in front of the game's Equip or Delete question");
+    } else if without_box > 1 {
+        ctx.warn(
+            "There were option buttons, but no text box above them. If that was an NPC, set 'NPC dialogue box' on the \
+             Calibration page to the middle of its text box",
+        );
     }
     Ok(None)
 }
@@ -273,19 +300,37 @@ pub fn pick_option(labels: &[String], wanted: &[&str]) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
-/// Click option button `b` (an x range from [`option_buttons`]).
+/// Click option button `b` (an x range from [`option_buttons`]). Near its lower edge, because the upper part
+/// may be in front of the game's Equip or Delete question, whose buttons then take the click.
 pub fn click_option(ctx: &mut Ctx, b: (i32, i32)) -> Step {
     let row = ctx.region("npc_dialogue_options_region")?;
-    ctx.click_xy((b.0 + b.1) / 2, row.y + row.h / 2)
+    ctx.click_xy((b.0 + b.1) / 2, row.y + row.h * 9 / 10)
 }
 
-/// End the conversation: click through to the options and pick Leave (or the last option when
+/// End the conversation with `who`: click through to the options and pick Leave (or the last option when
 /// the labels can't be read), until it's gone.
 pub fn leave(ctx: &mut Ctx, who: &str) -> Step {
+    end_conversation(ctx, who, true)
+}
+
+/// Which option ends a conversation. `last_leaves`: the last one is it when none reads like "Leave", which
+/// only holds for an NPC the macro went to. A single option (often "...") only goes on.
+fn leave_option(labels: &[String], last_leaves: bool) -> Option<usize> {
+    pick_option(labels, &["Leave", "Goodbye", "Bye"])
+        .or_else(|| (last_leaves || labels.len() == 1).then(|| labels.len().checked_sub(1)).flatten())
+}
+
+fn end_conversation(ctx: &mut Ctx, who: &str, last_leaves: bool) -> Step {
     for _ in 0..LEAVE_ROUNDS {
         let Some(buttons) = wait_options(ctx, 16)? else { break };
         let labels = option_labels(ctx, &buttons)?;
-        let i = pick_option(&labels, &["Leave", "Goodbye", "Bye"]).unwrap_or(buttons.len() - 1);
+        let Some(i) = leave_option(&labels, last_leaves) else {
+            let shot = ctx.save_shot("dialogue", "unknown");
+            ctx.warn(format!(
+                "A conversation is open, and none of its options reads like Leave: {labels:?}. It stays open.{shot}"
+            ));
+            return Ok(());
+        };
         ctx.log(format!(
             "{who}: leaving the conversation ({})",
             if labels[i].is_empty() { "last option" } else { &labels[i] }
@@ -440,6 +485,65 @@ mod tests {
     fn the_text_box_sliding_in_is_an_open_conversation() {
         let seen = read_crop(include_bytes!("../../tests/fixtures/merchant/dialogue_sliding_in.png"));
         assert!(matches!(&seen, Dialogue::Options(b) if b.len() == 1), "{seen:?}");
+        // A moment earlier it hasn't reached its place yet.
+        let sides = frame(840, 48, |x, _| if x == 3 || x == 836 { [200, 200, 200] } else { [20, 20, 30] });
+        let empty = frame(840, 48, |_, _| [20, 20, 30]);
+        assert_eq!(read(Some(&sides), Some(&empty)), Dialogue::Talking);
+    }
+
+    /// The game's own question about a rolled aura, over dark ground and next to Stella. It isn't a
+    /// conversation: its buttons were taken for an NPC's, and the last one is Delete.
+    #[test]
+    fn the_equip_or_delete_question_is_not_a_conversation() {
+        for png in [
+            include_bytes!("../../tests/fixtures/dialogue/equip_or_delete.png").as_slice(),
+            include_bytes!("../../tests/fixtures/dialogue/equip_or_delete_stella.png").as_slice(),
+        ] {
+            assert_eq!(read_crop(png), Dialogue::Closed);
+            let shot = crate::platform::capture::frame_from_png(png, (540, 653)).unwrap();
+            let row = shot.crop(Rect::new(540, 880, 840, 48)).unwrap();
+            assert_eq!(option_buttons(&row).len(), 2, "looks like two options");
+            assert!(roll_question::on_row(&row));
+            // Not even when a conversation is open behind it.
+            let talking = crate::platform::capture::frame_from_png(
+                include_bytes!("../../tests/fixtures/merchant/flarg_talking.png"),
+                (540, 653),
+            )
+            .unwrap();
+            let text_box = talking.crop(box_strip(row.rect, 760));
+            assert_eq!(read(Some(&row), text_box.as_ref()), Dialogue::Talking);
+        }
+    }
+
+    /// A conversation opens in front of that question, whose outlines then show between the options': Mari's
+    /// three and the Jester's four were both taken for two wide ones.
+    #[test]
+    fn a_conversation_in_front_of_the_question() {
+        for (png, want) in [
+            (include_bytes!("../../tests/fixtures/dialogue/mari_over_question.png").as_slice(), vec![669, 960, 1251]),
+            (
+                include_bytes!("../../tests/fixtures/dialogue/jester_over_question.png").as_slice(),
+                vec![637, 852, 1067, 1282],
+            ),
+        ] {
+            let Dialogue::Options(b) = read_crop(png) else { panic!("no options") };
+            let centers: Vec<i32> = b.iter().map(|(s, e)| (s + e) / 2).collect();
+            assert_eq!(centers.len(), want.len(), "{b:?}");
+            for (got, want) in centers.iter().zip(want) {
+                assert!((got - want).abs() <= 6, "{centers:?}");
+            }
+        }
+    }
+
+    /// Sweeping up an unknown conversation never clicks an option it can't read, unless it's the only one.
+    #[test]
+    fn a_sweep_only_picks_leave() {
+        let labels = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(leave_option(&labels(&["Open", "Leove", "Who ore you?"]), false), Some(1));
+        assert_eq!(leave_option(&labels(&["Equip", ""]), false), None);
+        assert_eq!(leave_option(&labels(&["Equip", ""]), true), Some(1));
+        assert_eq!(leave_option(&labels(&[""]), false), Some(0));
+        assert_eq!(leave_option(&[], true), None);
     }
 
     /// Lime's single "..." button spans the whole row.
@@ -474,7 +578,9 @@ mod tests {
             };
             let row = Rect::new(540, 880, 840, 48);
             let seen = read(shot.crop(row).as_ref(), shot.crop(box_strip(row, 760)).as_ref());
-            println!("{} {seen:?}", path.file_name().unwrap().to_string_lossy());
+            let question = shot.crop(row).is_some_and(|r| roll_question::on_row(&r));
+            let question = if question { " EQUIP OR DELETE" } else { "" };
+            println!("{} {seen:?}{question}", path.file_name().unwrap().to_string_lossy());
         }
     }
 

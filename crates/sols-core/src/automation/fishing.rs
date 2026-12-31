@@ -23,7 +23,7 @@ use crate::util::group_thousands;
 
 use super::ctx::{Abort, Ctx, Step, fail};
 use super::fishing_vision::{self as vision, Dialog};
-use super::{fishing_shop, paths, ui};
+use super::{fishing_shop, paths, roll_question, ui};
 
 #[derive(Default)]
 pub struct FishingState {
@@ -244,7 +244,7 @@ fn not_at_water(ctx: &Ctx, cast: (i32, i32), shot: &str) -> String {
 /// water catches the E/clicks meant for the fishing spot), leave that conversation and look again.
 fn find_dialog_uncovered(ctx: &mut Ctx, cast: (i32, i32), close: Option<(i32, i32)>, ms: u64) -> Step<Dialog> {
     let d = find_dialog(ctx, cast, close, ms)?;
-    if d == Dialog::Hidden && super::dialogue::close_if_open(ctx, "an NPC")? {
+    if d == Dialog::Hidden && super::dialogue::sweep(ctx)? {
         ctx.log("Fishing: an NPC conversation was covering the fishing dialog; left it");
         ctx.sleep_ms(400)?;
         return find_dialog(ctx, cast, close, ms);
@@ -255,6 +255,10 @@ fn find_dialog_uncovered(ctx: &mut Ctx, cast: (i32, i32), close: Option<(i32, i3
 /// Walk to the fishing spot (if configured) and check that the Fishing dialog is there.
 pub fn setup(ctx: &mut Ctx, st: &mut FishingState) -> Step {
     ctx.require_in_game()?;
+    if roll_question::prompt_open(ctx) {
+        st.ready = false;
+        return fail("the game's 'Storage Full' prompt covers the Fish button. Answer it to go on fishing");
+    }
     let close = ctx.point_opt("fishing_close_button_pos");
     if ctx.cfg.fishing.walk_to_spot {
         // A result window left open survives the reset and would hide the dialog at the water.
