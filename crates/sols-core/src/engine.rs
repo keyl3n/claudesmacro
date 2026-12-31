@@ -26,7 +26,7 @@ use parking_lot::{Mutex, RwLock};
 use crate::automation::fishing::{self, FishingState};
 use crate::automation::tasks::{self, QueuedTask, TaskKind, TaskUpdate};
 use crate::automation::{
-    Abort, Control, Ctx, RunState, eden, fishing_shop, memory_match, merchant_ocr, roll_question, schedule,
+    Abort, Control, Ctx, RunState, chat, eden, fishing_shop, memory_match, merchant_ocr, roll_question, schedule,
 };
 use crate::config::calibration::{self, CalKind, Rect};
 use crate::config::{Config, IdleActivity, MerchantSource as CfgMerchantSource, Ping, settings};
@@ -110,6 +110,8 @@ pub struct SharedState {
     /// The macro opened the Quest Board and has not confirmed it closed (e.g. stopped mid-visit).
     /// The next character reset clicks the board's close button first.
     pub quest_board_open: bool,
+    /// The macro closed the chat and hasn't opened it again yet (see `automation::chat`).
+    pub chat_closed_by_macro: bool,
     /// A merchant's shop / Item Exchanger is open (a visit was stopped halfway); the next character
     /// reset closes it first.
     pub merchant_window_open: bool,
@@ -341,6 +343,7 @@ impl Engine {
             config: ArcSwap::from_pointee(config),
             state: RwLock::new(SharedState {
                 active_quests: crate::automation::quest_board::load_active(),
+                chat_closed_by_macro: chat::left_closed(),
                 ..SharedState::default()
             }),
             stats: Mutex::new(Stats::load()),
@@ -1270,6 +1273,7 @@ fn supervisor_thread(shared: Arc<Shared>) {
     let mut last_eden = Instant::now();
     let mut eden_arrivals = merchant_ocr::ArrivalTracker::default();
     let mut chat_for: Option<(bool, Option<String>)> = None;
+    let mut chat_watch = chat::Watch::default();
     let mut last_question = Instant::now();
     let mut question = roll_question::Watch::default();
     loop {
@@ -1334,6 +1338,11 @@ fn supervisor_thread(shared: Arc<Shared>) {
                     window::find_roblox_window().and_then(|w| w.is_foreground().then(|| w.client_rect()).flatten())
                 && let Some(read) = merchant_ocr::read(&cfg, client, &shared.ocr)
             {
+                if chat_watch.update(chat::is_open(&cfg.calibration, client), read.visible, Instant::now()) {
+                    shared.warn(chat::CLOSED);
+                    shared.notice(chat::CLOSED);
+                    shared.send_status("Chat closed", chat::CLOSED, STATUS_YELLOW, shared.client_screenshot());
+                }
                 for merchant in arrivals.update(&read.counts, read.visible) {
                     let _ = shared.event_tx.send((
                         GameEvent::Merchant {
@@ -1965,6 +1974,7 @@ fn idle_step(
             shared.state.write().current_task = Some("Fishing".into());
             let mut ctx = Ctx::new(shared.clone(), 10, true, false);
             let result = (|| {
+                chat::restore(&mut ctx)?;
                 if *idle_dirty || !fishing_state.ready {
                     fishing::setup(&mut ctx, fishing_state)?;
                     *idle_dirty = false;
