@@ -331,13 +331,34 @@ pub fn claim_dailies(ctx: &mut Ctx) -> Step {
     ctx.focus()?;
     guard(ctx)?;
     ctx.status("Claiming daily quests");
-    ctx.click_key("quest_menu")?;
-    ctx.sleep_ms(700)?;
+    let mut st = load();
+    // Its button also closes the quest menu, so another task mustn't cut in while it's open.
+    let rows = ctx.critical(|ctx| {
+        ui::open_menu(ctx, "quest_menu")?;
+        ctx.sleep_ms(700)?;
+        let rows = claim_slots(ctx, &mut st);
+        if !matches!(rows, Err(Abort::Stopped | Abort::Rejoined)) {
+            guard(ctx)?;
+            ctx.click_key("quest_menu")?;
+            ctx.sleep_ms(400)?;
+            ctx.shared.state.write().menu_open = false;
+        }
+        rows
+    })?;
+    ctx.stat(Stat::DailiesRun);
+    ctx.log("Daily quest claim pass done");
+    if ctx.cfg.dailies.do_quests {
+        plan(ctx, &rows, &mut st);
+    }
+    Ok(())
+}
+
+/// In the open quest menu: claim what's finished, reroll what's unwanted, and return the quests as they are then.
+fn claim_slots(ctx: &mut Ctx, st: &mut DayState) -> Step<Vec<Option<Row>>> {
     if ctx.cfg.dailies.screenshot {
         ctx.webhook_status("Daily quests", "Quest menu before claiming.", STATUS_GREY, true);
     }
     let read = ctx.cfg.dailies.do_quests && ctx.shared.ocr.status().is_ok();
-    let mut st = load();
     let mut rows: Vec<Option<Row>> = Vec::new();
     for (slot, button) in QUEST_KEYS.iter().enumerate() {
         guard(ctx)?;
@@ -349,7 +370,7 @@ pub fn claim_dailies(ctx: &mut Ctx) -> Step {
         // Reroll unwanted quests while free rerolls last (a reroll can land on another unwanted one).
         for _ in 0..3 {
             let Some(old) = row.clone().filter(|r| wants_reroll(ctx, r)) else { break };
-            if !try_reroll(ctx, &mut st, slot)? {
+            if !try_reroll(ctx, st, slot)? {
                 break;
             }
             ctx.sleep_ms(800)?;
@@ -364,15 +385,7 @@ pub fn claim_dailies(ctx: &mut Ctx) -> Step {
         }
         rows.push(row);
     }
-    guard(ctx)?;
-    ctx.click_key("quest_menu")?;
-    ctx.sleep_ms(400)?;
-    ctx.stat(Stat::DailiesRun);
-    ctx.log("Daily quest claim pass done");
-    if ctx.cfg.dailies.do_quests {
-        plan(ctx, &rows, &mut st);
-    }
-    Ok(())
+    Ok(rows)
 }
 
 /// Decide what to do with each quest that was read, and queue the work.
@@ -525,17 +538,21 @@ pub fn claim_season_pass(ctx: &mut Ctx) -> Step {
     ctx.require_in_game()?;
     ctx.focus()?;
     ctx.status("Claiming season pass rewards");
-    ctx.click_key("menu_button")?;
-    ctx.sleep_ms(700)?;
-    ctx.click_key("season_pass_open_button")?;
-    ctx.sleep_ms(1200)?;
-    ctx.click_key("season_pass_claim_all_button")?;
-    ctx.sleep_ms(1500)?;
-    if ctx.cfg.season_pass.screenshot {
-        ctx.webhook_status("Season Pass", "Claimed all available rewards.", STATUS_GREY, true);
-    }
-    ctx.click_key("season_pass_close_button")?;
-    ctx.sleep_ms(500)?;
+    ctx.critical(|ctx| {
+        ui::open_menu(ctx, "menu_button")?;
+        ctx.sleep_ms(700)?;
+        ctx.click_key("season_pass_open_button")?;
+        ctx.sleep_ms(1200)?;
+        ctx.click_key("season_pass_claim_all_button")?;
+        ctx.sleep_ms(1500)?;
+        if ctx.cfg.season_pass.screenshot {
+            ctx.webhook_status("Season Pass", "Claimed all available rewards.", STATUS_GREY, true);
+        }
+        ctx.click_key("season_pass_close_button")?;
+        ctx.sleep_ms(500)?;
+        ctx.shared.state.write().menu_open = false;
+        Ok(())
+    })?;
     ctx.stat(Stat::SeasonPassRun);
     ctx.log("Season pass claim pass done");
     Ok(())

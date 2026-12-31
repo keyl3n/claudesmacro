@@ -47,6 +47,40 @@ pub fn reset_character(ctx: &mut Ctx) -> Step {
     Ok(())
 }
 
+/// Open one of the game's menus with a button that would also close it, after closing whatever is open.
+/// `SharedState::menu_open` stays set until the caller has closed the menu.
+pub fn open_menu(ctx: &mut Ctx, button: &str) -> Step {
+    close_menus(ctx)?;
+    ctx.shared.state.write().menu_open = true;
+    ctx.click_key(button)
+}
+
+/// Close the game's menus, whichever is open. The game shows one at a time, so opening the inventory closes any
+/// other, and the inventory has a button that only closes.
+fn close_menus(ctx: &mut Ctx) -> Step {
+    if !ctx.has_key("inventory_menu") || !ctx.has_key("inventory_close_button") {
+        return Ok(());
+    }
+    ctx.critical(|ctx| {
+        ctx.click_key("inventory_menu")?;
+        ctx.sleep_ms(400)?;
+        ctx.click_key("inventory_close_button")?;
+        ctx.sleep_ms(300)
+    })
+}
+
+/// Close a menu that a stopped or failed task left open. It would cover what the next one looks at.
+pub fn close_left_menu(ctx: &mut Ctx) -> Step {
+    if !ctx.shared.state.read().menu_open {
+        return Ok(());
+    }
+    ctx.log("A menu was left open; closing it first");
+    ctx.focus()?;
+    close_menus(ctx)?;
+    ctx.shared.state.write().menu_open = false;
+    Ok(())
+}
+
 /// Where a click reaches the game world and nothing else: right of the game's windows, left of the player
 /// list. Not the middle: next to an NPC their "E Talk" prompt is there, and a click on it starts the
 /// conversation just like E does.
