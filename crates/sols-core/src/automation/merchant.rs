@@ -153,11 +153,14 @@ pub fn visit(ctx: &mut Ctx, detected: &str, arrived_at: i64) -> Step {
         post_no_purchase(ctx, &ab, who, &why, None);
         return Ok(());
     }
-    // The teleporter's "There's no merchant spawned." popup only shows for a moment.
-    ctx.sleep_ms(700)?;
-    let no_merchant = game_says_no_merchant(ctx);
-    if !no_merchant {
-        ctx.sleep_ms(1300)?;
+    // The teleporter's "There's no merchant spawned." popup slides in, and only shows for a moment.
+    let mut no_merchant = false;
+    for wait in [700, 500, 500] {
+        ctx.sleep_ms(wait)?;
+        no_merchant = game_says_no_merchant(ctx);
+        if no_merchant {
+            break;
+        }
     }
     if no_merchant {
         let why = format!(
@@ -272,11 +275,34 @@ fn get_ready(ctx: &mut Ctx) -> Step {
     ctx.sleep_ms(250)
 }
 
+/// Where the game's warnings pop up: the lower right corner.
+fn popup_rect(client: Rect) -> Rect {
+    let at = |n: i32, percent: i32| n * percent / 100;
+    Rect::new(client.x + at(client.w, 78), client.y + at(client.h, 60), at(client.w, 22), at(client.h, 32))
+}
+
+/// The popup's text is red.
+const POPUP_READS: [OcrOptions; 3] = [
+    OcrOptions { scale: 2, color_mask: Some(([255, 97, 97], 100)) },
+    OcrOptions { scale: 3, color_mask: Some(([255, 97, 97], 100)) },
+    OcrOptions { scale: 3, color_mask: None },
+];
+
 /// The "There's no merchant spawned." popup the teleporter shows when there is none.
 fn game_says_no_merchant(ctx: &mut Ctx) -> bool {
     let Ok(client) = ctx.client() else { return false };
-    let text = ctx.ocr_rect(client, OcrOptions { scale: 1, color_mask: None }).unwrap_or_default();
-    fuzzy::contains_fuzzy(&text, "no merchant spawned", 0.8)
+    let Some(f) = ctx.grab(popup_rect(client)) else { return false };
+    POPUP_READS.iter().any(|&opts| no_merchant_score(&ocr_text(&ctx.shared.ocr, &f, opts)) >= 0.75)
+}
+
+/// How much `text` reads like "There's no merchant spawned. (Event merchant is not counted)". Something bright
+/// behind the popup often hides a part of one sentence, and hardly ever of both.
+fn no_merchant_score(text: &str) -> f64 {
+    let text = text.replace('\n', " ");
+    ["no merchant spawned", "event merchant is not counted"]
+        .iter()
+        .map(|part| fuzzy::partial_ratio(&text, part))
+        .fold(0.0, f64::max)
 }
 
 /// The NPC name in the dialogue box ("Jester"). Windows OCR reads the game's font at one scale
@@ -1078,6 +1104,49 @@ mod tests {
             (540, 655),
         )
         .unwrap()
+    }
+
+    /// The popup as OCR read it on live screenshots, and what else can stand in that corner.
+    #[test]
+    fn recognizes_the_no_merchant_popup() {
+        for text in [
+            "Wnrning There's no merchant spawned. (Event merchant is not counted)",
+            "Warning There's no spawned.\n(Event merchant is not counted)",
+            "Worninq Therr•s no merchant (Evenl Inerchtlnt i5 not counted) There's no rnerchont spawned.",
+        ] {
+            assert!(no_merchant_score(text) >= 0.75, "{text}");
+        }
+        for text in [
+            "",
+            "Warning",
+            "Potion Auto Added Your 1 Speed Potion(s) was automatically added to Godly Potion",
+            "Warning Ravage Crimson Sky Precision Strike",
+            "Total 12 buffs 8:46:58 x5000 VIP+ 35d 19:53",
+        ] {
+            assert!(no_merchant_score(text) < 0.5, "{text}");
+        }
+    }
+
+    /// How well the "no merchant" popup is read in each screenshot of a folder (1920x1080, Roblox windowed):
+    /// `POPUP_SHOTS=folder cargo test -- --ignored popup_folder --nocapture`.
+    #[test]
+    #[ignore]
+    fn popup_folder() {
+        let Ok(dir) = std::env::var("POPUP_SHOTS") else { return };
+        let ocr = OcrService::start();
+        std::thread::sleep(Duration::from_secs(2));
+        for path in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if !name.starts_with("merchant") {
+                continue;
+            }
+            let Some(f) = crate::platform::capture::frame_from_png(&std::fs::read(&path).unwrap(), (0, 0)) else {
+                continue;
+            };
+            let corner = f.crop(popup_rect(f.rect)).unwrap();
+            let scores = POPUP_READS.map(|opts| no_merchant_score(&ocr_text(&ocr, &corner, opts)));
+            println!("{scores:.2?} {name}");
+        }
     }
 
     /// The preset's Merchants regions read on real screenshots with Windows OCR (needs the English
