@@ -51,6 +51,7 @@ const LABELS: &[(&str, &str)] = &[
     ("reel_max_s", "Stop reeling after (s)"),
     ("auto_buy", "Automatic purchasing"),
     ("jester_exchange", "Jester's Item Exchanger"),
+    ("repeat_after_s", "Ignore repeats of the same merchant for (s)"),
     ("webhook_summary", "Post what was bought to the webhook"),
     ("rejoin_when_stuck", "Rejoin when his buy button stops working"),
     ("min_coins", "Only with at least this many Coins"),

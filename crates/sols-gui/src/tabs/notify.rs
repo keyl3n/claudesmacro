@@ -230,7 +230,7 @@ pub fn merchants(app: &mut App, ui: &mut Ui, st: &SharedState) {
     ui.checkbox(&mut c.include_link, "Include the private server link");
     ui.horizontal(|ui| {
         ui.label("Ignore repeats of the same merchant for");
-        ui.add(egui::DragValue::new(&mut c.dedupe_s).range(10..=3600));
+        ui.add(egui::DragValue::new(&mut c.repeat_after_s).range(10..=3600));
         ui.label("s");
     });
     egui::Grid::new("merchant_rules").num_columns(4).striped(true).show(ui, |ui| {
