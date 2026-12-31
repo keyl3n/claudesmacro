@@ -153,6 +153,15 @@ pub struct SharedState {
     pub bot: crate::discord::bot::BotStatus,
 }
 
+impl SharedState {
+    /// Tasks can be done: Roblox is in the game and connected. The session alone isn't enough for that, because it
+    /// stays "in game" when the connection is lost.
+    pub fn playing(&self) -> bool {
+        let lost = self.lost.as_ref().is_some_and(|l| l.strength == DisconnectStrength::Strong);
+        self.session == SessionState::InGame && !self.relaunching && !lost
+    }
+}
+
 /// Result of [`Engine::set_setting`].
 #[derive(Clone, Debug)]
 pub struct SettingChanged {
@@ -1346,7 +1355,7 @@ fn supervisor_thread(shared: Arc<Shared>) {
             last_ocr = Instant::now();
             let ok = {
                 let st = shared.state.read();
-                st.session == SessionState::InGame && !st.relaunching
+                st.playing()
             };
             if ok
                 && shared.ocr.status().is_ok()
@@ -1378,7 +1387,7 @@ fn supervisor_thread(shared: Arc<Shared>) {
             // Only somebody in The Limbo gets the message.
             let ok = {
                 let st = shared.state.read();
-                st.session == SessionState::InGame && !st.relaunching && st.in_limbo
+                st.playing() && st.in_limbo
             };
             if ok
                 && shared.ocr.status().is_ok()
@@ -1460,7 +1469,7 @@ const ROLL_QUESTION: &str = "The game asks whether to equip or delete an aura yo
 fn roll_question_shown(shared: &Shared, cfg: &Config) -> Option<bool> {
     let idle = {
         let st = shared.state.read();
-        if st.session != SessionState::InGame || st.relaunching {
+        if !st.playing() {
             return None;
         }
         st.current_kind.is_none()
@@ -1839,12 +1848,12 @@ fn queue_planned(queue: &mut Vec<QueuedTask>, kind: TaskKind, seq: u64) {
     }
 }
 
-fn pop_task(queue: &mut Vec<QueuedTask>, manual_only: bool) -> Option<QueuedTask> {
+fn pop_task(queue: &mut Vec<QueuedTask>, can_run: impl Fn(&QueuedTask) -> bool) -> Option<QueuedTask> {
     let now = Instant::now();
     let idx = queue
         .iter()
         .enumerate()
-        .filter(|(_, t)| t.not_before.is_none_or(|nb| nb <= now) && (!manual_only || t.manual))
+        .filter(|(_, t)| t.not_before.is_none_or(|nb| nb <= now) && can_run(t))
         .max_by(|a, b| a.1.cmp(b.1))
         .map(|(i, _)| i)?;
     Some(queue.remove(idx))
@@ -1918,6 +1927,9 @@ fn execute(shared: &Arc<Shared>, task: &QueuedTask, fishing_state: &mut FishingS
     (moved, abort)
 }
 
+/// Tasks waited this long for Roblox to be in the game.
+const TASKS_WAIT_WARNING: Duration = Duration::from_secs(5 * 60);
+
 fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
     let mut queue: Vec<QueuedTask> = Vec::new();
     let mut sched = Scheduler::new();
@@ -1925,6 +1937,8 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
     let mut idle_dirty = true;
     let mut fish_fail_streak = 0u32;
     let mut planned = schedule::Progress::load();
+    // Since when tasks wait for Roblox to be in the game, and whether that was reported.
+    let mut waiting_since: Option<(Instant, bool)> = None;
     loop {
         while let Ok(t) = rx.try_recv() {
             if !queue.iter().any(|q| q.kind == t.kind) {
@@ -1940,14 +1954,16 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
                 fishing_state = FishingState::default();
                 idle_dirty = true;
                 queue.retain(|t| t.manual);
-                if let Some(t) = pop_task(&mut queue, true) {
+                if let Some(t) = pop_task(&mut queue, |t| t.manual) {
                     let _ = execute(&shared, &t, &mut fishing_state);
                     continue;
                 }
+                waiting_since = None;
                 shared.control.sleep(Duration::from_millis(300));
                 continue;
             }
             RunState::Paused => {
+                waiting_since = None;
                 shared.control.sleep(Duration::from_millis(300));
                 continue;
             }
@@ -1961,7 +1977,21 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
         for kind in sched.due_tasks(&cfg, shop_stuck) {
             queue_scheduled(&mut queue, kind);
         }
-        if let Some(t) = pop_task(&mut queue, false) {
+        let playing = shared.state.read().playing();
+        if playing || queue.is_empty() {
+            waiting_since = None;
+        } else if waiting_since.get_or_insert_with(|| (Instant::now(), false)).0.elapsed() >= TASKS_WAIT_WARNING
+            && let Some((_, told)) = waiting_since.as_mut()
+            && !std::mem::replace(told, true)
+        {
+            let text = format!("Roblox hasn't been in the game for a while. Tasks waiting for it: {}", queue.len());
+            shared.warn(&text);
+            // With it on, the watchdog reports what it does about it.
+            if cfg.webhook.status_messages && !cfg.relaunch.enabled {
+                shared.send_status("The macro is waiting", &text, STATUS_YELLOW, None);
+            }
+        }
+        if let Some(t) = pop_task(&mut queue, |t| t.can_run(playing)) {
             recompute_pending(&shared, &queue);
             let (moved, abort) = execute(&shared, &t, &mut fishing_state);
             if moved {
@@ -1991,17 +2021,16 @@ fn idle_step(
     idle_dirty: &mut bool,
     fails: &mut u32,
 ) {
-    let (session, in_limbo, relaunching, fishing_quest, biome) = {
+    let (playing, in_limbo, fishing_quest, biome) = {
         let st = shared.state.read();
         (
-            st.session,
+            st.playing(),
             st.in_limbo,
-            st.relaunching,
             st.active_quests.iter().any(|q| q.type_id == "fishing"),
             st.biome.as_ref().map(|(b, _)| b.clone()),
         )
     };
-    if session != SessionState::InGame || relaunching {
+    if !playing {
         shared.control.sleep(Duration::from_millis(500));
         return;
     }
@@ -2086,6 +2115,43 @@ pub fn run_hosts_helper(action: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tasks_wait_until_the_game_is_back() {
+        let task = |kind, manual, seq| QueuedTask { kind, manual, not_before: None, seq, reply: None };
+        let mut queue = vec![
+            task(TaskKind::FishingShop, false, 1),
+            task(TaskKind::UnequipAura, false, 2),
+            task(TaskKind::PressStart, false, 3),
+            task(TaskKind::QuestBoard, true, 4),
+        ];
+        let mut next = |playing| pop_task(&mut queue, |t| t.can_run(playing)).map(|t| t.kind);
+        assert_eq!(next(false), Some(TaskKind::PressStart));
+        // Run by hand: it has to say why it doesn't work.
+        assert_eq!(next(false), Some(TaskKind::QuestBoard));
+        assert_eq!(next(false), None);
+        assert_eq!(next(true), Some(TaskKind::UnequipAura));
+        assert_eq!(next(true), Some(TaskKind::FishingShop));
+        assert_eq!(next(true), None);
+    }
+
+    #[test]
+    fn when_tasks_can_be_done() {
+        let lost = |strength| Some(Lost { at: Utc::now(), strength, line: String::new() });
+        let mut st = SharedState { session: SessionState::InGame, ..Default::default() };
+        assert!(st.playing());
+        // Often nothing: the game goes on.
+        st.lost = lost(DisconnectStrength::Suspicion);
+        assert!(st.playing());
+        st.lost = lost(DisconnectStrength::Strong);
+        assert!(!st.playing());
+        st.lost = None;
+        st.relaunching = true;
+        assert!(!st.playing());
+        for session in [SessionState::Unknown, SessionState::Joining, SessionState::Menu] {
+            assert!(!SharedState { session, ..Default::default() }.playing());
+        }
+    }
 
     #[test]
     fn interrupted_crafting_is_due_again_right_away() {
