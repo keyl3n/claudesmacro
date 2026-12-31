@@ -461,21 +461,36 @@ pub fn window_from_contents(button: &str, points: &str) -> Option<Window> {
 /// Click through the conversation, pick the option that opens `want` ("Open"/"Shop", or the
 /// Jester's "Exchange"), and wait for that window's title. False when it can't be opened.
 fn open_window(ctx: &mut Ctx, m: &MerchantInfo, want: Window) -> Step<bool> {
-    let Some(buttons) = dialogue::wait_options(ctx, 24)? else {
-        ctx.warn(format!("{}'s dialogue options never showed up", m.name));
-        return Ok(false);
+    let wanted = match want {
+        Window::Shop => "Open",
+        Window::Exchanger => "Exchange",
     };
-    let labels = dialogue::option_labels(ctx, &buttons)?;
-    let wanted: &[&str] = match want {
-        Window::Shop => &["Open", "Shop"],
-        Window::Exchanger => &["Exchange"],
+    let mut pages = 1;
+    let (buttons, pick) = loop {
+        let Some(buttons) = dialogue::wait_options(ctx, 24)? else {
+            ctx.warn(format!("{}'s dialogue options never showed up", m.name));
+            return Ok(false);
+        };
+        let labels = dialogue::option_labels(ctx, &buttons)?;
+        match menu_choice(&labels, want) {
+            Choice::Pick(pick) => {
+                ctx.log(format!("{}: options {labels:?} -> {wanted}", m.name));
+                break (buttons, pick);
+            }
+            Choice::GoOn if pages < 4 => {
+                ctx.log(format!("{}: only {labels:?} to click, so the menu is still to come", m.name));
+                dialogue::click_option(ctx, buttons[0])?;
+                ctx.sleep_ms(600)?;
+                pages += 1;
+            }
+            _ => {
+                let shot = ctx.save_shot("merchant", "no-option");
+                ctx.warn(format!("{}: no '{wanted}' option among {labels:?}.{shot}", m.name));
+                dialogue::leave(ctx, m.name)?;
+                return Ok(false);
+            }
+        }
     };
-    let Some(pick) = merchant_option(&labels, want) else {
-        ctx.warn(format!("{}: no '{}' option among {labels:?}", m.name, wanted[0]));
-        dialogue::leave(ctx, m.name)?;
-        return Ok(false);
-    };
-    ctx.log(format!("{}: options {labels:?} -> {}", m.name, wanted[0]));
     dialogue::click_option(ctx, buttons[pick])?;
     let end = Instant::now() + Duration::from_secs(8);
     while Instant::now() < end {
@@ -492,12 +507,33 @@ fn open_window(ctx: &mut Ctx, m: &MerchantInfo, want: Window) -> Step<bool> {
     let shot = ctx.screenshot_png();
     let files = save_shots(&[(if want == Window::Shop { "no-shop" } else { "no-exchanger" }, &shot)]);
     ctx.log(format!(
-        "{}: picked '{}' but no {want:?} window was recognized ({seen}). Screenshot: {files}",
-        m.name, wanted[0]
+        "{}: picked '{wanted}' but no {want:?} window was recognized ({seen}). Screenshot: {files}",
+        m.name
     ));
     // The conversation may still be there (a misclick, more dialogue).
     dialogue::close_if_open(ctx, m.name)?;
     Ok(false)
+}
+
+/// What to click on a page of a merchant's conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Choice {
+    /// The option that opens the window.
+    Pick(usize),
+    /// The page's only button, which leads to the next page.
+    GoOn,
+    /// The menu is there, without the option.
+    Missing,
+}
+
+/// The menu has two options at least. A lone button is a "..." before it, or the text box still sliding in,
+/// whose sides look like one.
+fn menu_choice(labels: &[String], want: Window) -> Choice {
+    match merchant_option(labels, want) {
+        Some(i) => Choice::Pick(i),
+        None if labels.len() == 1 && dialogue::pick_option(labels, &["Leave"]).is_none() => Choice::GoOn,
+        None => Choice::Missing,
+    }
 }
 
 /// Which option opens `want`. Merchants always show Open first; the Jester shows Open, Exchange,
@@ -999,6 +1035,20 @@ mod tests {
         // Never "Who are you?" or Leave, whatever their place.
         assert_eq!(merchant_option(&l(&["Who ore you?", "Leave"]), Window::Shop), None);
         assert_eq!(merchant_option(&l(&["Open", "Who ore you?", "Leave", "x"]), Window::Exchanger), None);
+    }
+
+    /// The first label is what OCR read four times in December 2026, when the visit ended there.
+    #[test]
+    fn a_lone_button_leads_to_the_menu() {
+        let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for want in [Window::Shop, Window::Exchanger] {
+            assert_eq!(menu_choice(&l(&["Plover will outomoticollv reioinu•"]), want), Choice::GoOn);
+            assert_eq!(menu_choice(&l(&["..."]), want), Choice::GoOn);
+            assert_eq!(menu_choice(&l(&["rLeove"]), want), Choice::Missing);
+            assert_eq!(menu_choice(&l(&["Who ore you?", "Leave"]), want), Choice::Missing);
+        }
+        assert_eq!(menu_choice(&l(&["Open"]), Window::Shop), Choice::Pick(0));
+        assert_eq!(menu_choice(&l(&["Open", "Who ore you?", "Leave"]), Window::Shop), Choice::Pick(0));
     }
 
     #[test]
