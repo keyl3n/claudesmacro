@@ -127,7 +127,7 @@ pub fn run(ctx: &mut Ctx, codes: &[String]) -> Step {
         results.push(format!("{code}: {text}"));
         Ok(())
     });
-    if done != Err(Abort::Stopped) {
+    if !matches!(done, Err(Abort::Stopped | Abort::Rejoined)) {
         ctx.click_key(CLOSE)?;
         ctx.sleep_ms(400)?;
     }

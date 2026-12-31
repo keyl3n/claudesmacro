@@ -151,7 +151,7 @@ fn shoot(ctx: &mut Ctx, w: &Window, search: &str) -> Step {
         // Show what the window looked like when it went wrong.
         ctx.screenshot = ctx.screenshot_png();
     }
-    if matches!(r, Err(Abort::Stopped)) {
+    if matches!(r, Err(Abort::Stopped | Abort::Rejoined)) {
         return r;
     }
     if !search.is_empty() {

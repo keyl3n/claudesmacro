@@ -22,6 +22,8 @@ pub enum Abort {
     Stopped,
     /// A higher-priority task is waiting.
     Preempted,
+    /// The game joined a server again, so nothing is where the task left it.
+    Rejoined,
     Failed(String),
 }
 
@@ -30,6 +32,7 @@ impl std::fmt::Display for Abort {
         match self {
             Abort::Stopped => write!(f, "stopped"),
             Abort::Preempted => write!(f, "preempted by a higher-priority task"),
+            Abort::Rejoined => write!(f, "the game joined a server again in the middle of it"),
             Abort::Failed(m) => write!(f, "{m}"),
         }
     }
@@ -41,6 +44,11 @@ pub fn fail<T>(msg: impl Into<String>) -> Step<T> {
     Err(Abort::Failed(msg.into()))
 }
 
+/// Whether the game joined a server since a task started (see `Ctx::joins`).
+fn rejoined(at_start: Option<u32>, now: u32) -> bool {
+    at_start.is_some_and(|n| n != now)
+}
+
 pub struct Ctx {
     pub shared: Arc<Shared>,
     /// Config snapshot taken when the task started.
@@ -48,6 +56,8 @@ pub struct Ctx {
     epoch: u64,
     prio: u8,
     preemptible: bool,
+    /// How often the game had joined a server when the task started. `None`: the task gets it to join one.
+    joins: Option<u32>,
     critical: u32,
     /// Manual "Run now"/test tasks also run while the macro is stopped.
     pub manual: bool,
@@ -66,12 +76,14 @@ impl Ctx {
     pub fn new(shared: Arc<Shared>, prio: u8, preemptible: bool, manual: bool) -> Self {
         let cfg = shared.config.load_full();
         let epoch = shared.control.epoch();
+        let joins = Some(shared.state.read().joins);
         Self {
             shared,
             cfg,
             epoch,
             prio,
             preemptible,
+            joins,
             critical: 0,
             manual,
             win: None,
@@ -82,6 +94,12 @@ impl Ctx {
         }
     }
 
+    /// For the tasks that get Roblox into the game: a join doesn't end them.
+    pub fn joining(mut self) -> Self {
+        self.joins = None;
+        self
+    }
+
     fn epoch_ok(&self) -> Step {
         if self.shared.control.epoch() != self.epoch {
             return Err(Abort::Stopped);
@@ -89,7 +107,7 @@ impl Ctx {
         Ok(())
     }
 
-    /// Stop / pause / preemption check. Call between steps.
+    /// Stop / pause / rejoin / preemption check. Call between steps.
     pub fn checkpoint(&mut self) -> Step {
         self.epoch_ok()?;
         loop {
@@ -109,13 +127,16 @@ impl Ctx {
                 }
             }
         }
+        if rejoined(self.joins, self.shared.state.read().joins) {
+            return Err(Abort::Rejoined);
+        }
         if self.critical == 0 && self.preemptible && self.shared.control.pending() > self.prio {
             return Err(Abort::Preempted);
         }
         Ok(())
     }
 
-    /// Run `f` without preemption (Stop/Pause still apply).
+    /// Run `f` without preemption (Stop, Pause and a rejoin still apply).
     pub fn critical<T>(&mut self, f: impl FnOnce(&mut Self) -> Step<T>) -> Step<T> {
         self.critical += 1;
         let r = f(self);
@@ -358,5 +379,18 @@ impl Ctx {
     pub fn webhook_status(&mut self, title: &str, desc: &str, color: u32, screenshot: bool) {
         let png = if screenshot { self.screenshot_png() } else { None };
         self.shared.send_status(title, desc, color, png);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_join_ends_a_task() {
+        assert!(!rejoined(Some(2), 2));
+        assert!(rejoined(Some(2), 3));
+        // A relaunch, which waits for the join.
+        assert!(!rejoined(None, 3));
     }
 }

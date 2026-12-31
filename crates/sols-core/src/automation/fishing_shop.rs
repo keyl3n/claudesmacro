@@ -206,7 +206,7 @@ fn trip(ctx: &mut Ctx) -> Step {
     let result = sell_first(ctx).and_then(|()| buy_all(ctx, &cfg, &mut report));
     finish(ctx, &cfg, report);
     // Whatever happened, don't leave the window in front of the next task.
-    if !matches!(result, Err(Abort::Stopped)) {
+    if !matches!(result, Err(Abort::Stopped | Abort::Rejoined)) {
         ctx.critical(close)?;
     }
     result
@@ -663,8 +663,8 @@ fn buy_once(
         return Ok(Outcome::Skipped);
     }
     let pressed = confirm(ctx, item, left.min(affordable).min(MAX_PER_PURCHASE), points);
-    if matches!(pressed, Err(Abort::Stopped)) {
-        return Err(Abort::Stopped);
+    if let Err(e @ (Abort::Stopped | Abort::Rejoined)) = pressed {
+        return Err(e);
     }
     close_confirm(ctx)?;
     let (n, reacted) = match pressed? {

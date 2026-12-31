@@ -988,10 +988,11 @@ fn log_thread(shared: Arc<Shared>, tx: Sender<(GameEvent, Option<Vec<u8>>)>) {
         let mut changed = false;
         for line in &batch.lines {
             let Some(fact) = parse_line(line, ids) else { continue };
-            count_starts(&shared, &fact);
             let at = line_timestamp(line).unwrap_or_else(Utc::now);
-            let events = interp.feed(fact, at);
+            let events = interp.feed(fact.clone(), at);
             sync_state(&shared, &interp);
+            // Last: a task that a join ends must find the session as it is now.
+            count_starts(&shared, &fact);
             changed |= !events.is_empty();
             for ev in events {
                 let _ = tx.send((ev, None));
@@ -1878,6 +1879,9 @@ fn execute(shared: &Arc<Shared>, task: &QueuedTask, fishing_state: &mut FishingS
         let _ = tx.send(TaskUpdate::Started);
     }
     let mut ctx = Ctx::new(shared.clone(), task.prio(), task.kind.preemptible(), task.manual);
+    if task.kind.enters_game() {
+        ctx = ctx.joining();
+    }
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| tasks::run(&mut ctx, &task.kind)));
     input::release_all();
     let moved = ctx.moved || task.kind.moves_character();
@@ -1894,6 +1898,12 @@ fn execute(shared: &Arc<Shared>, task: &QueuedTask, fishing_state: &mut FishingS
             match &e {
                 Abort::Stopped => shared.info(format!("{label}: stopped")),
                 Abort::Preempted => shared.info(format!("{label}: paused for a higher-priority task")),
+                Abort::Rejoined => {
+                    shared.warn(format!("{label}: given up, because {e}"));
+                    if task.manual {
+                        shared.notice(format!("{label}: given up, because {e}"));
+                    }
+                }
                 Abort::Failed(m) => {
                     shared.warn(format!("{label} failed: {m}"));
                     if task.manual {
@@ -2004,6 +2014,15 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
                     queue.push(t);
                     continue;
                 }
+            }
+            if let Some(Abort::Rejoined) = abort
+                && !t.manual
+            {
+                sched.retry_soon(&t.kind);
+                if t.kind.again_after_rejoin() {
+                    queue.push(t);
+                }
+                continue;
             }
             if abort.is_none() && matches!(t.kind, TaskKind::Relaunch { .. } | TaskKind::PressStart) {
                 sched.joined();
@@ -2151,6 +2170,26 @@ mod tests {
         for session in [SessionState::Unknown, SessionState::Joining, SessionState::Menu] {
             assert!(!SharedState { session, ..Default::default() }.playing());
         }
+    }
+
+    #[test]
+    fn a_rejoin_brings_a_task_back_once() {
+        // The interval brings these back, so they mustn't be queued on top of that.
+        for kind in [
+            TaskKind::Dailies,
+            TaskKind::QuestBoard,
+            TaskKind::FishingShop,
+            TaskKind::MemoryMatch,
+            TaskKind::CraftDue { jobs: vec![("Rage Potion".into(), 0)] },
+            TaskKind::IntervalItem { item: "Lucky Potion".into(), nth: 0 },
+        ] {
+            let mut sched = Scheduler::new();
+            sched.retry_soon(&kind);
+            assert!(!sched.due.is_empty() && !kind.again_after_rejoin(), "{kind:?}");
+        }
+        assert!(TaskKind::MerchantVisit { merchant: "Mari".into(), arrived_at: 0 }.again_after_rejoin());
+        // It may have been used.
+        assert!(!TaskKind::UseItem { item: "Heavenly Potion".into(), amount: 1 }.again_after_rejoin());
     }
 
     #[test]

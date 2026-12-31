@@ -263,6 +263,21 @@ impl TaskKind {
         matches!(self, TaskKind::Relaunch { .. } | TaskKind::PressStart)
     }
 
+    /// Runs again if the game rejoined in the middle of it. The scheduler brings the interval tasks back itself (see
+    /// `Scheduler::retry_soon`). Tasks that use an item or a code aren't in the list, because it may be used already.
+    pub fn again_after_rejoin(&self) -> bool {
+        matches!(
+            self,
+            TaskKind::UnequipAura
+                | TaskKind::MerchantVisit { .. }
+                | TaskKind::Resonance { .. }
+                | TaskKind::Delivery { .. }
+                | TaskKind::DailyQuest { .. }
+                | TaskKind::Crafting
+                | TaskKind::Workshop
+        )
+    }
+
     /// Whether an NPC conversation or a fishing result window left open would be in this task's way.
     fn needs_clear_screen(&self) -> bool {
         !matches!(

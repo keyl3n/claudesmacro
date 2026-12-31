@@ -194,7 +194,7 @@ pub fn visit(ctx: &mut Ctx, detected: &str, arrived_at: i64) -> Step {
     let result = trade(ctx, m, &ab, &mut report);
     // Whatever happened, don't leave the conversation or a window open: they swallow the clicks
     // and keys of every task after this one.
-    if !matches!(result, Err(Abort::Stopped)) {
+    if !matches!(result, Err(Abort::Stopped | Abort::Rejoined)) {
         close_leftover_window(ctx)?;
         dialogue::close_if_open(ctx, m.name)?;
     }
