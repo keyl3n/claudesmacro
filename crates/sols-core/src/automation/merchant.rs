@@ -49,8 +49,12 @@ const NAME_READS: [OcrOptions; 4] = [
 ];
 /// "Stock Left: 3" is green.
 const STOCK: OcrOptions = OcrOptions { scale: 3, color_mask: Some(([150, 255, 140], 70)) };
+const STOCK_READS: [OcrOptions; 3] =
+    [STOCK, OcrOptions { scale: 4, ..STOCK }, OcrOptions { scale: 3, color_mask: None }];
 /// "x18 Points in Total" (purple) and button labels (green, white, red): plain autocontrast.
 const PLAIN: OcrOptions = OcrOptions { scale: 2, color_mask: None };
+const PRICE_READS: [OcrOptions; 4] = [WHITE, PLAIN, OcrOptions { scale: 3, ..WHITE }, OcrOptions { scale: 3, ..PLAIN }];
+const POINTS_READS: [OcrOptions; 3] = [PLAIN, OcrOptions { scale: 3, ..PLAIN }, OcrOptions { scale: 4, ..PLAIN }];
 
 /// Mouse pixels that bring the camera from looking straight down to about level, at camera
 /// sensitivity 1 (about half a degree per pixel).
@@ -575,19 +579,47 @@ fn read_title(ctx: &mut Ctx, names: &[&'static str]) -> Step<(String, Vec<&'stat
     Ok((first.unwrap_or_default(), Vec::new()))
 }
 
-fn read_price(ctx: &mut Ctx) -> Step<Option<(u64, Option<Currency>)>> {
-    let r = ctx.region("merchant_purchase_button")?;
-    Ok(merchants::parse_price(&ctx.ocr_rect(r, WHITE)?))
+/// The price on the Purchase button. `fits`: whether it's an amount that can be right.
+fn read_price(ctx: &mut Ctx, fits: impl Fn(u64) -> bool) -> Step<Option<(u64, Option<Currency>)>> {
+    read_until(ctx, "merchant_purchase_button", &PRICE_READS, merchants::parse_price, |p| fits(p.0))
 }
 
-fn read_points(ctx: &mut Ctx) -> Step<Option<u64>> {
-    let r = ctx.region("jester_exchange_points_region")?;
-    Ok(merchants::first_number(&ctx.ocr_rect(r, PLAIN)?))
+/// The points in the Item Exchanger. `fits`: whether it's a number that can be right.
+fn read_points(ctx: &mut Ctx, fits: impl Fn(u64) -> bool) -> Step<Option<u64>> {
+    read_until(ctx, "jester_exchange_points_region", &POINTS_READS, merchants::first_number, |n| fits(*n))
 }
 
-fn read_stock(ctx: &mut Ctx) -> Option<u32> {
-    let r = ctx.region("merchant_stock_region").ok()?;
-    merchants::parse_stock(&ctx.ocr_rect(r, STOCK).ok()?)
+fn read_stock(ctx: &mut Ctx) -> Step<Option<u32>> {
+    if !ctx.has_key("merchant_stock_region") {
+        return Ok(None);
+    }
+    read_until(ctx, "merchant_stock_region", &STOCK_READS, merchants::parse_stock, |_| true)
+}
+
+/// Read a number in a calibrated area with one OCR setting after the other until it's one that can be right:
+/// OCR can miss a price or its first digit with one setting and read it with the next. Without such a number
+/// it's the first one that was read.
+fn read_until<T>(
+    ctx: &mut Ctx,
+    key: &str,
+    reads: &[OcrOptions],
+    parse: impl Fn(&str) -> Option<T>,
+    fits: impl Fn(&T) -> bool,
+) -> Step<Option<T>> {
+    let r = ctx.region(key)?;
+    let mut first = None;
+    for (i, &opts) in reads.iter().enumerate() {
+        if i > 0 {
+            ctx.sleep_ms(150)?;
+        }
+        if let Some(n) = parse(&ctx.ocr_rect(r, opts)?) {
+            if fits(&n) {
+                return Ok(Some(n));
+            }
+            first.get_or_insert(n);
+        }
+    }
+    Ok(first)
 }
 
 /// Type `n` into the amount box, then click the item name (only a label) so the box lets go and
@@ -701,17 +733,15 @@ fn buy_one(
 ) -> Step<bool> {
     // The price of one tells the item apart from a misread name (e.g. Lucky Potion vs. L).
     set_amount(ctx, 1)?;
-    let Some((unit, currency)) = read_price(ctx)? else {
-        ctx.warn(format!("{}: couldn't read the price of '{title}'; not buying it", m.name));
+    let known: Vec<&ShopItem> = cands.iter().filter_map(|c| merchants::shop_item(m.name, c)).collect();
+    let Some((unit, currency)) = read_price(ctx, |n| known.iter().any(|i| i.price == n))? else {
+        let shot = ctx.save_shot("merchant", "price");
+        ctx.warn(format!("{}: couldn't read the price of '{title}'; not buying it.{shot}", m.name));
         return Ok(false);
     };
-    let known = cands.iter().filter_map(|c| merchants::shop_item(m.name, c));
-    let Some(item) = by_price(known, unit, currency) else {
-        let expected: Vec<String> = cands
-            .iter()
-            .filter_map(|c| merchants::shop_item(m.name, c))
-            .map(|i| format!("{} {}", i.name, i.currency.amount(i.price)))
-            .collect();
+    let Some(item) = by_price(known.iter().copied(), unit, currency) else {
+        let expected: Vec<String> =
+            known.iter().map(|i| format!("{} {}", i.name, i.currency.amount(i.price))).collect();
         ctx.warn(format!(
             "{}: '{title}' costs {} here, which doesn't match {} (from the wiki); not buying it. The game may have \
              changed the price",
@@ -725,7 +755,7 @@ fn buy_one(
         ctx.log(format!("{} has {}: not ticked", m.name, item.name));
         return Ok(false);
     };
-    let stock = read_stock(ctx);
+    let stock = read_stock(ctx)?;
     if stock == Some(0) {
         ctx.log(format!("{} has {}, but it's sold out", m.name, item.name));
         return Ok(false);
@@ -734,11 +764,13 @@ fn buy_one(
     let units = if rule.amount == 0 && ctx.has_key("merchant_set_max_button") {
         ctx.click_key("merchant_set_max_button")?;
         ctx.sleep_ms(400)?;
-        match read_price(ctx)? {
-            Some((total, _)) if total >= unit && total.is_multiple_of(unit) => total / unit,
+        let whole = |total: u64| total >= unit && total.is_multiple_of(unit);
+        match read_price(ctx, whole)? {
+            Some((total, _)) if whole(total) => total / unit,
             other => {
+                let shot = ctx.save_shot("merchant", "price");
                 ctx.warn(format!(
-                    "{}: after Set to Max the price reads {:?}, which isn't a whole number of {}; not buying",
+                    "{}: after Set to Max the price reads {:?}, which isn't a whole number of {}; not buying.{shot}",
                     m.name,
                     other.map(|p| p.0),
                     item.name
@@ -762,7 +794,7 @@ fn buy_one(
     }
     if !(rule.amount == 0 && ctx.has_key("merchant_set_max_button")) && units > 1 {
         set_amount(ctx, units)?;
-        match read_price(ctx)? {
+        match read_price(ctx, |total| total == units * unit)? {
             Some((total, _)) if total == units * unit => {}
             other => {
                 ctx.warn(format!(
@@ -793,7 +825,7 @@ fn buy_one(
             let names: Vec<&'static str> = m.shop.iter().map(|i| i.name).collect();
             if shows_other_item(ctx, item.name, &names)? {
                 bought = Some(units);
-            } else if let Some(now) = read_stock(ctx) {
+            } else if let Some(now) = read_stock(ctx)? {
                 last_stock = Some(now);
                 if now < before {
                     bought = Some((before - now) as u64);
@@ -846,7 +878,8 @@ fn exchange_items(ctx: &mut Ctx, ab: &AutoBuyConfig, report: &mut Report) -> Ste
 fn owned(ctx: &mut Ctx, per: u64) -> Step<Option<u64>> {
     ctx.click_key("jester_exchange_set_max_button")?;
     ctx.sleep_ms(400)?;
-    Ok(read_points(ctx)?.filter(|total| total.is_multiple_of(per)).map(|total| total / per))
+    let whole = |total: u64| total.is_multiple_of(per);
+    Ok(read_points(ctx, whole)?.filter(|total| whole(*total)).map(|total| total / per))
 }
 
 fn exchange_one(
@@ -857,21 +890,15 @@ fn exchange_one(
     report: &mut Report,
 ) -> Step<bool> {
     set_amount(ctx, 1)?;
-    let Some(per) = read_points(ctx)? else {
+    let known: Vec<&ExchangeItem> = cands.iter().filter_map(|c| merchants::exchange_item(c)).collect();
+    let Some(per) = read_points(ctx, |n| known.iter().any(|i| i.points == n))? else {
         ctx.warn(format!("Item Exchanger: couldn't read the points for '{title}'; not exchanging it"));
         return Ok(false);
     };
-    let Some(item): Option<&ExchangeItem> =
-        cands.iter().filter_map(|c| merchants::exchange_item(c)).find(|i| i.points == per)
-    else {
+    let Some(item) = known.iter().copied().find(|i| i.points == per) else {
         ctx.warn(format!(
             "Item Exchanger: '{title}' gives {per} points each, which doesn't match the wiki's {}; not exchanging it",
-            cands
-                .iter()
-                .filter_map(|c| merchants::exchange_item(c))
-                .map(|i| format!("{} {}", i.name, i.points))
-                .collect::<Vec<_>>()
-                .join(" / ")
+            known.iter().map(|i| format!("{} {}", i.name, i.points)).collect::<Vec<_>>().join(" / ")
         ));
         return Ok(false);
     };
@@ -887,7 +914,7 @@ fn exchange_one(
     let units = have - rule.keep as u64;
     if units != have {
         set_amount(ctx, units)?;
-        if read_points(ctx)? != Some(units * per) {
+        if read_points(ctx, |n| n == units * per)? != Some(units * per) {
             ctx.warn(format!(
                 "Item Exchanger: typed {units} {} but the points didn't follow; not exchanging",
                 item.name
@@ -1030,11 +1057,14 @@ mod tests {
         let title = read(&shop, "merchant_item_name_region", WHITE);
         let names: Vec<&str> = merchants::MARI_SHOP.iter().map(|i| i.name).collect();
         assert_eq!(merchants::match_names(&title, &names)[0], "Fortune Spoid II");
-        assert_eq!(merchants::parse_stock(&read(&shop, "merchant_stock_region", STOCK)), Some(3));
-        assert_eq!(
-            merchants::parse_price(&read(&shop, "merchant_purchase_button", WHITE)),
-            Some((6000, Some(Currency::Coins)))
-        );
+        // Every setting that's tried has to be able to read them.
+        for opts in STOCK_READS {
+            assert_eq!(merchants::parse_stock(&read(&shop, "merchant_stock_region", opts)), Some(3), "{opts:?}");
+        }
+        for opts in PRICE_READS {
+            let price = merchants::parse_price(&read(&shop, "merchant_purchase_button", opts));
+            assert_eq!(price, Some((6000, Some(Currency::Coins))), "{opts:?}");
+        }
         let row = dlg.crop(preset("npc_dialogue_options_region")).unwrap();
         let buttons = dialogue::option_buttons(&row);
         let labels: Vec<String> = buttons
