@@ -555,9 +555,24 @@ fn click_tab(ctx: &mut Ctx, slot: i32) -> Step {
     ctx.sleep_ms(350)
 }
 
-fn read_title(ctx: &mut Ctx) -> Step<String> {
+/// The item name the window shows, and which of `names` it can be.
+fn read_title(ctx: &mut Ctx, names: &[&'static str]) -> Step<(String, Vec<&'static str>)> {
     let r = ctx.region("merchant_item_name_region")?;
-    Ok(ctx.ocr_rect(r, WHITE)?.replace('\n', " ").trim().to_string())
+    let mut first = None;
+    // The same reads as for the NPC's name: what one of them gets wrong, another one may not.
+    for opts in NAME_READS {
+        let title = ctx.ocr_rect(r, opts)?.replace('\n', " ").trim().to_string();
+        let found = merchants::find_names(&title, names);
+        if !found.is_empty() {
+            return Ok((title, found));
+        }
+        let empty = title.is_empty();
+        first.get_or_insert(title);
+        if empty {
+            break; // an empty slot
+        }
+    }
+    Ok((first.unwrap_or_default(), Vec::new()))
 }
 
 fn read_price(ctx: &mut Ctx) -> Step<Option<(u64, Option<Currency>)>> {
@@ -621,12 +636,11 @@ fn walk_items(
             clicks += 1;
             click_tab(ctx, slot)?;
             slot += 1;
-            let title = read_title(ctx)?;
+            let (title, cands) = read_title(ctx, names)?;
             if title.is_empty() || title == last_title {
                 continue; // an empty slot, or the click didn't change the item
             }
             last_title = title.clone();
-            let cands = merchants::match_names(&title, names);
             if cands.is_empty() {
                 ctx.log(format!("Merchant window: '{title}' isn't in the item list; skipping it"));
                 continue;
@@ -651,11 +665,11 @@ fn walk_items(
 /// Does the window show another item from `names` than `item` now (`item` sold out / was all
 /// exchanged and left the row)? An unreadable name doesn't count.
 fn shows_other_item(ctx: &mut Ctx, item: &str, names: &[&'static str]) -> Step<bool> {
-    let found = merchants::match_names(&read_title(ctx)?, names);
+    let (_, found) = read_title(ctx, names)?;
     Ok(!found.is_empty() && !found.contains(&item))
 }
 
-/// The candidate (see [`merchants::match_names`]) whose catalog price is what the window shows
+/// The candidate (see [`merchants::find_names`]) whose catalog price is what the window shows
 /// for one.
 fn by_price<'a>(
     items: impl Iterator<Item = &'a ShopItem>,

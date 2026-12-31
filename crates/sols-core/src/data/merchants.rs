@@ -302,6 +302,50 @@ pub fn match_names(title: &str, names: &[&'static str]) -> Vec<&'static str> {
     found.into_iter().map(|(_, n)| n).collect()
 }
 
+/// Like [`match_names`], but also finds the item when a word was misread so badly that no word-by-word compare
+/// recognizes it ("5pee[I Potion", "Rune nf Galaxy"): the name that's the most like the whole title, if none
+/// of the others comes close.
+pub fn find_names(title: &str, names: &[&'static str]) -> Vec<&'static str> {
+    let found = match_names(title, names);
+    if found.is_empty() { closest_name(title, names).into_iter().collect() } else { found }
+}
+
+/// The 34 titles that the macro had skipped by December 2026 scored 0.64 to 0.94 for the right item, at least
+/// 0.16 more than for any other one.
+const MIN_LIKENESS: f64 = 0.6;
+const MIN_LIKENESS_LEAD: f64 = 0.12;
+
+fn closest_name(title: &str, names: &[&'static str]) -> Option<&'static str> {
+    // The ending says which size or number it is, so it has to be exactly right.
+    let ending = |w: &str| numeral_like(w).then(|| w.replace(['l', '1', '|', '!'], "i"));
+    let split = |words: &[&str]| -> (String, String) {
+        let mut words: Vec<String> = words.iter().map(|w| w.to_lowercase().replace('a', "o")).collect();
+        let end = words.last().filter(|_| words.len() > 1).and_then(|w| ending(w));
+        if end.is_some() {
+            words.pop();
+        }
+        (words.concat(), end.unwrap_or_default())
+    };
+    let words: Vec<&str> = title.split_whitespace().collect();
+    // Without the rarity and the "|" before it, which can be an "I" by now.
+    let name = match words.as_slice() {
+        [name @ .., sep, _] if !name.is_empty() && matches!(*sep, "|" | "I" | "l" | "1") => name,
+        [name @ .., last] if !name.is_empty() && is_rarity(&last.to_lowercase().replace('a', "o")) => name,
+        all => all,
+    };
+    let (body, end) = split(name);
+    let mut likeness: Vec<(f64, &'static str)> = names
+        .iter()
+        .map(|n| (split(&n.split_whitespace().collect::<Vec<_>>()), *n))
+        .filter(|((_, e), _)| *e == end)
+        .map(|((b, _), n)| (strsim::normalized_levenshtein(&b, &body), n))
+        .collect();
+    likeness.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let (best, name) = *likeness.first()?;
+    let next = likeness.get(1).map_or(0.0, |l| l.0);
+    (best >= MIN_LIKENESS && best - next >= MIN_LIKENESS_LEAD).then_some(name)
+}
+
 /// Which merchant an NPC name read from the dialogue box is ("Mori" -> Mari).
 pub fn merchant_from_name(text: &str) -> Option<&'static MerchantInfo> {
     let norm = |s: &str| -> String {
@@ -424,12 +468,71 @@ mod tests {
         assert!(match_names("Fortune", &mari).is_empty());
     }
 
+    /// Titles as OCR read them in the live game, which used to be skipped.
+    #[test]
+    fn badly_misread_titles_find_their_item() {
+        let mari = names(MARI_SHOP);
+        for (title, item) in [
+            ("5pee[I Potinn I Common", "Speed Potion"),
+            ("5pee[I Potion I Common", "Speed Potion"),
+            ("5pee[I Potion I Uncommon", "Speed Potion"),
+            ("5pee[I Potion I Uncornnujn", "Speed Potion"),
+            ("5pee[l Potion I Uncornnujn", "Speed Potion"),
+            ("Speed Pntinn I Uncommon", "Speed Potion"),
+            ("Speerl Potion I Common", "Speed Potion"),
+            ("Speerl Potion I Uncommon", "Speed Potion"),
+            ("Speerl Potion I Uncornnujn", "Speed Potion"),
+            ("5pee[I Potion L I Rare", "Speed Potion L"),
+            ("Speed Pntinn L I Rare", "Speed Potion L"),
+            ("Speed Pntinn L I Rore", "Speed Potion L"),
+            ("Speerl Pntinn L I Rare", "Speed Potion L"),
+            ("Speerl Potion L I Rare", "Speed Potion L"),
+            ("5pee[I Potion XL I Rare", "Speed Potion XL"),
+            ("Speed Pntinn XL I Rare", "Speed Potion XL"),
+            ("Speerl Potion XL I Rare", "Speed Potion XL"),
+            ("Fortune Gpnid I I Rare", "Fortune Spoid I"),
+            ("Fortune Gpnid I I Uncommon", "Fortune Spoid I"),
+            ("Fortune Gpnid II I Epic", "Fortune Spoid II"),
+            ("Fortune Gpnid II I Rare", "Fortune Spoid II"),
+            ("For tune Gpoid II I Rare", "Fortune Spoid II"),
+            ("Fortune Gpnid III I Epic", "Fortune Spoid III"),
+        ] {
+            assert_eq!(find_names(title, &mari), [item], "{title}");
+        }
+        let jester = names(JESTER_SHOP);
+        for (title, item) in [
+            ("Speerl Potion I Common", "Speed Potion"),
+            ("Merchant Trncl<er I Epic", "Merchant Tracker"),
+            ("Random Potion 5ncI< I Epic", "Random Potion Sack"),
+            ("Rundnm Potion 5ncI< I Epic", "Random Potion Sack"),
+            ("Rune nf Everything I Legendary", "Rune of Everything"),
+            ("Rune nf Everything I Leoen[lary", "Rune of Everything"),
+            ("Rune nf Everything I Leoenclary", "Rune of Everything"),
+            ("Rune nf Frost I Common", "Rune of Frost"),
+            ("Rune nf Galaxy I Rore", "Rune of Galaxy"),
+            ("Rune nf Hell I Rare", "Rune of Hell"),
+            ("Rune nf Nothing I Epic", "Rune of Nothing"),
+            ("Rune nf Wind I Conuuon", "Rune of Wind"),
+        ] {
+            assert_eq!(find_names(title, &jester), [item], "{title}");
+        }
+        // Another size, another item, or nothing to go by.
+        assert!(find_names("5pee[I Potion II I Rare", &mari).is_empty());
+        assert!(find_names("Something else | Epic", &mari).is_empty());
+        assert!(find_names("Set to Max", &mari).is_empty());
+        assert!(find_names("Rune nf I Rare", &jester).is_empty());
+        assert!(find_names("I Rare", &jester).is_empty());
+        assert!(find_names("", &jester).is_empty());
+    }
+
     #[test]
     fn catalog_names_stay_distinct_when_read_with_the_game_font() {
         for list in [MARI_SHOP, JESTER_SHOP, RIN_SHOP] {
             let all = names(list);
             for n in &all {
                 assert_eq!(match_names(n, &all)[0], *n, "{n}");
+                let alike = closest_name(&format!("{n} | Rare"), &all);
+                assert!(alike.is_none_or(|a| a == *n), "{n} passes for {alike:?}");
             }
         }
         let ex: Vec<&str> = JESTER_EXCHANGE.iter().map(|i| i.name).collect();
