@@ -1141,6 +1141,10 @@ fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
             shared.state.write().last_disconnect = Some((Instant::now(), DisconnectStrength::Strong, line));
         }
         GameEvent::Merchant { merchant, at, source } => {
+            // Before anything else: an arrival that doesn't count must not hide the one from the chosen source.
+            if !cfg.merchants.source.accepts(source) {
+                return;
+            }
             {
                 let mut seen = shared.merchant_seen.lock();
                 let repeat = Duration::from_secs(cfg.merchants.repeat_after_s as u64);
@@ -1157,14 +1161,6 @@ fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
             }
             shared.state.write().last_merchant = Some((merchant.clone(), Local::now()));
             if !running || !cfg.merchants.detect() {
-                return;
-            }
-            let source_ok = match cfg.merchants.source {
-                CfgMerchantSource::Both => true,
-                CfgMerchantSource::Logs => source == MerchantSource::Logs,
-                CfgMerchantSource::ChatOcr => source == MerchantSource::ChatOcr,
-            };
-            if !source_ok {
                 return;
             }
             let ab = &cfg.merchants.auto_buy;
