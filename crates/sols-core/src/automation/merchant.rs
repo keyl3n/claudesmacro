@@ -147,7 +147,13 @@ pub fn visit(ctx: &mut Ctx, detected: &str, arrived_at: i64) -> Step {
     ctx.status(format!("Merchant visit: getting ready ({who})"));
     get_ready(ctx)?;
     ctx.status(format!("Merchant visit: using the {TELEPORTER}"));
-    if !ui::use_item_checked(ctx, TELEPORTER, 1, true)? {
+    let mut teleported = ui::use_item_checked(ctx, TELEPORTER, 1, true)?;
+    if !teleported {
+        // The merchant is gone in 3 minutes, so one bad look at the inventory shouldn't be the end of it.
+        ctx.log(format!("The {TELEPORTER} wasn't found; looking once more"));
+        teleported = ui::use_item_checked(ctx, TELEPORTER, 1, true)?;
+    }
+    if !teleported {
         let why = format!("No {TELEPORTER} in the inventory, so no visit to {who}");
         ctx.log(format!("{why}; carrying on"));
         post_no_purchase(ctx, &ab, who, &why, None);
