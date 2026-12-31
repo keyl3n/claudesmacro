@@ -224,6 +224,18 @@ pub enum MerchantSource {
     Both,
 }
 
+impl MerchantSource {
+    /// Whether arrivals noticed that way count.
+    pub fn accepts(self, seen_in: crate::events::MerchantSource) -> bool {
+        use crate::events::MerchantSource as Seen;
+        match self {
+            Self::Both => true,
+            Self::Logs => seen_in == Seen::Logs,
+            Self::ChatOcr => seen_in == Seen::ChatOcr,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct MerchantRule {
@@ -1531,6 +1543,15 @@ mod tests {
         let mut again: Config = serde_json::from_str(&json).unwrap();
         again.normalize();
         assert_eq!(again, cfg);
+    }
+
+    #[test]
+    fn merchants_count_only_from_the_chosen_source() {
+        use crate::events::MerchantSource as Seen;
+        let accepted = |s: MerchantSource| [Seen::Logs, Seen::ChatOcr].map(|seen| s.accepts(seen));
+        assert_eq!(accepted(MerchantSource::Logs), [true, false]);
+        assert_eq!(accepted(MerchantSource::ChatOcr), [false, true]);
+        assert_eq!(accepted(MerchantSource::Both), [true, true]);
     }
 
     #[test]
