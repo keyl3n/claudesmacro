@@ -17,7 +17,6 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::CraftJob;
 use crate::config::calibration::Rect;
 use crate::data::daily_quests::{self, DailyAction, DailyWork};
 use crate::discord::messages::{STATUS_GREY, STATUS_RED};
@@ -457,10 +456,7 @@ pub fn work(ctx: &mut Ctx, quest: &str) -> Step {
                 Err(e) => Err(e),
             }
         }
-        DailyWork::Craft { potion } => crafting::craft(
-            ctx,
-            vec![CraftJob { enabled: true, potion: potion.clone(), cycles: 1, ..CraftJob::default() }],
-        ),
+        DailyWork::Craft { potion } => crafting::craft_once(ctx, potion),
         DailyWork::Fish { count } => fish(ctx, quest, *count, &mut st),
         DailyWork::Obby { count } => obby(ctx, quest, *count, &mut st),
     };
