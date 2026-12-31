@@ -26,7 +26,7 @@ use crate::platform::{fuzzy, input};
 use crate::tracking::stats::Stat;
 
 use super::ctx::{Abort, Ctx, Step, fail};
-use super::{dialogue, fishing, ui};
+use super::{dialogue, fishing, storage_upgrade, ui};
 
 pub const TELEPORTER: &str = "Merchant Teleporter";
 
@@ -784,6 +784,12 @@ fn buy_items(ctx: &mut Ctx, m: &'static MerchantInfo, ab: &AutoBuyConfig, report
     })
 }
 
+/// Why the price can't be paid, if that's certain. `have`: what you have of its currency (`None`: unknown).
+fn too_expensive(item: &ShopItem, price: u64, have: Option<u64>) -> Option<String> {
+    let have = have.filter(|have| *have < price)?;
+    Some(format!("it costs {} and you have {}", item.currency.amount(price), crate::util::group_thousands(have)))
+}
+
 /// Buy the item the shop shows (one of `cands`). Returns whether something was bought.
 fn buy_one(
     ctx: &mut Ctx,
@@ -869,6 +875,12 @@ fn buy_one(
                 return Ok(false);
             }
         }
+    }
+    // Void Coins aren't shown anywhere, and the Points have no place on the Calibration page.
+    let have = if item.currency == Currency::Coins { storage_upgrade::your_coins(ctx)? } else { None };
+    if let Some(why) = too_expensive(item, units * unit, have) {
+        ctx.log(format!("{}: not buying {units}x {}: {why}", m.name, item.name));
+        return Ok(false);
     }
     ctx.status(format!("Buying {units}x {} from {}", item.name, m.name));
     ctx.click_key_center("merchant_purchase_button")?;
@@ -1061,6 +1073,18 @@ mod tests {
         // Never "Who are you?" or Leave, whatever their place.
         assert_eq!(merchant_option(&l(&["Who ore you?", "Leave"]), Window::Shop), None);
         assert_eq!(merchant_option(&l(&["Open", "Who ore you?", "Leave", "x"]), Window::Exchanger), None);
+    }
+
+    #[test]
+    fn unaffordable_items_are_left_alone() {
+        let item = merchants::shop_item("Mari", "Void Coin").unwrap();
+        assert_eq!(
+            too_expensive(item, 500_000, Some(295_992)).as_deref(),
+            Some("it costs 500,000 Coins and you have 295,992")
+        );
+        assert_eq!(too_expensive(item, 500_000, Some(500_000)), None);
+        // Without knowing, it's worth a try.
+        assert_eq!(too_expensive(item, 500_000, None), None);
     }
 
     /// The first label is what OCR read four times in December 2026, when the visit ended there.
