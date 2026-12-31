@@ -931,6 +931,14 @@ fn sync_state(shared: &Shared, interp: &LogInterpreter) {
     st.job_id = interp.job_id().map(str::to_string);
 }
 
+fn count_starts(shared: &Shared, fact: &LogFact) {
+    match fact {
+        LogFact::ClientStarted => shared.state.write().client_starts += 1,
+        LogFact::Joining { .. } => shared.state.write().joins += 1,
+        _ => {}
+    }
+}
+
 fn log_thread(shared: Arc<Shared>, tx: Sender<(GameEvent, Option<Vec<u8>>)>) {
     let mut tailer = LogTailer::new(logs_dir());
     let mut interp = LogInterpreter::new(shared.config.load().auras.seed_window_s);
@@ -951,6 +959,8 @@ fn log_thread(shared: Arc<Shared>, tx: Sender<(GameEvent, Option<Vec<u8>>)>) {
         if !batch.backlog.is_empty() {
             for line in &batch.backlog {
                 if let Some(fact) = parse_line(line, ids) {
+                    // The first log on this PC can be of a client that a relaunch just started.
+                    count_starts(&shared, &fact);
                     let at = line_timestamp(line).unwrap_or_else(Utc::now);
                     let _ = interp.feed(fact, at);
                 }
@@ -970,11 +980,7 @@ fn log_thread(shared: Arc<Shared>, tx: Sender<(GameEvent, Option<Vec<u8>>)>) {
         let mut changed = false;
         for line in &batch.lines {
             let Some(fact) = parse_line(line, ids) else { continue };
-            match fact {
-                LogFact::ClientStarted => shared.state.write().client_starts += 1,
-                LogFact::Joining { .. } => shared.state.write().joins += 1,
-                _ => {}
-            }
+            count_starts(&shared, &fact);
             let at = line_timestamp(line).unwrap_or_else(Utc::now);
             let events = interp.feed(fact, at);
             sync_state(&shared, &interp);
