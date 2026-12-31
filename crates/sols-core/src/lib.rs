@@ -9,6 +9,7 @@
 //!   Windows, Linux (X11 and Wayland, for the Sober client) and macOS.
 //! - [`automation`]: in-game action flows and the task scheduler.
 //! - [`tracking`]: persistent statistics.
+//! - [`watchdog`]: decides when Roblox has to be relaunched.
 //! - [`update`]: updating the program from its GitHub releases.
 //! - [`engine`]: ties everything together behind [`engine::EngineHandle`] for the GUI.
 
@@ -23,6 +24,7 @@ pub mod roblox;
 pub mod tracking;
 pub mod update;
 pub mod util;
+pub mod watchdog;
 
 pub const APP_NAME: &str = "ClaudesMacro";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");

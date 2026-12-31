@@ -39,7 +39,7 @@ use crate::platform::listener::{self, Listener, ListenerEvent};
 use crate::platform::ocr::OcrService;
 use crate::platform::setup::{self, SetupAction, SetupStep};
 use crate::platform::{capture, input, keys, window};
-use crate::roblox::interpreter::LogInterpreter;
+use crate::roblox::interpreter::{LogInterpreter, Lost};
 use crate::roblox::logs::{LogTailer, logs_dir};
 use crate::roblox::parser::{line_timestamp, parse_line};
 use crate::roblox::{fflags, hosts, links, process};
@@ -47,6 +47,7 @@ use crate::tracking::stats::{Stat, Stats};
 use crate::tracking::summary;
 use crate::update;
 use crate::util::fmt_duration;
+use crate::watchdog::{self, Action};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LogLevel {
@@ -138,8 +139,10 @@ pub struct SharedState {
     pub fflag_warnings: Vec<String>,
     pub hosts: hosts::HostsStatus,
     pub started_at: Option<Instant>,
-    pub last_disconnect: Option<(Instant, DisconnectStrength, String)>,
-    pub menu_since: Option<Instant>,
+    /// When the session became what it is, by the Roblox log.
+    pub session_at: Option<DateTime<Utc>>,
+    /// The connection was lost and hasn't come back.
+    pub lost: Option<Lost>,
     pub macro_unequip_at: Option<Instant>,
     /// Bumped whenever the engine itself changes the config (calibration picks, presets).
     pub config_rev: u64,
@@ -841,7 +844,7 @@ fn start_macro(shared: &Arc<Shared>) {
     {
         let mut st = shared.state.write();
         st.started_at = Some(Instant::now());
-        st.last_disconnect = None;
+        st.lost = None;
     }
     shared.control.set_state(RunState::Running);
     shared.info("Macro started");
@@ -893,6 +896,8 @@ pub(crate) fn stop_macro(shared: &Arc<Shared>) {
 fn sync_state(shared: &Shared, interp: &LogInterpreter) {
     let mut st = shared.state.write();
     st.session = interp.session();
+    st.session_at = interp.session_at();
+    st.lost = interp.lost().cloned();
     st.biome = interp.current_biome().map(|(b, t)| (b.to_string(), t));
     match interp.aura_state() {
         Some(a) => {
@@ -944,10 +949,8 @@ fn log_thread(shared: Arc<Shared>, tx: Sender<(GameEvent, Option<Vec<u8>>)>) {
             }
             let at = line_timestamp(line).unwrap_or_else(Utc::now);
             let events = interp.feed(fact, at);
-            if !events.is_empty() {
-                sync_state(&shared, &interp);
-                changed = true;
-            }
+            sync_state(&shared, &interp);
+            changed |= !events.is_empty();
             for ev in events {
                 let _ = tx.send((ev, None));
             }
@@ -1109,15 +1112,6 @@ fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
         }
         GameEvent::Session { state, .. } => {
             shared.info(format!("Roblox: {}", state.label()));
-            let mut st = shared.state.write();
-            match state {
-                SessionState::InGame => {
-                    st.last_disconnect = None;
-                    st.menu_since = None;
-                }
-                SessionState::Menu => st.menu_since = Some(Instant::now()),
-                _ => st.menu_since = None,
-            }
         }
         GameEvent::Joining { job_id, .. } => {
             shared.info(format!("Joining server {job_id}"));
@@ -1131,15 +1125,8 @@ fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
                 shared.warn(format!("Disconnect: {line}"));
                 shared.stats.lock().record(Stat::Disconnect);
             }
-            let mut st = shared.state.write();
-            if st.last_disconnect.is_none() {
-                st.last_disconnect = Some((Instant::now(), strength, line));
-            }
         }
-        GameEvent::RejoinFailed { line, .. } => {
-            shared.warn(format!("Rejoin failed: {line}"));
-            shared.state.write().last_disconnect = Some((Instant::now(), DisconnectStrength::Strong, line));
-        }
+        GameEvent::RejoinFailed { line, .. } => shared.warn(format!("Rejoin failed: {line}")),
         GameEvent::Merchant { merchant, at, source } => {
             // Before anything else: an arrival that doesn't count must not hide the one from the chosen source.
             if !cfg.merchants.source.accepts(source) {
@@ -1269,7 +1256,7 @@ fn supervisor_thread(shared: Arc<Shared>) {
     let mut last_save = Instant::now();
     let mut last_stats_hook = Instant::now();
     let mut last_slow = Instant::now() - Duration::from_secs(120);
-    let mut menu_press_for: Option<Instant> = None;
+    let mut start_pressed: Option<DateTime<Utc>> = None;
     let mut roblox_seen = false;
     let mut arrivals = merchant_ocr::ArrivalTracker::default();
     let mut last_eden = Instant::now();
@@ -1311,7 +1298,7 @@ fn supervisor_thread(shared: Arc<Shared>) {
             }
             top_up_calibration(&shared, &cfg);
             if running && cfg.relaunch.enabled {
-                watchdog(&shared, &cfg, &mut menu_press_for, roblox_seen);
+                watchdog(&shared, &cfg, &mut start_pressed, roblox_seen);
             }
         }
 
@@ -1483,45 +1470,35 @@ fn top_up_calibration(shared: &Arc<Shared>, cfg: &Config) {
     ));
 }
 
-fn watchdog(shared: &Arc<Shared>, cfg: &Config, menu_press_for: &mut Option<Instant>, roblox_seen: bool) {
-    let (relaunching, session, last_disc, menu_since) = {
-        let st = shared.state.read();
-        (st.relaunching, st.session, st.last_disconnect.clone(), st.menu_since)
-    };
+fn watchdog(shared: &Arc<Shared>, cfg: &Config, start_pressed: &mut Option<DateTime<Utc>>, roblox_seen: bool) {
     let relaunch_prio = (TaskKind::Relaunch { reason: String::new() }).priority();
-    if relaunching || shared.control.pending() >= relaunch_prio {
+    if shared.control.pending() >= relaunch_prio {
         return;
     }
-    if !process::roblox_running() {
-        if roblox_seen || cfg.general.launch_roblox_on_start {
-            force_relaunch(shared, "Roblox closed");
-        }
-        return;
-    }
-    if let Some((t, strength, line)) = last_disc {
-        if t.elapsed() >= Duration::from_secs(cfg.relaunch.recovery_window_s as u64) && session != SessionState::InGame
-        {
-            let why = match strength {
-                DisconnectStrength::Strong => format!("disconnected ({line})"),
-                DisconnectStrength::Suspicion => format!("no rejoin after '{line}'"),
-            };
-            shared.state.write().last_disconnect = None;
-            force_relaunch(shared, &why);
+    let running = process::roblox_running();
+    let expected = roblox_seen || cfg.general.launch_roblox_on_start;
+    let view = {
+        let st = shared.state.read();
+        if st.relaunching {
             return;
         }
-        if session == SessionState::InGame && t.elapsed() > Duration::from_secs(5) {
-            shared.state.write().last_disconnect = None;
+        watchdog::View {
+            now: Utc::now(),
+            running: (running || expected).then_some(running),
+            session: st.session,
+            session_at: st.session_at,
+            lost: st.lost.clone(),
+            pressed_at: *start_pressed,
         }
-    }
-    if session == SessionState::Menu
-        && let Some(since) = menu_since
-    {
-        let stuck = since.elapsed() >= Duration::from_secs(cfg.relaunch.menu_stuck_s as u64);
-        if stuck && *menu_press_for != Some(since) {
-            *menu_press_for = Some(since);
+    };
+    match watchdog::decide(&view, &cfg.relaunch) {
+        Action::Wait => {}
+        Action::PressStart => {
+            *start_pressed = Some(view.now);
             shared.info("Stuck in the main menu; pressing Start");
             shared.queue_task(TaskKind::PressStart, false);
         }
+        Action::Relaunch(why) => force_relaunch(shared, &why),
     }
 }
 
