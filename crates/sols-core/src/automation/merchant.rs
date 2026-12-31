@@ -244,7 +244,7 @@ fn no_answer(ctx: &mut Ctx, ab: &AutoBuyConfig, who: &str, after_teleport: Optio
     let last = ctx.screenshot_png();
     let files = save_shots(&[("after-teleport", &after_teleport), ("no-answer", &last)]);
     // E may have opened a conversation whose name couldn't be read; don't leave it open.
-    let _ = dialogue::close_if_open(ctx, who);
+    let _ = dialogue::sweep(ctx);
     let why = format!("Nobody answered E after the teleport ({who} isn't here, or already left)");
     ctx.log(format!("{why}; carrying on. Screenshots: {files}"));
     post_no_purchase(ctx, ab, who, &why, last.filter(|_| ab.screenshot));
@@ -256,7 +256,7 @@ fn no_answer(ctx: &mut Ctx, ab: &AutoBuyConfig, who: &str, after_teleport: Optio
 fn get_ready(ctx: &mut Ctx) -> Step {
     // A conversation left open (an earlier visit) would swallow E and every click.
     close_leftover_window(ctx)?;
-    dialogue::close_if_open(ctx, "an NPC")?;
+    dialogue::sweep(ctx)?;
     if ctx.has_key("fishing_close_button_pos") && fishing::close_leftover_result(ctx)? {
         ctx.log("Closed a fishing result window first");
     }

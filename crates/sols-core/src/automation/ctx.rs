@@ -270,6 +270,9 @@ impl Ctx {
     pub fn click_xy(&mut self, x: i32, y: i32) -> Step {
         self.checkpoint()?;
         self.ensure_focus()?;
+        if super::roll_question::is_at(self, x, y) {
+            return fail("the game is asking whether to equip or delete an aura you rolled, right where to click");
+        }
         input::click(x, y, Duration::from_millis(40));
         self.after_input();
         self.sleep_ms(80 + self.cfg.general.click_delay_ms as u64)

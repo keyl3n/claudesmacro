@@ -24,6 +24,7 @@ pub mod paths;
 pub mod quest_board;
 pub mod redeem;
 pub mod relaunch;
+pub mod roll_question;
 pub mod schedule;
 pub mod storage_upgrade;
 pub mod storage_view;

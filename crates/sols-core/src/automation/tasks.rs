@@ -376,12 +376,12 @@ impl Ord for QueuedTask {
 /// conversation left open after it.
 pub fn run(ctx: &mut Ctx, kind: &TaskKind) -> Step {
     if kind.needs_clear_screen() && ctx.session() == SessionState::InGame {
-        allow_failure(dialogue::close_if_open(ctx, "an NPC"))?;
+        allow_failure(dialogue::sweep(ctx))?;
         allow_failure(fishing::clear_screen(ctx))?;
     }
     let result = run_kind(ctx, kind);
     if kind.may_start_dialogue() && matches!(result, Ok(()) | Err(Abort::Failed(_))) {
-        allow_failure(ctx.critical(|ctx| dialogue::close_if_opens(ctx, "an NPC", 1500)))?;
+        allow_failure(ctx.critical(|ctx| dialogue::sweep_if_opens(ctx, 1500)))?;
     }
     result
 }

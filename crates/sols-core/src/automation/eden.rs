@@ -179,7 +179,7 @@ const SETTLE_S: i64 = 25;
 pub fn go_to_start(ctx: &mut Ctx) -> Step {
     ctx.require_in_game()?;
     ctx.focus()?;
-    dialogue::close_if_open(ctx, "an NPC")?;
+    dialogue::sweep(ctx)?;
     let arrived = !ctx.shared.state.read().in_limbo;
     if arrived {
         limbo::enter(ctx)?;
