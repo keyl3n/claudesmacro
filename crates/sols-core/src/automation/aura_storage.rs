@@ -18,7 +18,7 @@ use crate::config::calibration::Rect;
 use crate::platform::capture::{self, Frame, rgb_close};
 
 use super::ctx::{Abort, Ctx, Step, fail};
-use super::{storage_view, ui};
+use super::{storage_count, storage_view, ui};
 
 const UNEQUIP_OUTLINE: [u8; 3] = [0x67, 0x38, 0x46];
 const EQUIP_OUTLINE: [u8; 3] = [0x3A, 0x68, 0x37];
@@ -194,6 +194,7 @@ fn open_storage(ctx: &mut Ctx, p: (i32, i32)) -> Step<AuraButton> {
 }
 
 fn close_storage(ctx: &mut Ctx, p: (i32, i32)) -> Step {
+    storage_count::note(ctx)?;
     for _ in 0..2 {
         ctx.click_key("aura_close_button")?;
         if wait_button(ctx, p, 1500, |s| s == AuraButton::Missing)? == AuraButton::Missing {

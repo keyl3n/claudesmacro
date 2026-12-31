@@ -123,6 +123,8 @@ pub struct SharedState {
     pub shop_after_rejoin: Option<bool>,
     /// A click on Storage Upgrade bought nothing. Not tried again until Roblox joins a server again.
     pub storage_upgrade_stuck: bool,
+    /// The last warning about a full Aura Storage.
+    pub storage_told: crate::automation::storage_count::Told,
     /// When something was last offered at the Grail (see `config::GrailConfig::every_min`).
     pub last_grail_offer: Option<Instant>,
     /// When Eden's message was last seen in the chat.

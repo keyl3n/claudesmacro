@@ -18,6 +18,7 @@ use crate::util::group_thousands;
 
 use super::ctx::{Abort, Ctx, Step, fail};
 use super::game_digits::{self, Ink};
+use super::storage_count::{self, Count};
 use super::{dailies, storage_view};
 
 const BUTTON: &str = "aura_upgrade_button";
@@ -34,8 +35,9 @@ fn coins(n: u64) -> String {
     format!("{} Coin{}", group_thousands(n), if n == 1 { "" } else { "s" })
 }
 
-/// Why the settings don't allow an upgrade at this price, if they don't. `have`: your Coins.
-fn objection(cfg: &StorageUpgradeConfig, price: u64, have: u64) -> Option<String> {
+/// Why the settings don't allow an upgrade at this price, if they don't. `have`: your Coins. `full`: the
+/// storage has no free slot.
+fn objection(cfg: &StorageUpgradeConfig, price: u64, have: u64, full: bool) -> Option<String> {
     let costs = format!("it costs {}", coins(price));
     if have < price {
         Some(format!("{costs} and you have {}", group_thousands(have)))
@@ -47,7 +49,7 @@ fn objection(cfg: &StorageUpgradeConfig, price: u64, have: u64) -> Option<String
         ))
     } else if cfg.max_price > 0 && price > cfg.max_price {
         Some(format!("{costs}, more than the {} you allow for one", group_thousands(cfg.max_price)))
-    } else if have - price < cfg.keep_coins {
+    } else if have - price < cfg.keep_coins && !(full && cfg.spend_kept_when_full) {
         Some(format!(
             "{costs}, which would leave {} of the {} you want to keep",
             group_thousands(have - price),
@@ -142,7 +144,8 @@ fn buy_one(ctx: &mut Ctx, cfg: &StorageUpgradeConfig, report: &mut Report) -> St
             label(key)
         ));
     };
-    if let Some(why) = objection(cfg, price, have) {
+    let full = storage_count::look(ctx)?.is_some_and(Count::full);
+    if let Some(why) = objection(cfg, price, have, full) {
         let text = format!("Not buying a storage upgrade: {why}");
         ctx.log(text.as_str());
         if ctx.manual && report.prices.is_empty() {
@@ -244,23 +247,34 @@ mod tests {
     #[test]
     fn the_coin_conditions() {
         // Without conditions, it only has to be affordable.
-        assert_eq!(objection(&cfg(), 387_099, 387_099), None);
-        assert_eq!(objection(&cfg(), 387_099, 118_334).as_deref(), Some("it costs 387,099 Coins and you have 118,334"));
+        assert_eq!(objection(&cfg(), 387_099, 387_099, false), None);
+        assert_eq!(
+            objection(&cfg(), 387_099, 118_334, false).as_deref(),
+            Some("it costs 387,099 Coins and you have 118,334")
+        );
         // No condition makes up for missing Coins.
         let any = StorageUpgradeConfig { min_coins: 1, keep_coins: 0, max_price: u64::MAX, ..cfg() };
-        assert!(objection(&any, 387_099, 387_098).is_some());
+        assert!(objection(&any, 387_099, 387_098, false).is_some());
 
         let min = StorageUpgradeConfig { min_coins: 1_000_000, ..cfg() };
-        assert!(objection(&min, 387_099, 999_999).unwrap().contains("the 1,000,000 you set as the minimum"));
-        assert_eq!(objection(&min, 387_099, 1_000_000), None);
+        assert!(objection(&min, 387_099, 999_999, false).unwrap().contains("the 1,000,000 you set as the minimum"));
+        assert_eq!(objection(&min, 387_099, 1_000_000, false), None);
 
         let keep = StorageUpgradeConfig { keep_coins: 500_000, ..cfg() };
-        assert!(objection(&keep, 387_099, 887_098).unwrap().contains("would leave 499,999 of the 500,000"));
-        assert_eq!(objection(&keep, 387_099, 887_099), None);
+        assert!(objection(&keep, 387_099, 887_098, false).unwrap().contains("would leave 499,999 of the 500,000"));
+        assert_eq!(objection(&keep, 387_099, 887_099, false), None);
+
+        // A full storage can be worth the Coins to keep, but nothing else changes.
+        assert!(objection(&keep, 387_099, 500_000, true).is_some());
+        let when_full = StorageUpgradeConfig { spend_kept_when_full: true, ..keep };
+        assert_eq!(objection(&when_full, 387_099, 500_000, true), None);
+        assert!(objection(&when_full, 387_099, 500_000, false).is_some());
+        assert!(objection(&when_full, 387_099, 387_098, true).is_some());
+        assert!(objection(&StorageUpgradeConfig { max_price: 387_098, ..when_full }, 387_099, 500_000, true).is_some());
 
         let max = StorageUpgradeConfig { max_price: 387_098, ..cfg() };
-        assert!(objection(&max, 387_099, 5_000_000).unwrap().contains("more than the 387,098 you allow"));
-        assert_eq!(objection(&StorageUpgradeConfig { max_price: 387_099, ..cfg() }, 387_099, 5_000_000), None);
+        assert!(objection(&max, 387_099, 5_000_000, false).unwrap().contains("more than the 387,098 you allow"));
+        assert_eq!(objection(&StorageUpgradeConfig { max_price: 387_099, ..cfg() }, 387_099, 5_000_000, false), None);
     }
 
     #[test]

@@ -26,6 +26,7 @@ pub mod redeem;
 pub mod relaunch;
 pub mod roll_question;
 pub mod schedule;
+pub mod storage_count;
 pub mod storage_upgrade;
 pub mod storage_view;
 pub mod tasks;

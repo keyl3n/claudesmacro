@@ -534,7 +534,7 @@ fn storage_upgrades(app: &mut App, ui: &mut Ui) {
     help(
         ui,
         "Opens the Aura Storage, reads the price on the Storage Upgrade button and your Coins, and buys the upgrade if \
-         you can afford it and every condition below is met. Each upgrade costs more than the last. Uses the Storage \
+         you can afford it and every condition below is met. You get a message when the storage is nearly full. Each upgrade costs more than the last. Uses the Storage \
          Upgrade button and Coins entries in the Auras calibration group (the 1920x1080 windowed preset has them).",
     );
     egui::Grid::new("storage_upgrade").num_columns(2).show(ui, |ui| {
@@ -542,7 +542,10 @@ fn storage_upgrades(app: &mut App, ui: &mut Ui) {
         coins(ui, &mut c.min_coins);
         ui.end_row();
         ui.label("Always keep this many Coins");
-        coins(ui, &mut c.keep_coins);
+        ui.horizontal(|ui| {
+            coins(ui, &mut c.keep_coins);
+            ui.checkbox(&mut c.spend_kept_when_full, "except when the storage is full");
+        });
         ui.end_row();
         ui.label("Most Coins for one upgrade");
         ui.horizontal(|ui| {

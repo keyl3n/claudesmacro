@@ -79,6 +79,171 @@ const DIGITS: [(char, &str); 11] = [
     ),
 ];
 
+/// The digits of small text, where a stroke is hardly wider than a pixel and the middle bars are in other
+/// places than above. Drawn with the game's font (Sarpanch Bold) at three times the size of the tab names;
+/// each row with how often it repeats.
+const SMALL_DIGITS: [(char, &[(usize, &str)]); 10] = [
+    (
+        '0',
+        &[
+            (1, ".###################."),
+            (1, "#####################"),
+            (20, "######.........######"),
+            (1, "#####################"),
+            (1, ".###################."),
+        ],
+    ),
+    ('1', &[(2, "###########"), (22, ".....######")]),
+    (
+        '2',
+        &[
+            (1, ".###################."),
+            (1, "#####################"),
+            (6, "######.........######"),
+            (2, "..............#######"),
+            (1, ".............#######."),
+            (1, "...........#########."),
+            (1, "..........#########.."),
+            (1, ".........#########..."),
+            (1, "........########....."),
+            (1, ".......########......"),
+            (1, "......########......."),
+            (1, ".....########........"),
+            (1, "....########........."),
+            (1, "...########.........."),
+            (1, "..########..........."),
+            (1, ".########............"),
+            (2, "#####################"),
+        ],
+    ),
+    (
+        '3',
+        &[
+            (1, ".###################."),
+            (1, "#####################"),
+            (5, "######.........######"),
+            (1, "#####..........######"),
+            (3, "...............######"),
+            (2, "........############."),
+            (4, "...............######"),
+            (5, "######.........######"),
+            (1, "#####################"),
+            (1, ".###################."),
+        ],
+    ),
+    (
+        '4',
+        &[
+            (1, "...........######........"),
+            (1, "..........#######........"),
+            (1, "..........######........."),
+            (1, ".........######.........."),
+            (1, "........#######.........."),
+            (1, "........######..........."),
+            (1, ".......#######..........."),
+            (1, "......#######............"),
+            (1, "......######............."),
+            (1, ".....#######............."),
+            (1, ".....######.............."),
+            (1, "....######.....######...."),
+            (1, "...#######.....######...."),
+            (1, "...######......######...."),
+            (1, "..#######......######...."),
+            (1, ".#######.......######...."),
+            (1, ".######........######...."),
+            (1, "#######........######...."),
+            (2, "#########################"),
+            (4, "...............######...."),
+        ],
+    ),
+    (
+        '5',
+        &[
+            (2, "####################."),
+            (7, "######..............."),
+            (1, "###################.."),
+            (1, "####################."),
+            (1, "..............#######"),
+            (4, "...............######"),
+            (5, "######.........######"),
+            (1, "######........#######"),
+            (1, "####################."),
+            (1, ".##################.."),
+        ],
+    ),
+    (
+        '6',
+        &[
+            (1, ".##################.."),
+            (1, "####################."),
+            (5, "######........######."),
+            (3, "######..............."),
+            (1, "###################.."),
+            (1, "####################."),
+            (10, "######.........######"),
+            (1, "####################."),
+            (1, ".##################.."),
+        ],
+    ),
+    (
+        '7',
+        &[
+            (2, "####################"),
+            (1, ".............#######"),
+            (1, ".............######."),
+            (1, "............#######."),
+            (1, "............######.."),
+            (1, "...........#######.."),
+            (1, "...........######..."),
+            (1, "..........#######..."),
+            (1, "..........######...."),
+            (1, ".........#######...."),
+            (1, ".........######....."),
+            (1, "........#######....."),
+            (2, "........######......"),
+            (1, ".......#######......"),
+            (1, ".......######......."),
+            (1, "......#######......."),
+            (1, "......######........"),
+            (1, ".....#######........"),
+            (1, ".....######........."),
+            (1, "....#######........."),
+            (1, "....######.........."),
+            (1, "...#######.........."),
+        ],
+    ),
+    (
+        '8',
+        &[
+            (1, ".##################.."),
+            (1, "####################."),
+            (1, "######........#######"),
+            (7, "######.........######"),
+            (1, "######........#######"),
+            (2, ".###################."),
+            (1, "######........#######"),
+            (7, "######.........######"),
+            (1, "######........#######"),
+            (1, "####################."),
+            (1, ".##################.."),
+        ],
+    ),
+    (
+        '9',
+        &[
+            (1, "..##################."),
+            (1, ".####################"),
+            (10, "######.........######"),
+            (1, ".####################"),
+            (1, "..###################"),
+            (3, "...............######"),
+            (5, ".######........######"),
+            (1, ".####################"),
+            (1, "..##################."),
+        ],
+    ),
+];
+
 /// Shapes are compared on a grid of this many columns and rows, whatever their size on screen.
 const COLS: usize = 10;
 const ROWS: usize = 12;
@@ -87,6 +252,8 @@ const MAX_DIFFERENCE: f32 = 0.2;
 /// How clearly it has to be that digit and no other, going only by where the two differ (1 = exactly
 /// like the one, 0 = halfway between them). An 8 and a 6 differ in a single stroke.
 const MIN_LEAD: f32 = 0.35;
+/// The most that small text may differ from the digits it's read as, by pixel of their boxes.
+const MAX_SMALL_DIFFERENCE: f32 = 0.24;
 /// The most ink a row in the middle of a 0 may have. All an 8 has more is a thin bar there, which is faint
 /// when it lies between two rows of pixels.
 const MAX_IN_ZERO: f32 = 0.2;
@@ -100,6 +267,8 @@ pub enum Ink {
     Blue,
     /// Coins
     Gold,
+    /// The names of tabs: white, or pale violet on the open one.
+    White,
 }
 
 impl Ink {
@@ -111,6 +280,8 @@ impl Ink {
             // From pale yellow at the top to orange at the bottom, and paler in some biomes: only the red
             // stays the same. Having less blue tells it from something white.
             Ink::Gold => (r - back_r).min(4 * (r - b)),
+            // The violet gets darker towards the bottom, but keeps its blue.
+            Ink::White => b - back_b,
         }
     }
 }
@@ -193,6 +364,43 @@ pub fn read_number(frame: &Frame, color: Ink) -> Option<u64> {
     let alone = groups.iter().enumerate().all(|(j, g)| j == i || !g.iter().any(near));
     // One digit alone could be anything, such as the edge of a box taken for a 1.
     (alone && n >= 10).then_some(n)
+}
+
+/// The two numbers in small text such as "Regular [ 531 / 537 ]", which may have other text around it.
+pub fn read_fraction(frame: &Frame, color: Ink) -> Option<(u64, u64)> {
+    let (w, h) = (frame.width(), frame.height());
+    let background = frame.median_rgb();
+    let ink = |x: i32, y: i32| frame.local(x, y).map_or(0, |p| color.of(p, background));
+    let brightest =
+        |s: &Shape| (s.y..s.y + s.h).flat_map(|y| (s.x..s.x + s.w).map(move |x| (x, y))).map(|(x, y)| ink(x, y)).max();
+    let full = brightest(&Shape { x: 0, y: 0, w, h }).filter(|full| *full >= MIN_INK)?;
+    let mut marks = shapes(w, h, |x, y| ink(x, y) * 2 >= full);
+    // The brackets and the slash are taller than everything else.
+    let tall = marks.iter().map(|s| s.h).max()?;
+    marks.retain(|s| s.h * 5 >= tall * 4);
+    marks.sort_by_key(|s| s.x);
+    let &[open, slash, close] = marks.as_slice() else { return None };
+    let read = |from: &Shape, to: &Shape| -> Option<u64> {
+        let (x, y) = (from.x + from.w + 1, open.y);
+        // The brackets can be brighter than the digits, and at this size a stroke can be spread over two pixels.
+        let full = brightest(&Shape { x, y, w: to.x - 1 - x, h: open.h })?;
+        let coverage = |x: i32, y: i32| (ink(x, y).max(0) as f32 / full as f32).min(1.0);
+        let mut digits = shapes(to.x - 1 - x, open.h, |dx, dy| ink(x + dx, y + dy) * 3 >= full);
+        digits.retain(|s| s.h >= 3);
+        digits.sort_by_key(|s| s.x);
+        let tall = digits.iter().map(|s| s.h).max()?;
+        let mut text = String::new();
+        for s in &digits {
+            let s = Shape { x: x + s.x, y: y + s.y, ..*s };
+            let (read, off) = small_digits(&s, &coverage);
+            if off > MAX_SMALL_DIFFERENCE * (s.w * s.h) as f32 || s.h * 20 < tall * 17 {
+                return None;
+            }
+            text += &read;
+        }
+        text.parse().ok().filter(|_| text.len() <= 4)
+    };
+    Some((read(&open, &slash)?, read(&slash, &close)?))
 }
 
 /// The number these shapes make, in a frame `width` wide.
@@ -321,4 +529,74 @@ fn digit(templates: &[Template], s: &Shape, coverage: &impl Fn(i32, i32) -> f32)
                 >= MIN_LEAD
     };
     (differences[best] <= MAX_DIFFERENCE && (0..templates.len()).all(clear)).then_some(templates[best].digit)
+}
+
+/// The digits in this box of small text, where they can touch (such as 44), and by how many pixels they're off.
+fn small_digits(s: &Shape, coverage: &impl Fn(i32, i32) -> f32) -> (String, f32) {
+    let mut best = (String::new(), f32::MAX);
+    if s.w * 4 <= s.h * 5 {
+        let (digit, off) = small_digit(s, coverage);
+        best = (digit.to_string(), off);
+    }
+    // Only the 4 is as wide as it's high.
+    if s.w >= s.h {
+        for w in 3..(s.w - 2).min(s.h + 2) {
+            let (first, off) = small_digit(&Shape { w, ..*s }, coverage);
+            if off < best.1 {
+                let (rest, rest_off) = small_digits(&Shape { x: s.x + w, w: s.w - w, ..*s }, coverage);
+                if off + rest_off < best.1 {
+                    best = (format!("{first}{rest}"), off + rest_off);
+                }
+            }
+        }
+    }
+    best
+}
+
+/// The digit in this box of small text that fits it best, and by how many pixels it's off. Squeezing such a
+/// digit into the grid would blur it too much, so the digit is drawn at the size and at every position it can
+/// have instead.
+fn small_digit(s: &Shape, coverage: &impl Fn(i32, i32) -> f32) -> (char, f32) {
+    let mut best = ('?', f32::MAX);
+    for (digit, art) in &SMALL_DIGITS {
+        let rows: Vec<&[u8]> = art.iter().flat_map(|&(n, row)| std::iter::repeat_n(row.as_bytes(), n)).collect();
+        // Pixels that are only partly covered make the box larger than the digit.
+        for size in [-2.0, -1.5, -1.0, -0.5, 0.0, 0.5] {
+            let scale = rows.len() as f32 / (s.h as f32 + size);
+            let (w, h) = (rows[0].len() as f32 / scale, rows.len() as f32 / scale);
+            for (left, top) in
+                (0..7).flat_map(|l| (0..7).map(move |t| (l as f32 * 0.25 - 0.75, t as f32 * 0.25 - 0.75)))
+            {
+                let (left, top) = (left + (s.w as f32 - w) / 2.0, top + (s.h as f32 - h) / 2.0);
+                // What the digit has beyond the sides of the box.
+                let mut off = (w - s.w as f32).max(0.0) * h / 2.0;
+                for (x, y) in (-1..=s.h).flat_map(|y| (0..s.w).map(move |x| (x, y))) {
+                    off += (drawn(&rows, scale, x as f32 - left, y as f32 - top) - coverage(s.x + x, s.y + y)).abs();
+                    if off >= best.1 {
+                        break;
+                    }
+                }
+                if off < best.1 {
+                    best = (*digit, off);
+                }
+            }
+        }
+    }
+    best
+}
+
+/// How much of a pixel is covered by the digit in `rows`, `scale` of whose cells are a pixel wide.
+fn drawn(rows: &[&[u8]], scale: f32, x: f32, y: f32) -> f32 {
+    let (x0, y0) = (x * scale, y * scale);
+    let overlap = |i: usize, from: f32| (((i + 1) as f32).min(from + scale) - (i as f32).max(from)).max(0.0);
+    let cells = |from: f32, len: usize| from.max(0.0) as usize..((from + scale).ceil().max(0.0) as usize).min(len);
+    let mut on = 0.0;
+    for row in cells(y0, rows.len()) {
+        for col in cells(x0, rows[row].len()) {
+            if rows[row][col] == b'#' {
+                on += overlap(row, y0) * overlap(col, x0);
+            }
+        }
+    }
+    on / (scale * scale)
 }

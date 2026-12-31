@@ -55,6 +55,7 @@ const LABELS: &[(&str, &str)] = &[
     ("rejoin_when_stuck", "Rejoin when his buy button stops working"),
     ("min_coins", "Only with at least this many Coins"),
     ("keep_coins", "Always keep this many Coins"),
+    ("spend_kept_when_full", "Use the Coins to keep when the storage is full"),
     ("max_price", "Most Coins for one upgrade (0 = any price)"),
     ("max_per_visit", "Most upgrades at a time"),
     ("daily_summary_time", "Daily summary at"),

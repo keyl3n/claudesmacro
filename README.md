@@ -284,7 +284,8 @@ Storage, reads the price on the **Storage Upgrade** button and your Coins in the
 upgrade if you can afford it and all of these conditions are met:
 
 - **Only with at least this many Coins**: nothing is bought while you have fewer.
-- **Always keep this many Coins**: an upgrade that would leave you with fewer isn't bought.
+- **Always keep this many Coins**: an upgrade that would leave you with fewer isn't bought. With **except when the
+  storage is full** ticked, these Coins can be spent when there's no free slot left.
 - **Most Coins for one upgrade**: an upgrade that costs more isn't bought. Upgrades only get more expensive, so the macro
   stops for good at this price. 0 means any price.
 
@@ -293,6 +294,9 @@ as bought when your Coins went down by its price. If a click doesn't buy anythin
 `data/logs` and doesn't click the button again until you rejoin. **Run now** (or `/run` in Discord) tries it right away.
 
 The button and your Coins are in the **Auras** calibration group, and only the 1920x1080 windowed preset includes them.
+
+Whenever the macro has the Aura Storage open, it reads how full it is. It warns you in the log and on the webhook when
+95% of it is used, and again when it's full, at most once a day each.
 
 When the storage is full, the game asks **Equip** or **Delete** for an aura you roll, and rolls nothing more until you
 answer. The macro never answers it. It posts a screenshot of the question to the webhook, and carries on with its tasks.
