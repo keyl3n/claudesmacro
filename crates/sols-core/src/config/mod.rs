@@ -1075,6 +1075,7 @@ pub struct RelaunchConfig {
     pub start_timeout_s: u32,
     /// Wait this long for a new RobloxPlayerBeta.exe after launching the link.
     pub process_timeout_s: u32,
+    /// Wait this long after a relaunch failed. Longer after each further one (see `watchdog::pause_after`).
     pub cooldown_s: u32,
     /// Seconds in the main menu before the Start button is pressed for us.
     pub menu_stuck_s: u32,

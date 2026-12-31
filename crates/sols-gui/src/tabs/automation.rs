@@ -838,7 +838,7 @@ pub fn relaunch(app: &mut App, ui: &mut Ui, st: &SharedState) {
     help(
         ui,
         "Relaunches into the private server (General page) when Roblox closes, when a disconnect is not recovered in \
-         time, or when the client sits in the main menu. Teleport-related log lines (reason 285) are ignored.",
+         time, or when Roblox stays outside the game or in the main menu. Teleport-related log lines (reason 285) are ignored.",
     );
     ui.checkbox(&mut c.enabled, "Relaunch Roblox automatically");
     egui::Grid::new("relaunch").num_columns(2).show(ui, |ui| {
@@ -856,6 +856,10 @@ pub fn relaunch(app: &mut App, ui: &mut Ui, st: &SharedState) {
         ui.end_row();
         ui.label("Wait for Roblox to start (s)");
         ui.add(egui::DragValue::new(&mut c.process_timeout_s).range(20..=300));
+        ui.end_row();
+        ui.label("Wait before trying a failed relaunch again (s)");
+        ui.add(egui::DragValue::new(&mut c.cooldown_s).range(10..=900))
+            .on_hover_text("After each further failure in a row it waits longer, up to 15 minutes.");
         ui.end_row();
     });
     if ui.button("Relaunch now").clicked() {

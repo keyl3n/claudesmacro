@@ -53,6 +53,7 @@ const LABELS: &[(&str, &str)] = &[
     ("jester_exchange", "Jester's Item Exchanger"),
     ("repeat_after_s", "Ignore repeats of the same merchant for (s)"),
     ("webhook_summary", "Post what was bought to the webhook"),
+    ("cooldown_s", "Wait before trying a failed relaunch again (s)"),
     ("rejoin_when_stuck", "Rejoin when his buy button stops working"),
     ("min_coins", "Only with at least this many Coins"),
     ("keep_coins", "Always keep this many Coins"),

@@ -25,6 +25,30 @@ pub struct View {
     pub lost: Option<Lost>,
     /// When Start was last pressed because the game stayed on the title screen.
     pub pressed_at: Option<DateTime<Utc>>,
+    /// There's a private server link to relaunch with.
+    pub has_link: bool,
+    pub failed: Option<Failed>,
+}
+
+/// The relaunches that failed since Roblox was last in the game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Failed {
+    pub times: u32,
+    pub last: DateTime<Utc>,
+}
+
+/// How long to wait before the next relaunch after `failed` ones in a row.
+pub fn pause_after(failed: u32, cfg: &RelaunchConfig) -> Duration {
+    let first = i64::from(cfg.cooldown_s);
+    Duration::seconds(match failed {
+        0 => 0,
+        1 => first,
+        2 => first.max(60),
+        3 => first.max(2 * 60),
+        4 => first.max(5 * 60),
+        5 => first.max(10 * 60),
+        _ => first.max(15 * 60),
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +67,18 @@ const JOINING_LIMIT: Duration = Duration::minutes(5);
 const OUTSIDE_LIMIT: Duration = Duration::minutes(5);
 
 pub fn decide(v: &View, cfg: &RelaunchConfig) -> Action {
+    match needed(v, cfg) {
+        Action::Relaunch(_) if !v.has_link => Action::Warn(
+            "Roblox isn't in the game, and the macro can't relaunch it without a valid private server link \
+             (General page)",
+        ),
+        Action::Relaunch(_) if v.failed.is_some_and(|f| v.now - f.last < pause_after(f.times, cfg)) => Action::Wait,
+        action => action,
+    }
+}
+
+/// [`decide`], if a relaunch always worked.
+fn needed(v: &View, cfg: &RelaunchConfig) -> Action {
     let since = |t: DateTime<Utc>| v.now - t;
     let secs = |s: u32| Duration::seconds(i64::from(s));
     match v.running {
@@ -106,6 +142,8 @@ mod tests {
             log_known: true,
             lost: None,
             pressed_at: None,
+            has_link: true,
+            failed: None,
         }
     }
 
@@ -164,6 +202,33 @@ mod tests {
         assert_eq!(act(View { up_since: None, ..v.clone() }), Action::Wait);
         // It may well be in the game.
         assert!(matches!(act(View { log_known: false, ..v }), Action::Warn(_)));
+    }
+
+    #[test]
+    fn pauses_between_failed_relaunches() {
+        let cfg = RelaunchConfig { cooldown_s: 30, ..Default::default() };
+        let pauses: Vec<_> = (0..9).map(|n| pause_after(n, &cfg).num_seconds()).collect();
+        assert_eq!(pauses, [0, 30, 60, 120, 300, 600, 900, 900, 900]);
+        assert_eq!(pause_after(2, &RelaunchConfig { cooldown_s: 200, ..cfg }).num_seconds(), 200);
+
+        let closed = |now, times| View {
+            running: Some(false),
+            failed: Some(Failed { times, last: t(1000) }),
+            ..view(SessionState::Unknown, now)
+        };
+        assert_eq!(act(closed(1029, 1)), Action::Wait);
+        assert_eq!(act(closed(1030, 1)), relaunch("Roblox closed"));
+        assert_eq!(act(closed(1299, 4)), Action::Wait);
+        assert_eq!(act(closed(1300, 4)), relaunch("Roblox closed"));
+    }
+
+    #[test]
+    fn no_link_to_relaunch_with() {
+        let v = View { running: Some(false), has_link: false, ..view(SessionState::Unknown, 1) };
+        assert!(matches!(act(v), Action::Warn(_)));
+        // Nothing to relaunch for.
+        assert_eq!(act(View { has_link: false, ..view(SessionState::InGame, 1) }), Action::Wait);
+        assert_eq!(act(View { has_link: false, ..view(SessionState::Menu, 50) }), Action::PressStart);
     }
 
     #[test]

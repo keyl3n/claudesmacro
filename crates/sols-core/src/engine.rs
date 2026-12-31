@@ -145,6 +145,7 @@ pub struct SharedState {
     pub log_known: bool,
     /// The connection was lost and hasn't come back.
     pub lost: Option<Lost>,
+    pub relaunch_failed: Option<watchdog::Failed>,
     pub macro_unequip_at: Option<Instant>,
     /// Bumped whenever the engine itself changes the config (calibration picks, presets).
     pub config_rev: u64,
@@ -847,6 +848,7 @@ fn start_macro(shared: &Arc<Shared>) {
         let mut st = shared.state.write();
         st.started_at = Some(Instant::now());
         st.lost = None;
+        st.relaunch_failed = None;
     }
     shared.control.set_state(RunState::Running);
     shared.info("Macro started");
@@ -854,7 +856,9 @@ fn start_macro(shared: &Arc<Shared>) {
         shared.send_status("Macro started", &format!("{} {}", crate::APP_NAME, crate::APP_VERSION), STATUS_GREEN, None);
     }
     if !process::roblox_running() {
-        if cfg.general.launch_roblox_on_start && cfg.relaunch.enabled {
+        // Without a link, the watchdog says so.
+        let has_link = links::is_valid(&cfg.general.private_server_link);
+        if cfg.general.launch_roblox_on_start && cfg.relaunch.enabled && has_link {
             shared.queue_task(TaskKind::Relaunch { reason: "Roblox is not running".into() }, false);
         }
         return;
@@ -1516,7 +1520,10 @@ impl Watchdog {
         self.up_since = running.then(|| self.up_since.unwrap_or(now));
         let expected = self.roblox_seen || cfg.general.launch_roblox_on_start;
         let view = {
-            let st = shared.state.read();
+            let mut st = shared.state.write();
+            if running && st.session == SessionState::InGame && st.lost.is_none() {
+                st.relaunch_failed = None;
+            }
             watchdog::View {
                 now,
                 running: (running || expected).then_some(running),
@@ -1526,6 +1533,8 @@ impl Watchdog {
                 log_known: st.log_known,
                 lost: st.lost.clone(),
                 pressed_at: self.start_pressed,
+                has_link: links::is_valid(&cfg.general.private_server_link),
+                failed: st.relaunch_failed,
             }
         };
         match watchdog::decide(&view, &cfg.relaunch) {

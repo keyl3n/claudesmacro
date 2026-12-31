@@ -6,6 +6,7 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
+use chrono::Utc;
 use parking_lot::Mutex;
 
 use crate::config::calibration::Rect;
@@ -14,7 +15,9 @@ use crate::events::SessionState;
 use crate::platform::{capture, listener};
 use crate::roblox::{launcher, links, process};
 use crate::tracking::stats::Stat;
+use crate::watchdog::{Failed, pause_after};
 
+use super::control::RunState;
 use super::ctx::{Abort, Ctx, Step, fail};
 
 fn internet_ok(ctx: &Ctx) -> bool {
@@ -219,7 +222,7 @@ pub fn relaunch(ctx: &mut Ctx, reason: &str) -> Step {
     let link = ctx.cfg.general.private_server_link.clone();
     let deep = links::deep_links(&link);
     if deep.is_empty() {
-        return fail("cannot relaunch: set a valid private server link (General tab)");
+        return fail("cannot relaunch: set a valid private server link (General page)");
     }
     ctx.shared.state.write().relaunching = true;
     let result = (|| -> Step {
@@ -336,6 +339,7 @@ pub fn relaunch(ctx: &mut Ctx, reason: &str) -> Step {
     };
     match &result {
         Ok(()) => {
+            ctx.shared.state.write().relaunch_failed = None;
             ctx.stat(Stat::Relaunch);
             ctx.moved = true;
             ctx.log("Rejoined the private server");
@@ -350,8 +354,21 @@ pub fn relaunch(ctx: &mut Ctx, reason: &str) -> Step {
             }
         }
         Err(Abort::Failed(e)) => {
+            let times = {
+                let mut st = ctx.shared.state.write();
+                let times = st.relaunch_failed.map_or(0, |f| f.times) + 1;
+                st.relaunch_failed = Some(Failed { times, last: Utc::now() });
+                times
+            };
+            let mut text = e.clone();
+            if ctx.cfg.relaunch.enabled && ctx.shared.control.state() == RunState::Running {
+                let pause = pause_after(times, &ctx.cfg.relaunch).num_seconds().max(0) as u64;
+                let next = format!("Next try in {}", crate::util::fmt_duration(pause));
+                ctx.log(&next);
+                text = format!("{text}\n{next}.");
+            }
             if ctx.cfg.webhook.status_messages {
-                ctx.webhook_status("Relaunch failed", e, STATUS_RED, false);
+                ctx.webhook_status("Relaunch failed", &text, STATUS_RED, false);
             }
         }
         Err(_) => {}
