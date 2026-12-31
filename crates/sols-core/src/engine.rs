@@ -40,7 +40,7 @@ use crate::platform::ocr::OcrService;
 use crate::platform::setup::{self, SetupAction, SetupStep};
 use crate::platform::{capture, input, keys, window};
 use crate::roblox::interpreter::{LogInterpreter, Lost};
-use crate::roblox::logs::{LogTailer, logs_dir};
+use crate::roblox::logs::{self, LogTailer, logs_dir};
 use crate::roblox::parser::{line_timestamp, parse_line};
 use crate::roblox::{fflags, hosts, links, process};
 use crate::tracking::stats::{Stat, Stats};
@@ -141,6 +141,8 @@ pub struct SharedState {
     pub started_at: Option<Instant>,
     /// When the session became what it is, by the Roblox log.
     pub session_at: Option<DateTime<Utc>>,
+    /// Roblox's log can be read: the session was recognized in it at some point.
+    pub log_known: bool,
     /// The connection was lost and hasn't come back.
     pub lost: Option<Lost>,
     pub macro_unequip_at: Option<Instant>,
@@ -851,8 +853,20 @@ fn start_macro(shared: &Arc<Shared>) {
     if cfg.webhook.status_messages {
         shared.send_status("Macro started", &format!("{} {}", crate::APP_NAME, crate::APP_VERSION), STATUS_GREEN, None);
     }
-    if !process::roblox_running() && cfg.general.launch_roblox_on_start && cfg.relaunch.enabled {
-        shared.queue_task(TaskKind::Relaunch { reason: "Roblox is not running".into() }, false);
+    if !process::roblox_running() {
+        if cfg.general.launch_roblox_on_start && cfg.relaunch.enabled {
+            shared.queue_task(TaskKind::Relaunch { reason: "Roblox is not running".into() }, false);
+        }
+        return;
+    }
+    let outside = {
+        let st = shared.state.read();
+        st.session == SessionState::Unknown && st.log_known
+    };
+    if outside {
+        let text = "Roblox is open, but not in Sol's RNG. The macro waits until it is.";
+        shared.warn(text);
+        shared.notice(text);
     }
 }
 
@@ -897,6 +911,7 @@ fn sync_state(shared: &Shared, interp: &LogInterpreter) {
     let mut st = shared.state.write();
     st.session = interp.session();
     st.session_at = interp.session_at();
+    st.log_known |= st.session != SessionState::Unknown;
     st.lost = interp.lost().cloned();
     st.biome = interp.current_biome().map(|(b, t)| (b.to_string(), t));
     match interp.aura_state() {
@@ -938,6 +953,15 @@ fn log_thread(shared: Arc<Shared>, tx: Sender<(GameEvent, Option<Vec<u8>>)>) {
             }
             sync_state(&shared, &interp);
             shared.repaint();
+        }
+        if batch.new_file.is_some() && !shared.state.read().log_known {
+            // Roblox may only have shown its home page since it was started.
+            let known = |line: &str| {
+                matches!(parse_line(line, ids), Some(LogFact::Joining { .. } | LogFact::Rpc { state: Some(_), .. }))
+            };
+            if logs::any_recent_line(&logs_dir(), known) {
+                shared.state.write().log_known = true;
+            }
         }
         let mut changed = false;
         for line in &batch.lines {
@@ -1256,8 +1280,7 @@ fn supervisor_thread(shared: Arc<Shared>) {
     let mut last_save = Instant::now();
     let mut last_stats_hook = Instant::now();
     let mut last_slow = Instant::now() - Duration::from_secs(120);
-    let mut start_pressed: Option<DateTime<Utc>> = None;
-    let mut roblox_seen = false;
+    let mut watchdog = Watchdog::default();
     let mut arrivals = merchant_ocr::ArrivalTracker::default();
     let mut last_eden = Instant::now();
     let mut eden_arrivals = merchant_ocr::ArrivalTracker::default();
@@ -1293,13 +1316,8 @@ fn supervisor_thread(shared: Arc<Shared>) {
 
         if last_watchdog.elapsed() >= Duration::from_secs(1) {
             last_watchdog = Instant::now();
-            if process::roblox_running() {
-                roblox_seen = true;
-            }
             top_up_calibration(&shared, &cfg);
-            if running && cfg.relaunch.enabled {
-                watchdog(&shared, &cfg, &mut start_pressed, roblox_seen);
-            }
+            watchdog.check(&shared, &cfg);
         }
 
         // The chat changes completely with a new server, and lines already in it when the macro
@@ -1470,35 +1488,63 @@ fn top_up_calibration(shared: &Arc<Shared>, cfg: &Config) {
     ));
 }
 
-fn watchdog(shared: &Arc<Shared>, cfg: &Config, start_pressed: &mut Option<DateTime<Utc>>, roblox_seen: bool) {
-    let relaunch_prio = (TaskKind::Relaunch { reason: String::new() }).priority();
-    if shared.control.pending() >= relaunch_prio {
-        return;
-    }
-    let running = process::roblox_running();
-    let expected = roblox_seen || cfg.general.launch_roblox_on_start;
-    let view = {
-        let st = shared.state.read();
-        if st.relaunching {
+/// Carries out what [`watchdog::decide`] says, and remembers what that needs.
+#[derive(Default)]
+struct Watchdog {
+    roblox_seen: bool,
+    /// Since when both Roblox and the macro run, with no relaunch going on.
+    up_since: Option<DateTime<Utc>>,
+    start_pressed: Option<DateTime<Utc>>,
+    /// The last warning, given once.
+    told: Option<&'static str>,
+}
+
+impl Watchdog {
+    fn check(&mut self, shared: &Arc<Shared>, cfg: &Config) {
+        let running = process::roblox_running();
+        self.roblox_seen |= running;
+        if shared.control.state() != RunState::Running || !cfg.relaunch.enabled {
+            (self.up_since, self.told) = (None, None);
             return;
         }
-        watchdog::View {
-            now: Utc::now(),
-            running: (running || expected).then_some(running),
-            session: st.session,
-            session_at: st.session_at,
-            lost: st.lost.clone(),
-            pressed_at: *start_pressed,
+        let relaunch_prio = (TaskKind::Relaunch { reason: String::new() }).priority();
+        if shared.control.pending() >= relaunch_prio || shared.state.read().relaunching {
+            self.up_since = None;
+            return;
         }
-    };
-    match watchdog::decide(&view, &cfg.relaunch) {
-        Action::Wait => {}
-        Action::PressStart => {
-            *start_pressed = Some(view.now);
-            shared.info("Stuck in the main menu; pressing Start");
-            shared.queue_task(TaskKind::PressStart, false);
+        let now = Utc::now();
+        self.up_since = running.then(|| self.up_since.unwrap_or(now));
+        let expected = self.roblox_seen || cfg.general.launch_roblox_on_start;
+        let view = {
+            let st = shared.state.read();
+            watchdog::View {
+                now,
+                running: (running || expected).then_some(running),
+                up_since: self.up_since,
+                session: st.session,
+                session_at: st.session_at,
+                log_known: st.log_known,
+                lost: st.lost.clone(),
+                pressed_at: self.start_pressed,
+            }
+        };
+        match watchdog::decide(&view, &cfg.relaunch) {
+            Action::Wait => self.told = None,
+            Action::PressStart => {
+                self.start_pressed = Some(now);
+                shared.info("Stuck in the main menu; pressing Start");
+                shared.queue_task(TaskKind::PressStart, false);
+            }
+            Action::Relaunch(why) => force_relaunch(shared, &why),
+            Action::Warn(text) => {
+                if self.told.replace(text) != Some(text) {
+                    shared.warn(text);
+                    if cfg.webhook.status_messages {
+                        shared.send_status("The macro is waiting", text, STATUS_YELLOW, None);
+                    }
+                }
+            }
         }
-        Action::Relaunch(why) => force_relaunch(shared, &why),
     }
 }
 

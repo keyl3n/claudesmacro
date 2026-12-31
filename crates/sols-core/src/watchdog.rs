@@ -16,8 +16,12 @@ pub struct View {
     pub now: DateTime<Utc>,
     /// Whether the program runs. `None` when it doesn't, but isn't expected to either.
     pub running: Option<bool>,
+    /// Since when both Roblox and the macro run.
+    pub up_since: Option<DateTime<Utc>>,
     pub session: SessionState,
     pub session_at: Option<DateTime<Utc>>,
+    /// The session was recognized in a Roblox log before. If it never was, "unknown" says nothing.
+    pub log_known: bool,
     pub lost: Option<Lost>,
     /// When Start was last pressed because the game stayed on the title screen.
     pub pressed_at: Option<DateTime<Utc>>,
@@ -29,10 +33,14 @@ pub enum Action {
     PressStart,
     /// Holds the reason.
     Relaunch(String),
+    /// Nothing can be done about it, but the user should know.
+    Warn(&'static str),
 }
 
 /// Joining a server takes 15 to 30 seconds, and a few minutes on a slow PC. Longer than this, it's stuck.
 const JOINING_LIMIT: Duration = Duration::minutes(5);
+/// Roblox may stay outside the game for this long: on its home page, or in an error window.
+const OUTSIDE_LIMIT: Duration = Duration::minutes(5);
 
 pub fn decide(v: &View, cfg: &RelaunchConfig) -> Action {
     let since = |t: DateTime<Utc>| v.now - t;
@@ -42,8 +50,11 @@ pub fn decide(v: &View, cfg: &RelaunchConfig) -> Action {
         Some(false) => return Action::Relaunch("Roblox closed".into()),
         None => return Action::Wait,
     }
-    // A client that lost its connection still says that it's in the game.
-    if let Some(lost) = v.lost.as_ref().filter(|l| since(l.at) >= secs(cfg.recovery_window_s)) {
+    // A client that lost its connection still says that it's in the game. It gets time to rejoin by itself.
+    if let Some(lost) = &v.lost {
+        if since(lost.at) < secs(cfg.recovery_window_s) {
+            return Action::Wait;
+        }
         return Action::Relaunch(match lost.strength {
             DisconnectStrength::Strong => format!("disconnected ({})", lost.line),
             DisconnectStrength::Suspicion => format!("no rejoin after '{}'", lost.line),
@@ -58,6 +69,16 @@ pub fn decide(v: &View, cfg: &RelaunchConfig) -> Action {
         && v.pressed_at.is_none_or(|pressed| pressed < at)
     {
         return Action::PressStart;
+    }
+    if v.session == SessionState::Unknown
+        && let Some(up) = v.up_since
+        && since(v.session_at.map_or(up, |at| at.max(up))) >= OUTSIDE_LIMIT
+    {
+        return if v.log_known {
+            Action::Relaunch("Roblox is open, but not in the game".into())
+        } else {
+            Action::Warn("Roblox is open, but its log doesn't show whether it's in the game, so the macro only waits")
+        };
     }
     Action::Wait
 }
@@ -76,7 +97,16 @@ mod tests {
 
     /// Roblox in `session` since second 0, looked at in second `now`.
     fn view(session: SessionState, now: i64) -> View {
-        View { now: t(now), running: Some(true), session, session_at: Some(t(0)), lost: None, pressed_at: None }
+        View {
+            now: t(now),
+            running: Some(true),
+            up_since: Some(t(0)),
+            session,
+            session_at: Some(t(0)),
+            log_known: true,
+            lost: None,
+            pressed_at: None,
+        }
     }
 
     fn act(v: View) -> Action {
@@ -105,7 +135,7 @@ mod tests {
     fn a_disconnect_in_the_game() {
         use DisconnectStrength::{Strong, Suspicion};
         for session in [SessionState::InGame, SessionState::Menu, SessionState::Unknown] {
-            let v = View { lost: lost(1000, Strong), pressed_at: Some(t(5)), ..view(session, 1179) };
+            let v = View { lost: lost(1000, Strong), ..view(session, 1179) };
             assert_eq!(act(v.clone()), Action::Wait, "{session:?}");
             assert_eq!(act(View { now: t(1180), ..v }), relaunch("disconnected (x)"), "{session:?}");
         }
@@ -118,6 +148,22 @@ mod tests {
     fn a_slow_join() {
         assert_eq!(act(view(SessionState::Joining, 299)), Action::Wait);
         assert_eq!(act(view(SessionState::Joining, 300)), relaunch("stuck while joining a server"));
+    }
+
+    #[test]
+    fn outside_the_game() {
+        let v = view(SessionState::Unknown, 299);
+        assert_eq!(act(v.clone()), Action::Wait);
+        let v = View { now: t(300), ..v };
+        assert_eq!(act(v.clone()), relaunch("Roblox is open, but not in the game"));
+        // No session at all since the program started.
+        assert_eq!(act(View { session_at: None, ..v.clone() }), relaunch("Roblox is open, but not in the game"));
+        // It left the game, or was started, less than 5 minutes ago.
+        assert_eq!(act(View { session_at: Some(t(10)), ..v.clone() }), Action::Wait);
+        assert_eq!(act(View { up_since: Some(t(10)), ..v.clone() }), Action::Wait);
+        assert_eq!(act(View { up_since: None, ..v.clone() }), Action::Wait);
+        // It may well be in the game.
+        assert!(matches!(act(View { log_known: false, ..v }), Action::Warn(_)));
     }
 
     #[test]
