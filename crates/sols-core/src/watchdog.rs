@@ -31,6 +31,9 @@ pub enum Action {
     Relaunch(String),
 }
 
+/// Joining a server takes 15 to 30 seconds, and a few minutes on a slow PC. Longer than this, it's stuck.
+const JOINING_LIMIT: Duration = Duration::minutes(5);
+
 pub fn decide(v: &View, cfg: &RelaunchConfig) -> Action {
     let since = |t: DateTime<Utc>| v.now - t;
     let secs = |s: u32| Duration::seconds(i64::from(s));
@@ -45,6 +48,9 @@ pub fn decide(v: &View, cfg: &RelaunchConfig) -> Action {
             DisconnectStrength::Strong => format!("disconnected ({})", lost.line),
             DisconnectStrength::Suspicion => format!("no rejoin after '{}'", lost.line),
         });
+    }
+    if v.session == SessionState::Joining && v.session_at.is_some_and(|at| since(at) >= JOINING_LIMIT) {
+        return Action::Relaunch("stuck while joining a server".into());
     }
     if v.session == SessionState::Menu
         && let Some(at) = v.session_at
@@ -105,6 +111,13 @@ mod tests {
         }
         let v = View { lost: lost(1000, Suspicion), ..view(SessionState::InGame, 1180) };
         assert_eq!(act(v), relaunch("no rejoin after 'x'"));
+    }
+
+    /// Longer than the recovery window, which is for clients that don't rejoin at all.
+    #[test]
+    fn a_slow_join() {
+        assert_eq!(act(view(SessionState::Joining, 299)), Action::Wait);
+        assert_eq!(act(view(SessionState::Joining, 300)), relaunch("stuck while joining a server"));
     }
 
     #[test]

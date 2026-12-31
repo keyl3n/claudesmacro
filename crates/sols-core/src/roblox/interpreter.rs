@@ -27,6 +27,7 @@ pub struct LogInterpreter {
     session: SessionState,
     /// When the session became that.
     session_at: Option<DateTime<Utc>>,
+    joined_at: Option<DateTime<Utc>>,
     /// Set until the game shows a sign of life again. A client that lost its connection says nothing about its
     /// session, which stays "in game".
     lost: Option<Lost>,
@@ -43,6 +44,7 @@ impl LogInterpreter {
         Self {
             session: SessionState::Unknown,
             session_at: None,
+            joined_at: None,
             lost: None,
             in_game_since: None,
             biome: None,
@@ -107,6 +109,11 @@ impl LogInterpreter {
 
     /// The time of the first sign counts, but the clearest line.
     fn lose(&mut self, strength: DisconnectStrength, line: &str, at: DateTime<Utc>) {
+        // Roblox cleans up the connection to the old server 2 to 7 seconds after it began to join the new one.
+        let joining = self.joined_at.is_some_and(|t| at - t < Duration::seconds(30));
+        if strength == DisconnectStrength::Suspicion && (joining || self.session == SessionState::Joining) {
+            return;
+        }
         match &mut self.lost {
             Some(lost) if strength == DisconnectStrength::Strong => {
                 (lost.strength, lost.line) = (strength, line.to_string());
@@ -157,6 +164,7 @@ impl LogInterpreter {
                 self.job_id = Some(job_id.clone());
                 self.aura = None;
                 self.lost = None;
+                self.joined_at = Some(at);
                 self.set_session(SessionState::Joining, at, &mut out);
                 out.push(GameEvent::Joining { job_id, at });
             }
@@ -281,6 +289,23 @@ mod tests {
         i.feed(strong("x"), t(400));
         i.reset(t(410));
         assert_eq!((i.session(), i.session_at(), i.lost()), (SessionState::Unknown, Some(t(410)), None));
+    }
+
+    /// The order in every rejoin of the live logs.
+    #[test]
+    fn the_old_connection_ending_is_no_disconnect() {
+        let old = || Disconnect { strength: DisconnectStrength::Suspicion, line: "Client:Disconnect".into() };
+        let mut i = LogInterpreter::new(15);
+        i.feed(Joining { job_id: "j".into() }, t(0));
+        i.feed(old(), t(3));
+        assert_eq!(i.lost(), None);
+        // Faster than the clean-up.
+        i.feed(rpc("NORMAL", "In Main Menu"), t(4));
+        i.feed(old(), t(7));
+        assert_eq!(i.lost(), None);
+        // A clear one counts at any time.
+        i.feed(Disconnect { strength: DisconnectStrength::Strong, line: "error code: 277".into() }, t(8));
+        assert_eq!(i.lost().map(|l| l.at), Some(t(8)));
     }
 
     /// What the logs in a folder say about the session: `ROBLOX_LOGS=folder cargo test -- --ignored replay_logs
