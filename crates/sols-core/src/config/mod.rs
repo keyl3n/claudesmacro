@@ -335,8 +335,12 @@ pub struct MerchantConfig {
     pub ocr_interval_s: u32,
     /// Chat OCR: fuzzy match threshold (0..1).
     pub ocr_threshold: f32,
-    /// Ignore repeat detections of the same merchant within this many seconds.
-    pub dedupe_s: u32,
+    /// Ignore repeat detections of the same merchant within this many seconds. Merchants come at least 15
+    /// minutes apart.
+    pub repeat_after_s: u32,
+    /// The same setting up to v1.4.0, when its default of 600 was too short; moved by [`Config::normalize`].
+    #[serde(rename = "dedupe_s", skip_serializing)]
+    pub legacy_dedupe_s: Option<u32>,
     pub auto_buy: AutoBuyConfig,
 }
 
@@ -357,7 +361,8 @@ impl Default for MerchantConfig {
             include_link: true,
             ocr_interval_s: 10,
             ocr_threshold: 0.80,
-            dedupe_s: 600,
+            repeat_after_s: 900,
+            legacy_dedupe_s: None,
             auto_buy: AutoBuyConfig::default(),
         }
     }
@@ -1282,6 +1287,9 @@ impl Config {
         for m in merchants::MERCHANTS {
             self.merchants.rules.entry(m.name.to_string()).or_default();
         }
+        if let Some(s) = self.merchants.legacy_dedupe_s.take().filter(|s| *s != 600) {
+            self.merchants.repeat_after_s = s;
+        }
         self.merchants.auto_buy.normalize();
         self.fishing.auto_buy.normalize();
         for q in quests::QUEST_TYPES {
@@ -1523,6 +1531,22 @@ mod tests {
         let mut again: Config = serde_json::from_str(&json).unwrap();
         again.normalize();
         assert_eq!(again, cfg);
+    }
+
+    #[test]
+    fn the_old_repeat_filter_is_replaced_unless_it_was_changed() {
+        let load = |json: &str| {
+            let mut cfg: Config = serde_json::from_str(json).unwrap();
+            cfg.normalize();
+            cfg
+        };
+        assert_eq!(load(r#"{"merchants":{"dedupe_s":600}}"#).merchants.repeat_after_s, 900);
+        assert_eq!(load(r#"{"merchants":{"dedupe_s":120}}"#).merchants.repeat_after_s, 120);
+        assert_eq!(load("{}").merchants.repeat_after_s, 900);
+        // 600 can still be chosen.
+        let json = serde_json::to_string(&load(r#"{"merchants":{"repeat_after_s":600}}"#)).unwrap();
+        assert!(!json.contains("dedupe_s"));
+        assert_eq!(load(&json).merchants.repeat_after_s, 600);
     }
 
     #[test]

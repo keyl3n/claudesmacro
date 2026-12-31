@@ -26,7 +26,8 @@ use parking_lot::{Mutex, RwLock};
 use crate::automation::fishing::{self, FishingState};
 use crate::automation::tasks::{self, QueuedTask, TaskKind, TaskUpdate};
 use crate::automation::{
-    Abort, Control, Ctx, RunState, chat, eden, fishing_shop, memory_match, merchant_ocr, roll_question, schedule,
+    Abort, Control, Ctx, RunState, chat, eden, fishing_shop, memory_match, merchant, merchant_ocr, roll_question,
+    schedule,
 };
 use crate::config::calibration::{self, CalKind, Rect};
 use crate::config::{Config, IdleActivity, MerchantSource as CfgMerchantSource, Ping, settings};
@@ -1142,8 +1143,8 @@ fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
         GameEvent::Merchant { merchant, at, source } => {
             {
                 let mut seen = shared.merchant_seen.lock();
-                if seen.get(&merchant).is_some_and(|t| t.elapsed() < Duration::from_secs(cfg.merchants.dedupe_s as u64))
-                {
+                let repeat = Duration::from_secs(cfg.merchants.repeat_after_s as u64);
+                if seen.get(&merchant).is_some_and(|t| t.elapsed() < repeat) {
                     return;
                 }
                 seen.insert(merchant.clone(), Instant::now());
@@ -1168,7 +1169,12 @@ fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
             }
             let ab = &cfg.merchants.auto_buy;
             if ab.enabled {
-                if ab.wants_visit(&merchant) {
+                // The visit itself checks this too, but by then it has interrupted another task.
+                let visited = shared.state.read().merchant_visits.get(&merchant).map(|t| t.elapsed());
+                if let Some(ago) = visited.filter(|t| *t < merchant::REVISIT_AFTER) {
+                    let min = ago.as_secs() / 60;
+                    shared.info(format!("{merchant} was already visited {min} minutes ago, so no visit"));
+                } else if ab.wants_visit(&merchant) {
                     let kind = TaskKind::MerchantVisit { merchant: merchant.clone(), arrived_at: at.timestamp() };
                     shared.queue_task(kind, false);
                 } else {
@@ -1343,7 +1349,7 @@ fn supervisor_thread(shared: Arc<Shared>) {
                     shared.notice(chat::CLOSED);
                     shared.send_status("Chat closed", chat::CLOSED, STATUS_YELLOW, shared.client_screenshot());
                 }
-                for merchant in arrivals.update(&read.counts, read.visible) {
+                for merchant in arrivals.update(&read.counts, read.visible, Instant::now()) {
                     let _ = shared.event_tx.send((
                         GameEvent::Merchant {
                             merchant: merchant.to_string(),
@@ -1369,7 +1375,7 @@ fn supervisor_thread(shared: Arc<Shared>) {
                 && let Some(client) =
                     window::find_roblox_window().and_then(|w| w.is_foreground().then(|| w.client_rect()).flatten())
                 && let Some(read) = eden::read_chat(&cfg, client, &shared.ocr)
-                && !eden_arrivals.update(&read.counts, read.visible).is_empty()
+                && !eden_arrivals.update(&read.counts, read.visible, Instant::now()).is_empty()
             {
                 let _ = shared.event_tx.send((GameEvent::Eden { at: Utc::now() }, Some(read.crop.to_png())));
             }
