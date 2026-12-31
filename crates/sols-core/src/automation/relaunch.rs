@@ -209,7 +209,7 @@ fn form(url: &str) -> &str {
     url.split(['?', '&']).next().unwrap_or(url)
 }
 
-/// The client is alive but stuck on the title screen.
+/// The client is alive but stuck on the title screen. If it stays there, the watchdog relaunches.
 pub fn press_start_in_place(ctx: &mut Ctx) -> Step {
     if in_game(ctx, None) {
         return Ok(());
@@ -222,8 +222,7 @@ pub fn press_start_in_place(ctx: &mut Ctx) -> Step {
         ctx.moved = true;
         Ok(())
     } else {
-        ctx.shared.queue_task(super::TaskKind::Relaunch { reason: "stuck in the main menu".into() }, false);
-        fail("still in the main menu after 60 s; relaunching")
+        fail("still in the main menu after 60 s")
     }
 }
 
