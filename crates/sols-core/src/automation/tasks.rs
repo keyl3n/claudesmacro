@@ -258,6 +258,11 @@ impl TaskKind {
         }
     }
 
+    /// Gets Roblox (back) into the game, so it can't wait for that.
+    pub fn enters_game(&self) -> bool {
+        matches!(self, TaskKind::Relaunch { .. } | TaskKind::PressStart)
+    }
+
     /// Whether an NPC conversation or a fishing result window left open would be in this task's way.
     fn needs_clear_screen(&self) -> bool {
         !matches!(
@@ -350,6 +355,12 @@ pub struct QueuedTask {
 }
 
 impl QueuedTask {
+    /// Whether it can run now. While Roblox isn't in the game (`playing`), tasks keep their place in the queue;
+    /// those started by hand still run, and say what's wrong.
+    pub fn can_run(&self, playing: bool) -> bool {
+        playing || self.manual || self.kind.enters_game()
+    }
+
     pub fn prio(&self) -> u8 {
         self.kind.priority()
     }
