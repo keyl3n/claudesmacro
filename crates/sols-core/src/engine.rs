@@ -1613,6 +1613,8 @@ const DAILY_REWARD_AFTER_JOIN: Duration = Duration::from_secs(20);
 const FISHING_SHOP_RETRY: Duration = Duration::from_secs(60 * 60);
 /// The same for the Memory Match, when a walk to it didn't end in a game.
 const MEMORY_MATCH_RETRY: Duration = Duration::from_secs(30 * 60);
+/// When it ended in the middle of one.
+const MEMORY_MATCH_GO_ON: Duration = Duration::from_secs(3 * 60);
 
 impl Scheduler {
     fn new() -> Self {
@@ -1644,7 +1646,9 @@ impl Scheduler {
                 self.due.insert(item_key(&item, nth), now + Duration::from_secs(5 + 3 * i as u64));
             }
         }
-        self.due.insert("memory_match".into(), now + Duration::from_secs(200));
+        // A board from a stopped game covers the screen.
+        let memory_match = if memory_match::unfinished() { 5 } else { 200 };
+        self.due.insert("memory_match".into(), now + Duration::from_secs(memory_match));
         for i in 0..cfg.workshop.jobs.len() {
             if let Some((recipe, nth)) = cfg.workshop.job_ref(i) {
                 self.due.insert(workshop_key(&recipe, nth), now + Duration::from_secs(270));
@@ -2032,6 +2036,10 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
             let (moved, abort) = execute(&shared, &t, &mut fishing_state);
             if moved {
                 idle_dirty = true;
+            }
+            if matches!(abort, Some(Abort::Failed(_))) && t.kind == TaskKind::MemoryMatch && memory_match::unfinished()
+            {
+                sched.due.insert("memory_match".into(), Instant::now() + MEMORY_MATCH_GO_ON);
             }
             if let Some(Abort::Preempted) = abort {
                 sched.retry_soon(&t.kind);
