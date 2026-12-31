@@ -1,9 +1,11 @@
 //! Stella's cauldron crafting (EndSol `_potion_prep_sequence` / `_potion_simple_session`).
 
+use std::collections::HashMap;
+
 use crate::config::{AutoAddState, CraftJob};
 use crate::tracking::stats::Stat;
 
-use super::ctx::{Ctx, Step, fail};
+use super::ctx::{Abort, Ctx, Step, fail};
 use super::{paths, ui};
 
 /// Distance between neighbouring potion slots in the cauldron list, as a fraction of the client
@@ -87,6 +89,8 @@ fn open_cauldron(ctx: &mut Ctx) -> Step {
     fail("Stella's cauldron did not open; check that the 'stella_cauldron' path ends next to the cauldron")
 }
 
+const CRAFT_BUTTON: &str = "potion_craft_button";
+
 /// One "Add Everything + Craft" cycle as (button, ms to wait after clicking it). Both buttons are on the Add
 /// Ingredients panel, so its X has to come after Craft. The X leaves the panel closed whether or not Craft already
 /// closed it, so the next cycle's Open Recipe click always opens it. Without the X calibrated the panel's state
@@ -97,30 +101,94 @@ fn cycle_clicks(first: bool, can_close: bool, add_wait: u64, craft_wait: u64) ->
         clicks.push(("potion_recipe_button", 2000));
     }
     clicks.push(("potion_add_everything_button", add_wait));
-    clicks.push(("potion_craft_button", craft_wait));
+    clicks.push((CRAFT_BUTTON, craft_wait));
     if can_close {
         clicks.push(("potion_add_cancel_button", 400));
     }
     clicks
 }
 
-/// The scheduled crafting session: every enabled job from the Crafting settings.
+/// How far an interrupted job got, so it goes on there instead of starting over (`SharedState::craft_progress`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Progress {
+    done: u32,
+    of: u32,
+}
+
+impl Progress {
+    fn is_finished(self) -> bool {
+        self.done >= self.of
+    }
+}
+
+/// The cycles of a job that are done already. Nothing counts if their number was changed in the settings.
+fn done_before(progress: Option<&Progress>, cycles: u32) -> u32 {
+    progress.filter(|p| p.of == cycles).map_or(0, |p| p.done)
+}
+
+/// A job on a trip to the cauldron.
+struct Work {
+    job: CraftJob,
+    /// Its entry in `SharedState::craft_progress`.
+    key: String,
+}
+
+impl Work {
+    fn cycles(&self) -> u32 {
+        self.job.cycles.max(1)
+    }
+}
+
+/// Jobs that came due and all of them (Run now, the Schedule page) don't share their progress.
+fn progress_key(all: bool, potion: &str, nth: usize) -> String {
+    format!("{}:{}:{nth}", if all { "all" } else { "due" }, crate::util::norm_key(potion))
+}
+
+/// The jobs of an interrupted [`TaskKind::CraftDue`](super::tasks::TaskKind) that aren't finished.
+pub fn unfinished(progress: &mut HashMap<String, Progress>, jobs: &[(String, usize)]) -> Vec<(String, usize)> {
+    let mut left = jobs.to_vec();
+    left.retain(|(potion, nth)| {
+        let key = progress_key(false, potion, *nth);
+        let finished = progress.get(&key).is_some_and(|p| p.is_finished());
+        if finished {
+            progress.remove(&key);
+        }
+        !finished
+    });
+    left
+}
+
+/// Every enabled job from the Crafting settings.
 pub fn run(ctx: &mut Ctx) -> Step {
-    let jobs: Vec<_> =
-        ctx.cfg.crafting.jobs.iter().filter(|j| j.enabled && !j.potion.trim().is_empty()).cloned().collect();
-    craft(ctx, jobs)
+    let cfg = &ctx.cfg.crafting;
+    let work = (0..cfg.jobs.len())
+        .filter_map(|i| cfg.job_ref(i).map(|(potion, nth)| (&cfg.jobs[i], progress_key(true, &potion, nth))))
+        .filter(|(job, _)| wanted(job))
+        .map(|(job, key)| Work { job: job.clone(), key })
+        .collect();
+    craft(ctx, work)
 }
 
 /// The scheduled jobs that came due (see [`TaskKind::CraftDue`](super::tasks::TaskKind)). Jobs
 /// switched off or removed since they were queued are left out.
 pub fn run_due(ctx: &mut Ctx, due: &[(String, usize)]) -> Step {
-    let jobs: Vec<_> = due
+    let work = due
         .iter()
-        .filter_map(|(potion, nth)| ctx.cfg.crafting.job(potion, *nth))
-        .filter(|j| j.enabled && !j.potion.trim().is_empty())
-        .cloned()
+        .filter_map(|(potion, nth)| Some((ctx.cfg.crafting.job(potion, *nth)?, progress_key(false, potion, *nth))))
+        .filter(|(job, _)| wanted(job))
+        .map(|(job, key)| Work { job: job.clone(), key })
         .collect();
-    craft(ctx, jobs)
+    craft(ctx, work)
+}
+
+fn wanted(job: &CraftJob) -> bool {
+    job.enabled && !job.potion.trim().is_empty()
+}
+
+/// Craft `potion` once, for a daily quest.
+pub fn craft_once(ctx: &mut Ctx, potion: &str) -> Step {
+    let job = CraftJob { enabled: true, potion: potion.to_string(), cycles: 1, ..CraftJob::default() };
+    craft(ctx, vec![Work { job, key: format!("quest:{potion}") }])
 }
 
 /// Calibration entries crafting can't run without.
@@ -132,9 +200,26 @@ pub const REQUIRED: &[&str] = &[
     "potion_craft_button",
 ];
 
-/// Walk to the cauldron and craft `jobs` (also used for "Craft <potion>" daily quests).
-pub fn craft(ctx: &mut Ctx, jobs: Vec<CraftJob>) -> Step {
-    if jobs.is_empty() {
+/// Walk to the cauldron and craft what's left of `work`.
+fn craft(ctx: &mut Ctx, work: Vec<Work>) -> Step {
+    let keys: Vec<String> = work.iter().map(|w| w.key.clone()).collect();
+    let result = craft_left(ctx, work);
+    // After an interruption it goes on where it was.
+    if matches!(result, Ok(()) | Err(Abort::Failed(_))) {
+        let mut st = ctx.shared.state.write();
+        for key in keys {
+            st.craft_progress.remove(&key);
+        }
+    }
+    result
+}
+
+fn craft_left(ctx: &mut Ctx, mut work: Vec<Work>) -> Step {
+    {
+        let st = ctx.shared.state.read();
+        work.retain(|w| done_before(st.craft_progress.get(&w.key), w.cycles()) < w.cycles());
+    }
+    if work.is_empty() {
         return Ok(());
     }
     for k in REQUIRED {
@@ -150,7 +235,7 @@ pub fn craft(ctx: &mut Ctx, jobs: Vec<CraftJob>) -> Step {
     paths::play_named(ctx, "stella_cauldron")?;
     // Not cut off halfway, so it's known whether there's a cauldron to close.
     ctx.critical(open_cauldron)?;
-    let crafted = craft_jobs(ctx, jobs);
+    let crafted = work.iter().try_for_each(|w| craft_job(ctx, w));
     // Also when a step failed or another task takes over: no other menu opens behind the cauldron. (A Stop
     // can't click.)
     let closed = ctx.critical(|ctx| close_cauldron(ctx, crafted.is_ok()));
@@ -175,45 +260,73 @@ fn close_cauldron(ctx: &mut Ctx, finished: bool) -> Step {
     Ok(())
 }
 
-/// Craft `jobs` at the open cauldron.
-fn craft_jobs(ctx: &mut Ctx, jobs: Vec<CraftJob>) -> Step {
+/// Craft one job at the open cauldron, from the cycle where it was interrupted.
+fn craft_job(ctx: &mut Ctx, work: &Work) -> Step {
+    let (potion, cycles) = (&work.job.potion, work.cycles());
+    let before = done_before(ctx.shared.state.read().craft_progress.get(&work.key), cycles);
+    let mut done = before;
+    let result = craft_cycles(ctx, work, &mut done);
+    let now = done - before;
+    if now > 0 {
+        ctx.stat(Stat::Crafted(potion, now as u64));
+    }
+    match (&result, done < cycles) {
+        (Ok(()), _) | (_, false) if before == 0 => ctx.log(format!("Crafted {potion} ({cycles} cycles)")),
+        (Ok(()), _) | (_, false) => {
+            ctx.log(format!("Crafted {potion} ({now} more cycles, {cycles} with those from before)"));
+        }
+        (Err(_), true) if now == 0 => {}
+        (Err(_), true) => ctx.log(format!("Crafted {potion} ({done} of {cycles} cycles) before it was interrupted")),
+    }
+    result
+}
+
+fn craft_cycles(ctx: &mut Ctx, work: &Work, done: &mut u32) -> Step {
     let (add_wait, craft_wait) = (
         (ctx.cfg.crafting.add_wait_s.max(0.3) * 1000.0) as u64,
         (ctx.cfg.crafting.craft_wait_s.max(1.0) * 1000.0) as u64,
     );
-    for job in jobs {
-        ctx.status(format!("Crafting {}", job.potion));
-        if ctx.has_key("potion_items_tab") {
-            ctx.click_key("potion_items_tab")?;
-            ctx.sleep_ms(300)?;
-            ctx.click_key("potion_items_tab")?;
-            ctx.sleep_ms(300)?;
-        }
-        ctx.click_key("potion_search_bar")?;
-        ctx.sleep_ms(400)?;
-        ctx.ctrl_a()?;
-        ctx.tap("backspace", 40)?;
-        let (search, slot) = crate::data::recipes::cauldron_lookup(&job.potion);
-        ctx.type_text(&super::ui::exact_search(&search))?;
-        ctx.tap("enter", 40)?;
-        ctx.sleep_ms(1500)?;
-        let (x, y) = ctx.point("potion_first_potion_slot_pos")?;
-        let client_h = ctx.client()?.h;
-        let y = y + (slot as f64 * SLOT_SPACING * client_h as f64).round() as i32;
-        for _ in 0..2 {
-            ctx.click_xy(x, y)?;
-            ctx.sleep_ms(300)?;
-        }
-        ensure_auto(ctx, ctx.cfg.crafting.auto_state)?;
-        let can_close = ctx.has_key("potion_add_cancel_button");
-        for cycle in 0..job.cycles.max(1) {
-            for (key, wait_ms) in cycle_clicks(cycle == 0, can_close, add_wait, craft_wait) {
+    let (potion, cycles) = (&work.job.potion, work.cycles());
+    ctx.status(format!("Crafting {potion}"));
+    if ctx.has_key("potion_items_tab") {
+        ctx.click_key("potion_items_tab")?;
+        ctx.sleep_ms(300)?;
+        ctx.click_key("potion_items_tab")?;
+        ctx.sleep_ms(300)?;
+    }
+    ctx.click_key("potion_search_bar")?;
+    ctx.sleep_ms(400)?;
+    ctx.ctrl_a()?;
+    ctx.tap("backspace", 40)?;
+    let (search, slot) = crate::data::recipes::cauldron_lookup(potion);
+    ctx.type_text(&super::ui::exact_search(&search))?;
+    ctx.tap("enter", 40)?;
+    ctx.sleep_ms(1500)?;
+    let (x, y) = ctx.point("potion_first_potion_slot_pos")?;
+    let client_h = ctx.client()?.h;
+    let y = y + (slot as f64 * SLOT_SPACING * client_h as f64).round() as i32;
+    for _ in 0..2 {
+        ctx.click_xy(x, y)?;
+        ctx.sleep_ms(300)?;
+    }
+    ensure_auto(ctx, ctx.cfg.crafting.auto_state)?;
+    let can_close = ctx.has_key("potion_add_cancel_button");
+    let mut first = true;
+    while *done < cycles {
+        ctx.status(format!("Crafting {potion} ({} of {cycles})", *done + 1));
+        for (key, wait_ms) in cycle_clicks(first, can_close, add_wait, craft_wait) {
+            if key == CRAFT_BUTTON {
+                // It counts as soon as it's clicked: most interruptions come in the wait after it.
+                ctx.critical(|ctx| ctx.click_key(key))?;
+                *done += 1;
+                let progress = Progress { done: *done, of: cycles };
+                ctx.shared.state.write().craft_progress.insert(work.key.clone(), progress);
+            } else {
                 ctx.click_key(key)?;
-                ctx.sleep_ms(wait_ms)?;
             }
+            ctx.sleep_ms(wait_ms)?;
         }
-        ctx.stat(Stat::Crafted(&job.potion, job.cycles.max(1) as u64));
-        ctx.log(format!("Crafted {} ({} cycles)", job.potion, job.cycles.max(1)));
+        first = false;
     }
     Ok(())
 }
@@ -228,6 +341,27 @@ mod tests {
         assert_eq!(classify_auto([22, 66, 17]), Some(AutoAddState::On));
         assert_eq!(classify_auto([18, 66, 54]), Some(AutoAddState::OnCraft));
         assert_eq!(classify_auto([200, 30, 30]), None);
+    }
+
+    #[test]
+    fn an_interrupted_job_goes_on_where_it_was() {
+        assert_eq!(done_before(None, 5), 0);
+        assert_eq!(done_before(Some(&Progress { done: 3, of: 5 }), 5), 3);
+        // The number of cycles was changed since.
+        assert_eq!(done_before(Some(&Progress { done: 3, of: 5 }), 8), 0);
+
+        let job = |potion: &str| (potion.to_string(), 0);
+        let jobs = [job("Rage Potion"), job("Haste Potion I"), job("Lucky Potion L")];
+        let mut progress = HashMap::from([
+            (progress_key(false, "rage potion", 0), Progress { done: 80, of: 80 }),
+            (progress_key(false, "Haste Potion I", 0), Progress { done: 62, of: 80 }),
+            // Another trip, with every job.
+            (progress_key(true, "Lucky Potion L", 0), Progress { done: 5, of: 5 }),
+        ]);
+        assert_eq!(unfinished(&mut progress, &jobs), jobs[1..]);
+        // The next time the finished one is due, it starts from zero.
+        assert_eq!(unfinished(&mut progress, &jobs), jobs);
+        assert_eq!(progress.len(), 2);
     }
 
     #[test]

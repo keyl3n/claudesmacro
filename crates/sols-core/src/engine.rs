@@ -26,8 +26,8 @@ use parking_lot::{Mutex, RwLock};
 use crate::automation::fishing::{self, FishingState};
 use crate::automation::tasks::{self, QueuedTask, TaskKind, TaskUpdate};
 use crate::automation::{
-    Abort, Control, Ctx, RunState, chat, eden, fishing_shop, memory_match, merchant, merchant_ocr, roll_question,
-    schedule, ui,
+    Abort, Control, Ctx, RunState, chat, crafting, eden, fishing_shop, memory_match, merchant, merchant_ocr,
+    roll_question, schedule, ui,
 };
 use crate::config::calibration::{self, CalKind, Rect};
 use crate::config::{Config, IdleActivity, MerchantSource as CfgMerchantSource, Ping, settings};
@@ -122,6 +122,8 @@ pub struct SharedState {
     /// Captain Flarg's shop may be open (a sale or a purchase didn't get to close it); the next task
     /// or character reset closes it first.
     pub fishing_shop_open: bool,
+    /// The craft jobs that were interrupted, or finished on a trip that was.
+    pub craft_progress: HashMap<String, crafting::Progress>,
     /// Captain Flarg's buy button stopped taking clicks, which lasts until Roblox joins a server again.
     pub fishing_shop_stuck: bool,
     /// The relaunch that's due is for Captain Flarg's buy button: shop there again after it. Holds whether
@@ -1989,6 +1991,9 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
                     continue;
                 }
                 waiting_since = None;
+                if !shared.state.read().craft_progress.is_empty() {
+                    shared.state.write().craft_progress.clear();
+                }
                 shared.control.sleep(Duration::from_millis(300));
                 continue;
             }
@@ -2041,21 +2046,25 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
             {
                 sched.due.insert("memory_match".into(), Instant::now() + MEMORY_MATCH_GO_ON);
             }
-            if let Some(Abort::Preempted) = abort {
-                sched.retry_soon(&t.kind);
-                // From the Schedule page, so there's no interval that brings it back.
-                if !t.manual && matches!(t.kind, TaskKind::Crafting | TaskKind::Workshop) {
-                    queue.push(t);
-                    continue;
+            // Stopped, but the macro still runs: for a relaunch.
+            let relaunch = abort == Some(Abort::Stopped) && shared.control.state() == RunState::Running;
+            let rejoined = abort == Some(Abort::Rejoined) || relaunch;
+            let preempted = abort == Some(Abort::Preempted);
+            if preempted || (rejoined && !t.manual) {
+                let mut kind = t.kind.clone();
+                if let TaskKind::CraftDue { jobs } = &mut kind {
+                    *jobs = crafting::unfinished(&mut shared.state.write().craft_progress, jobs);
                 }
+                sched.retry_soon(&kind);
             }
-            if let Some(Abort::Rejoined) = abort
-                && !t.manual
-            {
-                sched.retry_soon(&t.kind);
-                if t.kind.again_after_rejoin() {
-                    queue.push(t);
-                }
+            // There's no interval that brings these back. (Crafting: from the Schedule page.)
+            let again = if preempted {
+                matches!(t.kind, TaskKind::Crafting | TaskKind::Workshop)
+            } else {
+                rejoined && t.kind.again_after_rejoin()
+            };
+            if again && !t.manual {
+                queue.push(t);
             }
             continue;
         }
