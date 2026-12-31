@@ -10,7 +10,7 @@ use crate::platform::input;
 use crate::platform::ocr::OcrOptions;
 
 use super::chat;
-use super::ctx::{Ctx, Step, fail};
+use super::ctx::{Abort, Ctx, Step, fail};
 
 /// Esc -> R -> Enter (respawn at spawn; also leaves Limbo). Waits for the respawn.
 pub fn reset_character(ctx: &mut Ctx) -> Step {
@@ -121,12 +121,12 @@ pub fn reopen_chat(ctx: &mut Ctx) -> Step {
 
 /// Run `f` with the chat window closed when it would be in the way, then put it back the way it
 /// was. Runs uninterrupted by other tasks so the chat isn't left closed by a preemption; after a
-/// failure inside `f` the chat is still reopened (after a Stop, [`chat::restore`] does it later).
+/// failure inside `f` the chat is still reopened (after a Stop or a rejoin, [`chat::restore`] does it later).
 pub fn with_chat_closed<T>(ctx: &mut Ctx, f: impl FnOnce(&mut Ctx) -> Step<T>) -> Step<T> {
     ctx.critical(|ctx| {
         let closed = close_chat(ctx)?;
         let r = f(ctx);
-        if closed && !matches!(r, Err(super::ctx::Abort::Stopped)) {
+        if closed && !matches!(r, Err(Abort::Stopped | Abort::Rejoined)) {
             reopen_chat(ctx)?;
         }
         r

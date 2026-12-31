@@ -101,8 +101,8 @@ fn visit(ctx: &mut Ctx, jobs: Vec<WorkshopJob>) -> Step {
         ctx.checkpoint()?;
         ctx.critical(|ctx| work_on(ctx, job))
     });
-    // Also when a step failed or another task takes over. (A Stop can't click.)
-    if worked != Err(Abort::Stopped) {
+    // Also when a step failed or another task takes over. (After a Stop nothing can be clicked.)
+    if !matches!(worked, Err(Abort::Stopped | Abort::Rejoined)) {
         ctx.critical(close)?;
     }
     worked

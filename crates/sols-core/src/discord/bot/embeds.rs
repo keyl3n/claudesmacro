@@ -216,6 +216,9 @@ pub fn task_result(label: &str, result: &Result<(), Abort>) -> (String, String, 
         Err(Abort::Preempted) => {
             ("interrupted", "A higher-priority task needed the game. Run it again later.", STATUS_YELLOW)
         }
+        Err(Abort::Rejoined) => {
+            ("interrupted", "The game joined a server again in the middle of it. Run it again.", STATUS_YELLOW)
+        }
         Err(Abort::Failed(m)) => ("failed", m.as_str(), STATUS_RED),
     };
     (format!("{label}: {end}"), desc.to_string(), color)

@@ -105,12 +105,12 @@ pub fn visit(ctx: &mut Ctx) -> Step {
     let result = buy(ctx, &cfg, &mut report);
     finish(ctx, &cfg, &report);
     // Whatever happened, don't leave the window in front of the next task.
-    if !matches!(result, Err(Abort::Stopped)) {
+    if !matches!(result, Err(Abort::Stopped | Abort::Rejoined)) {
         ctx.critical(storage_view::close_auras)?;
     }
     match result {
         // It would start over soon after, and buy more than "Most upgrades at a time".
-        Err(Abort::Preempted) if !report.prices.is_empty() => Ok(()),
+        Err(Abort::Preempted | Abort::Rejoined) if !report.prices.is_empty() => Ok(()),
         other => other,
     }
 }

@@ -339,8 +339,8 @@ pub fn unequip(ctx: &mut Ctx) -> Step {
             );
         }
         let outcome = unequip_open(ctx, p, state);
-        if matches!(outcome, Err(Abort::Stopped)) {
-            return Err(Abort::Stopped);
+        if let Err(e @ (Abort::Stopped | Abort::Rejoined)) = outcome {
+            return Err(e);
         }
         close_storage(ctx, p)?;
         match outcome? {
