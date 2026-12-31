@@ -212,6 +212,11 @@ fn finish(ctx: &mut Ctx, cfg: &StorageUpgradeConfig, report: &Report) {
     }
 }
 
+/// Your Coins, read in the bottom left corner. `None` when that isn't calibrated or can't be read.
+pub(super) fn your_coins(ctx: &mut Ctx) -> Step<Option<u64>> {
+    if ctx.has_key(COINS) { read(ctx, COINS) } else { Ok(None) }
+}
+
 /// The number in a calibrated area right now.
 fn look(ctx: &mut Ctx, key: &str) -> Step<Option<u64>> {
     let r = ctx.region(key)?;
