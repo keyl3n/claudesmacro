@@ -20,6 +20,9 @@ This version fixes the problems found in a check of the whole macro. They were t
   - Fixed the macro not noticing the game's "no merchant spawned" popup and waiting half a minute for an answer
   - Fixed **Purchase** being clicked for items you don't have enough Coins for
 - **Added a buying order for merchants.** On the Merchants page, drag the dots to put what matters most first. When a merchant has several ticked items, the macro buys them from top to bottom, as long as you can pay for them. Until you change it, the most expensive ones come first
+- **Added buying from Fischl.** The macro walks to her once a day, turns over her cards and buys the items you ticked on the Merchants page. You choose for each item whether to pay with Coins, with Points, or with whichever is the better deal, and how much of both to keep
+  - Fixed Fischl's conversation staying open after a stray click or key press and blocking every task after it
+  - Added the places for talking to NPCs and for your Coins to the 1920x1080 fullscreen preset
 - **Added support for the Christmas 2026 event.** The macro walks to the Christmas Roulette every two hours, or as often as you like, and spins it until your Snowflakes are used up. You can set a limit if you're saving them. It's on the new Christmas page and off by default
   - Added the nine new auras and their rarities
   - It's always Snowy during the event when no other biome is on, so you get a message after every biome. If that's too many, untick Snowy on the Biomes page
