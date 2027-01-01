@@ -8,7 +8,9 @@ use sols_core::util::fmt_rarity;
 
 use crate::app::App;
 use crate::tutorial::{self, Spot};
-use crate::widgets::{biome_checklist, csv_editor, help, ping_editor, section_title};
+use crate::widgets::{
+    DRAG_HANDLE_WIDTH, biome_checklist, cell, csv_editor, drag_list, help, ping_editor, section_title,
+};
 
 /// The slash commands on the Discord bot page, in the order the bot registers them.
 const BOT_COMMANDS: &[(&str, &str)] = &[
@@ -340,6 +342,10 @@ pub fn merchants(app: &mut App, ui: &mut Ui, st: &SharedState) {
     });
 }
 
+/// The columns of a merchant's item list: width and title.
+const MERCHANT_COLUMNS: [(f32, &str); 4] =
+    [(190.0, "Buy"), (120.0, "How many (0 = all)"), (110.0, "Price each"), (90.0, "Most in stock")];
+
 /// Merchants page: automatic purchasing (teleport to a merchant that arrived and buy).
 fn auto_buy(app: &mut App, ui: &mut Ui) {
     let ab = &mut app.draft.merchants.auto_buy;
@@ -366,26 +372,32 @@ fn auto_buy(app: &mut App, ui: &mut Ui) {
     });
     for m in merchants::MERCHANTS {
         let rules = ab.items.entry(m.name.to_string()).or_default();
+        let order = ab.order.entry(m.name.to_string()).or_default();
         let ticked = rules.values().filter(|r| r.buy).count();
         let currency =
             m.shop.first().map_or("", |i| if i.currency == merchants::Currency::Points { "points" } else { "coins" });
         egui::CollapsingHeader::new(format!("{} (sells for {currency}): {ticked} ticked", m.name))
             .id_salt(("auto_buy", m.name))
             .show(ui, |ui| {
-                egui::Grid::new(("auto_buy_items", m.name)).num_columns(4).striped(true).show(ui, |ui| {
-                    ui.weak("Buy");
-                    ui.weak("How many (0 = all)");
-                    ui.weak("Price each");
-                    ui.weak("Most in stock");
-                    ui.end_row();
-                    for item in m.shop {
-                        let r = rules.entry(item.name.to_string()).or_default();
-                        ui.checkbox(&mut r.buy, item.name);
-                        ui.add(egui::DragValue::new(&mut r.amount).range(0..=999));
-                        ui.label(item.currency.amount(item.price));
-                        ui.label(item.max_stock.to_string());
-                        ui.end_row();
+                help(
+                    ui,
+                    "Ticked items are bought from top to bottom, as long as you can pay for them. Drag the dots to \
+                     change the order.",
+                );
+                ui.horizontal(|ui| {
+                    ui.add_space(DRAG_HANDLE_WIDTH + ui.spacing().item_spacing.x);
+                    for (width, title) in MERCHANT_COLUMNS {
+                        cell(ui, width, |ui| ui.weak(title));
                     }
+                });
+                drag_list(ui, ("auto_buy_items", m.name), order, |ui, _, name| {
+                    let Some(item) = merchants::shop_item(m.name, name) else { return };
+                    let r = rules.entry(item.name.to_string()).or_default();
+                    let [(buy, _), (amount, _), (price, _), (stock, _)] = MERCHANT_COLUMNS;
+                    cell(ui, buy, |ui| ui.checkbox(&mut r.buy, item.name));
+                    cell(ui, amount, |ui| ui.add(egui::DragValue::new(&mut r.amount).range(0..=999)));
+                    cell(ui, price, |ui| ui.label(item.currency.amount(item.price)));
+                    cell(ui, stock, |ui| ui.label(item.max_stock.to_string()));
                 });
                 if m.name == "Rin" {
                     help(ui, "Most talismans can only be bought after finishing Rin's trials.");

@@ -225,8 +225,9 @@ chat stays closed for 10 minutes, you get a warning in the log and on the webhoo
 
 On the Merchants page, turn on **Visit merchants when they arrive** and tick what to buy from each merchant. The
 lists hold everything Mari, the Jester and Rin can stock, with the wiki's prices. **How many** is a number, or 0 for
-as many as the shop sells (Set to Max). For the Jester you can also tick biome items to give his **Item Exchanger**
-for Dark Points first, with how many to keep.
+as many as the shop sells (Set to Max). When a merchant has several ticked items, the macro buys them from the top of
+the list to the bottom, as long as you can pay for them: drag the dots to put what matters most first. For the Jester
+you can also tick biome items to give his **Item Exchanger** for Dark Points first, with how many to keep.
 
 You need a **Merchant Teleporter** (the game's Robux shop) and merchant detection (Detect from, on the same page). When
 a merchant arrives, the macro:
@@ -234,9 +235,9 @@ a merchant arrives, the macro:
 1. resets your character (this also leaves Limbo and reels in a fishing line), uses the Merchant Teleporter and
    presses E,
 2. reads the name in the dialogue box, clicks through the dialogue and picks **Open** (or the Jester's **Exchange**),
-3. clicks each item in the shop and reads its name, then sets the amount to 1 and reads the price on the Purchase
-   button. An item whose price doesn't match the list is never bought (that's how a misread "Lucky Potion" is told
-   apart from "Lucky Potion L"), and the log says what it read,
+3. clicks each item in the shop and reads its name. Then it goes through the ticked ones in your order, sets the amount
+   to 1 and reads the price on the Purchase button. An item whose price doesn't match the list is never bought (that's
+   how a misread "Lucky Potion" is told apart from "Lucky Potion L"), and the log says what it read,
 4. sets the amount (never more than "Stock Left"), checks that the price follows, buys, and checks that the stock went
    down,
 5. closes the shop, posts what it bought to the webhook, and goes back to its idle activity.

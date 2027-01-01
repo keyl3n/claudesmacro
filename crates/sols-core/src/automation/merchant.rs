@@ -62,8 +62,8 @@ const CAMERA_LEVEL_PX: i32 = 130;
 
 /// Shop item buttons per row.
 const TABS: i32 = 5;
-/// Item button clicks per window, at most (rescans after a purchase included).
-const MAX_TAB_CLICKS: u32 = 30;
+/// Item button clicks per window, at most. Five items that all sell out take 34, looking again after each included.
+const MAX_TAB_CLICKS: u32 = 40;
 
 pub const REQUIRED: &[&str] = &[
     "npc_dialogue_box",
@@ -706,23 +706,18 @@ fn set_amount(ctx: &mut Ctx, n: u64) -> Step {
     ctx.sleep_ms(400)
 }
 
-/// Walk the item buttons, calling `handle` for each item not seen yet; `handle` returns true when
-/// it changed the window's contents (bought / exchanged), which restarts the walk from the first
-/// button, since a sold-out item may drop off the row. `scroll`: the row may hold more than 5
-/// items (the Jester's Item Exchanger); look past the first 5 with the mouse wheel.
+/// Walk the Item Exchanger's buttons, calling `handle` for each item not seen yet; `handle` returns true
+/// when it exchanged something, which restarts the walk from the first button, since an item that's all gone
+/// may drop off the row. The row may hold more than 5 items: look past the first 5 with the mouse wheel.
 fn walk_items(
     ctx: &mut Ctx,
     names: &[&'static str],
-    scroll: bool,
     mut handle: impl FnMut(&mut Ctx, &str, Vec<&'static str>) -> Step<bool>,
 ) -> Step {
     let mut seen: Vec<&'static str> = Vec::new();
     let mut clicks = 0;
     for page in 0..4 {
         if page > 0 {
-            if !scroll {
-                break;
-            }
             let (x, y) = ctx.region("merchant_item_tabs_region")?.center();
             input::smooth_move_to(x, y, 4, Duration::from_millis(40));
             // Wheel down: a row that can't scroll hands it to the camera, which only zooms out.
@@ -779,15 +774,98 @@ fn by_price<'a>(
     items.into_iter().find(|i| i.price == unit && currency.is_none_or(|c| c == i.currency))
 }
 
-fn buy_items(ctx: &mut Ctx, m: &'static MerchantInfo, ab: &AutoBuyConfig, report: &mut Report) -> Step {
-    let names: Vec<&'static str> = m.shop.iter().map(|i| i.name).collect();
-    walk_items(ctx, &names, false, |ctx, title, cands| {
-        if !cands.iter().any(|c| ab.buy_rule(m.name, c).is_some()) {
-            ctx.log(format!("{} has {}: not ticked", m.name, cands[0]));
-            return Ok(false);
+/// One of the shop's item buttons.
+#[derive(Debug)]
+struct Offer {
+    slot: i32,
+    title: String,
+    /// The items the title can be; none when it isn't in the item list.
+    cands: Vec<&'static str>,
+}
+
+/// An open shop, as far as choosing what to buy next needs it.
+trait ShopRow {
+    /// Click an item button; the item's title and what it can be.
+    fn look(&mut self, slot: i32) -> Step<(String, Vec<&'static str>)>;
+    /// Buy the item that was clicked last.
+    fn buy(&mut self, title: &str, cands: &[&'static str]) -> Step;
+}
+
+/// Look at every item the shop has.
+fn read_row(shop: &mut impl ShopRow) -> Step<Vec<Offer>> {
+    let mut row: Vec<Offer> = Vec::new();
+    for slot in 0..TABS {
+        let (title, cands) = shop.look(slot)?;
+        // An empty slot, or the click didn't change the item.
+        if !title.is_empty() && row.last().is_none_or(|o| o.title != title) {
+            row.push(Offer { slot, title, cands });
         }
-        buy_one(ctx, m, ab, title, &cands, report)
-    })
+    }
+    Ok(row)
+}
+
+/// What to buy next: the most important item that wasn't tried yet. `wanted`: the ticked items, the most
+/// important first.
+fn next_offer<'a>(row: &'a [Offer], wanted: &[&str], tried: &[&str]) -> Option<&'a Offer> {
+    let place = |o: &Offer| wanted.iter().position(|w| !tried.contains(w) && o.cands.contains(w));
+    row.iter().filter_map(|o| Some((place(o)?, o))).min_by_key(|(place, _)| *place).map(|(_, o)| o)
+}
+
+/// Buy the `wanted` items of the `row`, the most important first.
+fn buy_in_order(shop: &mut impl ShopRow, mut row: Vec<Offer>, wanted: &[&str]) -> Step {
+    let mut clicks = TABS as u32;
+    let mut tried: Vec<&'static str> = Vec::new();
+    while clicks < MAX_TAB_CLICKS
+        && let Some(offer) = next_offer(&row, wanted, &tried)
+    {
+        clicks += 1;
+        let (title, cands) = shop.look(offer.slot)?;
+        if cands == offer.cands {
+            tried.extend(&cands);
+            shop.buy(&title, &cands)?;
+        } else {
+            // An item that sold out can leave the row, and the ones after it move up.
+            row = read_row(shop)?;
+            clicks += TABS as u32;
+        }
+    }
+    Ok(())
+}
+
+struct OpenShop<'a> {
+    ctx: &'a mut Ctx,
+    m: &'static MerchantInfo,
+    ab: &'a AutoBuyConfig,
+    names: Vec<&'static str>,
+    report: &'a mut Report,
+}
+
+impl ShopRow for OpenShop<'_> {
+    fn look(&mut self, slot: i32) -> Step<(String, Vec<&'static str>)> {
+        click_tab(self.ctx, slot)?;
+        read_title(self.ctx, &self.names)
+    }
+
+    fn buy(&mut self, title: &str, cands: &[&'static str]) -> Step {
+        buy_one(self.ctx, self.m, self.ab, title, cands, self.report)
+    }
+}
+
+fn buy_items(ctx: &mut Ctx, m: &'static MerchantInfo, ab: &AutoBuyConfig, report: &mut Report) -> Step {
+    let wanted = ab.wanted(m.name);
+    let mut shop = OpenShop { ctx, m, ab, names: m.shop.iter().map(|i| i.name).collect(), report };
+    let row = read_row(&mut shop)?;
+    let has: Vec<String> = row
+        .iter()
+        .map(|o| match o.cands.first() {
+            None => format!("'{}' (not in the item list)", o.title),
+            Some(name) if o.cands.iter().any(|c| wanted.contains(c)) => name.to_string(),
+            Some(name) => format!("{name} (not ticked)"),
+        })
+        .collect();
+    let has = if has.is_empty() { "nothing that could be read".to_string() } else { has.join(", ") };
+    shop.ctx.log(format!("{} has {has}", m.name));
+    buy_in_order(&mut shop, row, &wanted)
 }
 
 /// Why the price can't be paid, if that's certain. `have`: what you have of its currency (`None`: unknown).
@@ -796,7 +874,7 @@ fn too_expensive(item: &ShopItem, price: u64, have: Option<u64>) -> Option<Strin
     Some(format!("it costs {} and you have {}", item.currency.amount(price), crate::util::group_thousands(have)))
 }
 
-/// Buy the item the shop shows (one of `cands`). Returns whether something was bought.
+/// Buy the item the shop shows (one of `cands`).
 fn buy_one(
     ctx: &mut Ctx,
     m: &'static MerchantInfo,
@@ -804,14 +882,14 @@ fn buy_one(
     title: &str,
     cands: &[&'static str],
     report: &mut Report,
-) -> Step<bool> {
+) -> Step {
     // The price of one tells the item apart from a misread name (e.g. Lucky Potion vs. L).
     set_amount(ctx, 1)?;
     let known: Vec<&ShopItem> = cands.iter().filter_map(|c| merchants::shop_item(m.name, c)).collect();
     let Some((unit, currency)) = read_price(ctx, |n| known.iter().any(|i| i.price == n))? else {
         let shot = ctx.save_shot("merchant", "price");
         ctx.warn(format!("{}: couldn't read the price of '{title}'; not buying it.{shot}", m.name));
-        return Ok(false);
+        return Ok(());
     };
     let Some(item) = by_price(known.iter().copied(), unit, currency) else {
         let expected: Vec<String> =
@@ -823,16 +901,16 @@ fn buy_one(
             currency.map_or_else(|| crate::util::group_thousands(unit), |c| c.amount(unit)),
             expected.join(" / ")
         ));
-        return Ok(false);
+        return Ok(());
     };
     let Some(rule) = ab.buy_rule(m.name, item.name) else {
         ctx.log(format!("{} has {}: not ticked", m.name, item.name));
-        return Ok(false);
+        return Ok(());
     };
     let stock = read_stock(ctx)?;
     if stock == Some(0) {
         ctx.log(format!("{} has {}, but it's sold out", m.name, item.name));
-        return Ok(false);
+        return Ok(());
     }
     // How many: the rule's amount (at most the stock), or Set to Max.
     let units = if rule.amount == 0 && ctx.has_key("merchant_set_max_button") {
@@ -849,7 +927,7 @@ fn buy_one(
                     other.map(|p| p.0),
                     item.name
                 ));
-                return Ok(false);
+                return Ok(());
             }
         }
     } else {
@@ -861,10 +939,10 @@ fn buy_one(
             "{}: the shop wants to sell {units} {} but only {stock:?} are left; not buying",
             m.name, item.name
         ));
-        return Ok(false);
+        return Ok(());
     }
     if units == 0 {
-        return Ok(false);
+        return Ok(());
     }
     if !(rule.amount == 0 && ctx.has_key("merchant_set_max_button")) && units > 1 {
         set_amount(ctx, units)?;
@@ -878,7 +956,7 @@ fn buy_one(
                     other.map(|p| p.0),
                     units * unit
                 ));
-                return Ok(false);
+                return Ok(());
             }
         }
     }
@@ -886,7 +964,7 @@ fn buy_one(
     let have = if item.currency == Currency::Coins { storage_upgrade::your_coins(ctx)? } else { None };
     if let Some(why) = too_expensive(item, units * unit, have) {
         ctx.log(format!("{}: not buying {units}x {}: {why}", m.name, item.name));
-        return Ok(false);
+        return Ok(());
     }
     ctx.status(format!("Buying {units}x {} from {}", item.name, m.name));
     ctx.click_key_center("merchant_purchase_button")?;
@@ -917,7 +995,7 @@ fn buy_one(
                 "{}: clicked Purchase for {units}x {}, but the stock stayed at {before} (not enough {currency_word}?)",
                 m.name, item.name
             ));
-            return Ok(false);
+            return Ok(());
         }
     } else {
         ctx.sleep_ms(1500)?;
@@ -937,7 +1015,7 @@ fn buy_one(
     ctx.log(format!("{}: bought {bought}x {} for {}", m.name, item.name, item.currency.amount(bought * unit)));
     report.bought.push(format!("{bought}x {} ({})", item.name, item.currency.amount(bought * unit)));
     ctx.stat(Stat::MerchantBought(item.name, bought));
-    Ok(true)
+    Ok(())
 }
 
 fn exchange_items(ctx: &mut Ctx, ab: &AutoBuyConfig, report: &mut Report) -> Step {
@@ -945,7 +1023,7 @@ fn exchange_items(ctx: &mut Ctx, ab: &AutoBuyConfig, report: &mut Report) -> Ste
         return fail("exchanging needs the Item Exchanger entries calibrated (Calibration page, Merchants group)");
     }
     let names: Vec<&'static str> = merchants::JESTER_EXCHANGE.iter().map(|i| i.name).collect();
-    walk_items(ctx, &names, true, |ctx, title, cands| {
+    walk_items(ctx, &names, |ctx, title, cands| {
         if !cands.iter().any(|c| ab.jester_exchange.get(*c).is_some_and(|r| r.exchange)) {
             ctx.log(format!("Item Exchanger: {} is not ticked", cands[0]));
             return Ok(false);
@@ -1032,6 +1110,56 @@ fn send_summary(ctx: &mut Ctx, m: &MerchantInfo, report: Report) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A shop whose sold-out items leave the row, like the game's.
+    struct FakeShop {
+        row: Vec<&'static str>,
+        shown: usize,
+        coins: u64,
+        bought: Vec<&'static str>,
+        looks: u32,
+    }
+
+    impl ShopRow for FakeShop {
+        fn look(&mut self, slot: i32) -> Step<(String, Vec<&'static str>)> {
+            self.looks += 1;
+            self.shown = slot as usize;
+            let title = self.row.get(self.shown).copied().unwrap_or_default();
+            let names: Vec<&'static str> = merchants::MARI_SHOP.iter().map(|i| i.name).collect();
+            Ok((title.to_string(), merchants::find_names(title, &names)))
+        }
+
+        fn buy(&mut self, title: &str, _: &[&'static str]) -> Step {
+            let price = merchants::shop_item("Mari", title).unwrap().price;
+            if price <= self.coins {
+                self.coins -= price;
+                self.bought.push(self.row.remove(self.shown));
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_most_important_items_are_bought_first() {
+        let buy = |row: &[&'static str], coins: u64, wanted: &[&str]| {
+            let mut shop = FakeShop { row: row.to_vec(), shown: 0, coins, bought: Vec::new(), looks: 0 };
+            let row = read_row(&mut shop).unwrap();
+            buy_in_order(&mut shop, row, wanted).unwrap();
+            assert!(shop.looks <= MAX_TAB_CLICKS, "{} clicks", shop.looks);
+            shop.bought
+        };
+        let row = ["Lucky Potion", "Gear A", "Fortune Spoid I", "Void Coin", "Mixed Potion"];
+        let all = ["Void Coin", "Mixed Potion", "Gear A", "Lucky Potion", "Fortune Spoid I"];
+        // In the user's order, although each one that sells out moves the others.
+        assert_eq!(buy(&row, 1_000_000, &all), all);
+        // The Coins go to what matters most, and what can't be paid doesn't stop the rest.
+        assert_eq!(buy(&row, 505_000, &all), ["Void Coin", "Mixed Potion", "Lucky Potion"]);
+        assert_eq!(buy(&row, 20_000, &all), ["Mixed Potion", "Gear A", "Lucky Potion", "Fortune Spoid I"]);
+        // Only what's ticked and there.
+        assert_eq!(buy(&row, 1_000_000, &["Gear B", "Gear A"]), ["Gear A"]);
+        assert!(buy(&row, 1_000_000, &[]).is_empty());
+        assert!(buy(&[], 1_000_000, &all).is_empty());
+    }
 
     #[test]
     fn window_titles() {

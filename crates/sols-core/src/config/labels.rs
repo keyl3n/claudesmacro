@@ -53,6 +53,7 @@ const LABELS: &[(&str, &str)] = &[
     ("reel_max_s", "Stop reeling after (s)"),
     ("sell_all_rounds", "Times to click Sell All per visit"),
     ("auto_buy", "Automatic purchasing"),
+    ("order", "Buying order"),
     ("jester_exchange", "Jester's Item Exchanger"),
     ("repeat_after_s", "Ignore repeats of the same merchant for (s)"),
     ("webhook_summary", "Post what was bought to the webhook"),
