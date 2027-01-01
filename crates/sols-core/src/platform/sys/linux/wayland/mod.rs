@@ -166,6 +166,13 @@ fn missing() -> Vec<SetupStep> {
             Extension::NeedsLogin => {
                 step("The GNOME extension is installed. Log out and back in to start it.".into(), None)
             }
+            Extension::Broken(why) => step(
+                format!(
+                    "GNOME couldn't start the macro's extension, probably because this version of GNOME is newer than the \
+                     macro. Look for an update of the macro. ({why})"
+                ),
+                None,
+            ),
             Extension::Missing => step(
                 "GNOME doesn't tell programs where windows are. A small extension lets the macro find the Roblox \
                  window (and no other)."
