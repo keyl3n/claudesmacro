@@ -130,6 +130,8 @@ pub struct SharedState {
     pub fishing_shop_open: bool,
     /// The biome before the one that's about to start.
     pub ended_biome: Option<String>,
+    /// The last biome that the macro did something for, and when it started (see `missed_biome`).
+    pub handled_biome: Option<(String, DateTime<Utc>)>,
     /// The craft jobs that were interrupted, or finished on a trip that was.
     pub craft_progress: HashMap<String, crafting::Progress>,
     /// Captain Flarg's buy button stopped taking clicks, which lasts until Roblox joins a server again.
@@ -890,6 +892,7 @@ fn start_macro(shared: &Arc<Shared>) {
         RunState::Paused => {
             shared.control.set_state(RunState::Running);
             shared.info("Resumed");
+            catch_up_biome(shared);
             return;
         }
         RunState::Stopped => {}
@@ -929,6 +932,7 @@ fn start_macro(shared: &Arc<Shared>) {
         shared.warn(text);
         shared.notice(text);
     }
+    catch_up_biome(shared);
 }
 
 fn toggle_pause(shared: &Arc<Shared>) {
@@ -944,6 +948,7 @@ fn toggle_pause(shared: &Arc<Shared>) {
         RunState::Paused => {
             shared.control.set_state(RunState::Running);
             shared.info("Resumed");
+            catch_up_biome(shared);
         }
         RunState::Stopped => {}
     }
@@ -1086,6 +1091,75 @@ fn in_list(list: &[String], biome: &str) -> bool {
     list.iter().any(|b| biomes::same_biome(b, biome))
 }
 
+/// How the macro came to know of a biome.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BiomeSeen {
+    Starting,
+    /// It was there when a server was joined.
+    AtJoin,
+    /// It was there when the macro was started or resumed.
+    AtStart,
+}
+
+/// The biome that's on now, if nothing was done for it yet: it began while the macro was stopped or paused.
+fn missed_biome(st: &SharedState) -> Option<(String, DateTime<Utc>)> {
+    st.biome.clone().filter(|b| st.playing() && st.handled_biome.as_ref() != Some(b))
+}
+
+/// On Start and Resume: a biome that's already on gets its items, its message and its other tasks too.
+fn catch_up_biome(shared: &Shared) {
+    let Some((biome, at)) = missed_biome(&shared.state.read()) else { return };
+    shared.info(format!("Biome that was already on: {biome}"));
+    on_biome(shared, &shared.config.load_full(), (&biome, at), BiomeSeen::AtStart, None);
+}
+
+/// Do what the settings say for a biome. `before` is the one it followed.
+fn on_biome(shared: &Shared, cfg: &Config, (biome, at): (&str, DateTime<Utc>), when: BiomeSeen, before: Option<&str>) {
+    // Start can be pressed just before its event arrives here.
+    let this = Some((biome.to_string(), at));
+    if std::mem::replace(&mut shared.state.write().handled_biome, this.clone()) == this {
+        return;
+    }
+    let rare = cfg.biomes.is_rare(biome);
+    let announce = match when {
+        BiomeSeen::Starting => true,
+        BiomeSeen::AtJoin => cfg.biomes.announce_present_at_join,
+        BiomeSeen::AtStart => cfg.biomes.announce_present_at_join || rare,
+    };
+    if cfg.biomes.enabled && announce {
+        let rule = cfg.biomes.rule_for(biome);
+        if rare || rule.notify_start {
+            let ping = if rare && cfg.biomes.rare_ping_everyone { Ping::Everyone } else { rule.ping.clone() };
+            let link = link_for(cfg, cfg.biomes.include_link);
+            let shot = if rare && cfg.webhook.screenshot_rare_biomes { shared.client_screenshot() } else { None };
+            let payload = messages::biome_started(biome, at, link.as_deref(), &ping, rare);
+            shared.webhook_send(payload, shot);
+        }
+    }
+    let (in_limbo, quests, last_offer) = {
+        let st = shared.state.read();
+        (st.in_limbo, st.active_quests.clone(), st.last_grail_offer)
+    };
+    if cfg.general.idle_activity == IdleActivity::Limbo && in_limbo && in_list(&cfg.limbo.exit_biomes, biome) {
+        shared.queue_task(TaskKind::LimboExit { biome: biome.to_string() }, false);
+    } else if !cfg.items.for_biome(biome).is_empty() {
+        shared.queue_task(TaskKind::BiomeItems { biome: biome.to_string() }, false);
+    }
+    let for_quest = quests
+        .iter()
+        .any(|q| q.type_id == "resonance" && q.biome.as_deref().is_some_and(|b| biomes::same_biome(b, biome)));
+    let again = Duration::from_secs(u64::from(cfg.grail.every_min) * 60);
+    let for_buff = cfg.grail.wants(biome) && last_offer.is_none_or(|t| t.elapsed() >= again);
+    if for_quest || for_buff {
+        shared.queue_task(TaskKind::Resonance { biome: biome.to_string() }, false);
+    }
+    if cfg.auto_roll.enabled
+        && let Some(kind) = auto_roll::on_biome_change(&cfg.auto_roll.off_in_biomes, before, biome)
+    {
+        shared.queue_task(kind, false);
+    }
+}
+
 fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
     let cfg = shared.config.load_full();
     let running = shared.control.state() == RunState::Running;
@@ -1102,42 +1176,9 @@ fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
                 st.record(Stat::Biome(&biome));
                 st.add_history("biome", format!("{biome} started"));
             }
-            if !running {
-                return;
-            }
-            let rare = cfg.biomes.is_rare(&biome);
-            if cfg.biomes.enabled && (!at_join || cfg.biomes.announce_present_at_join) {
-                let rule = cfg.biomes.rule_for(&biome);
-                if rare || rule.notify_start {
-                    let ping = if rare && cfg.biomes.rare_ping_everyone { Ping::Everyone } else { rule.ping.clone() };
-                    let link = link_for(&cfg, cfg.biomes.include_link);
-                    let shot =
-                        if rare && cfg.webhook.screenshot_rare_biomes { shared.client_screenshot() } else { None };
-                    let payload = messages::biome_started(&biome, at, link.as_deref(), &ping, rare);
-                    shared.webhook_send(payload, shot);
-                }
-            }
-            let (in_limbo, quests, last_offer) = {
-                let st = shared.state.read();
-                (st.in_limbo, st.active_quests.clone(), st.last_grail_offer)
-            };
-            if cfg.general.idle_activity == IdleActivity::Limbo && in_limbo && in_list(&cfg.limbo.exit_biomes, &biome) {
-                shared.queue_task(TaskKind::LimboExit { biome: biome.clone() }, false);
-            } else if !cfg.items.for_biome(&biome).is_empty() {
-                shared.queue_task(TaskKind::BiomeItems { biome: biome.clone() }, false);
-            }
-            let for_quest = quests
-                .iter()
-                .any(|q| q.type_id == "resonance" && q.biome.as_deref().is_some_and(|b| biomes::same_biome(b, &biome)));
-            let again = Duration::from_secs(u64::from(cfg.grail.every_min) * 60);
-            let for_buff = cfg.grail.wants(&biome) && last_offer.is_none_or(|t| t.elapsed() >= again);
-            if for_quest || for_buff {
-                shared.queue_task(TaskKind::Resonance { biome: biome.clone() }, false);
-            }
-            if cfg.auto_roll.enabled
-                && let Some(kind) = auto_roll::on_biome_change(&cfg.auto_roll.off_in_biomes, before.as_deref(), &biome)
-            {
-                shared.queue_task(kind, false);
+            let when = if at_join { BiomeSeen::AtJoin } else { BiomeSeen::Starting };
+            if running {
+                on_biome(shared, &cfg, (&biome, at), when, before.as_deref());
             }
         }
         GameEvent::BiomeEnded { biome, started, at } => {
@@ -2296,6 +2337,28 @@ pub fn run_hosts_helper(action: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_biome_from_before_start_is_handled_once() {
+        let at = Utc::now();
+        let biome = |name: &str, at| Some((name.to_string(), at));
+        let mut st = SharedState {
+            session: SessionState::InGame,
+            biome: biome("Glitched", at),
+            handled_biome: biome("Normal", at - chrono::Duration::minutes(20)),
+            ..Default::default()
+        };
+        assert_eq!(missed_biome(&st), biome("Glitched", at));
+        st.handled_biome = st.biome.clone();
+        // Stop and Start during the same biome.
+        assert_eq!(missed_biome(&st), None);
+        // The same biome came again.
+        st.biome = biome("Glitched", at + chrono::Duration::minutes(40));
+        assert_eq!(missed_biome(&st), st.biome);
+        // Its event comes when the server is joined.
+        st.session = SessionState::Joining;
+        assert_eq!(missed_biome(&st), None);
+    }
 
     #[test]
     fn tasks_wait_until_the_game_is_back() {
