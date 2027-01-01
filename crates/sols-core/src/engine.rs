@@ -433,6 +433,8 @@ impl Engine {
         let s = shared.clone();
         shared.keep_running("supervisor", "watches the game", move || supervisor_thread(&s));
         let s = shared.clone();
+        shared.keep_running("chat", "reads the chat", move || chat_thread(&s));
+        let s = shared.clone();
         shared.keep_running(ACTOR, "plays the game", move || actor_thread(&s, &task_rx));
         let s = shared.clone();
         spawn("startup-checks", move || {
@@ -1445,7 +1447,6 @@ fn check_sight(shared: &Shared, cfg: &Config, sight: &mut watchdog::Sight) {
 
 fn supervisor_thread(shared: &Arc<Shared>) {
     let mut last_watchdog = Instant::now();
-    let mut last_ocr = Instant::now();
     let mut last_save = Instant::now();
     let mut last_stats_hook = Instant::now();
     let mut last_slow = Instant::now() - Duration::from_secs(120);
@@ -1459,11 +1460,6 @@ fn supervisor_thread(shared: &Arc<Shared>) {
              while the window was small. The Status page has a button to fill it in again.",
         );
     }
-    let mut arrivals = merchant_ocr::ArrivalTracker::default();
-    let mut last_eden = Instant::now();
-    let mut eden_arrivals = merchant_ocr::ArrivalTracker::default();
-    let mut chat_for: Option<(bool, Option<String>)> = None;
-    let mut chat_watch = chat::Watch::default();
     let mut last_question = Instant::now();
     let mut question = roll_question::Watch::default();
     loop {
@@ -1489,68 +1485,6 @@ fn supervisor_thread(shared: &Arc<Shared>) {
             top_up_calibration(shared, &cfg);
             watchdog.check(shared, &cfg);
             check_sight(shared, &cfg, &mut sight);
-        }
-
-        // The chat changes completely with a new server, and lines already in it when the macro
-        // starts are not new arrivals: start over (the first read only takes note of them). A
-        // pause keeps what was seen, so an arrival during the pause is reported on resume.
-        let chat_key = (shared.control.state() != RunState::Stopped, shared.state.read().job_id.clone());
-        if chat_for.as_ref() != Some(&chat_key) {
-            arrivals.reset();
-            eden_arrivals.reset();
-            chat_for = Some(chat_key);
-        }
-        if running
-            && cfg.merchants.detect()
-            && cfg.merchants.source != CfgMerchantSource::Logs
-            && last_ocr.elapsed() >= Duration::from_secs(cfg.merchants.ocr_interval_s.max(3) as u64)
-        {
-            last_ocr = Instant::now();
-            let ok = {
-                let st = shared.state.read();
-                st.playing()
-            };
-            if ok
-                && shared.ocr.status().is_ok()
-                && let Some(client) =
-                    window::find_roblox_window().and_then(|w| w.is_foreground().then(|| w.client_rect()).flatten())
-                && let Some(read) = merchant_ocr::read(&cfg, client, &shared.ocr)
-            {
-                if chat_watch.update(chat::is_open(&cfg.calibration, client), read.visible, Instant::now()) {
-                    shared.warn(chat::CLOSED);
-                    shared.notice(chat::CLOSED);
-                    shared.send_status("Chat closed", chat::CLOSED, STATUS_YELLOW, shared.client_screenshot());
-                }
-                for merchant in arrivals.update(&read.counts, read.visible, Instant::now()) {
-                    let _ = shared.event_tx.send((
-                        GameEvent::Merchant {
-                            merchant: merchant.to_string(),
-                            at: Utc::now(),
-                            source: MerchantSource::ChatOcr,
-                        },
-                        Some(read.crop.to_png()),
-                    ));
-                }
-            }
-        }
-
-        let ec = &cfg.limbo.eden;
-        if running && (ec.enabled || ec.sign_contract) && last_eden.elapsed() >= EDEN_CHECK {
-            last_eden = Instant::now();
-            // Only somebody in The Limbo gets the message.
-            let ok = {
-                let st = shared.state.read();
-                st.playing() && st.in_limbo
-            };
-            if ok
-                && shared.ocr.status().is_ok()
-                && let Some(client) =
-                    window::find_roblox_window().and_then(|w| w.is_foreground().then(|| w.client_rect()).flatten())
-                && let Some(read) = eden::read_chat(&cfg, client, &shared.ocr)
-                && !eden_arrivals.update(&read.counts, read.visible, Instant::now()).is_empty()
-            {
-                let _ = shared.event_tx.send((GameEvent::Eden { at: Utc::now() }, Some(read.crop.to_png())));
-            }
         }
 
         if running && last_question.elapsed() >= ROLL_QUESTION_CHECK {
@@ -1618,6 +1552,84 @@ fn supervisor_thread(shared: &Arc<Shared>) {
             let mut st = shared.state.write();
             st.fflag_warnings = warnings;
             st.ocr_ok = Some(ocr);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Reads the chat for merchants and Eden. On a thread of its own, because a reading can take seconds, and the supervisor
+/// has hotkeys to handle.
+fn chat_thread(shared: &Arc<Shared>) {
+    let mut last_ocr = Instant::now();
+    let mut arrivals = merchant_ocr::ArrivalTracker::default();
+    let mut last_eden = Instant::now();
+    let mut eden_arrivals = merchant_ocr::ArrivalTracker::default();
+    let mut chat_for: Option<(bool, Option<String>)> = None;
+    let mut chat_watch = chat::Watch::default();
+    loop {
+        let cfg = shared.config.load_full();
+        let running = shared.control.state() == RunState::Running;
+
+        // The chat changes completely with a new server, and lines already in it when the macro
+        // starts are not new arrivals: start over (the first read only takes note of them). A
+        // pause keeps what was seen, so an arrival during the pause is reported on resume.
+        let chat_key = (shared.control.state() != RunState::Stopped, shared.state.read().job_id.clone());
+        if chat_for.as_ref() != Some(&chat_key) {
+            arrivals.reset();
+            eden_arrivals.reset();
+            chat_for = Some(chat_key);
+        }
+        if running
+            && cfg.merchants.detect()
+            && cfg.merchants.source != CfgMerchantSource::Logs
+            && last_ocr.elapsed() >= Duration::from_secs(cfg.merchants.ocr_interval_s.max(3) as u64)
+        {
+            last_ocr = Instant::now();
+            let ok = {
+                let st = shared.state.read();
+                st.playing()
+            };
+            if ok
+                && shared.ocr.status().is_ok()
+                && let Some(client) =
+                    window::find_roblox_window().and_then(|w| w.is_foreground().then(|| w.client_rect()).flatten())
+                && let Some(read) = merchant_ocr::read(&cfg, client, &shared.ocr)
+            {
+                if chat_watch.update(chat::is_open(&cfg.calibration, client), read.visible, Instant::now()) {
+                    shared.warn(chat::CLOSED);
+                    shared.notice(chat::CLOSED);
+                    shared.send_status("Chat closed", chat::CLOSED, STATUS_YELLOW, shared.client_screenshot());
+                }
+                for merchant in arrivals.update(&read.counts, read.visible, Instant::now()) {
+                    let _ = shared.event_tx.send((
+                        GameEvent::Merchant {
+                            merchant: merchant.to_string(),
+                            at: Utc::now(),
+                            source: MerchantSource::ChatOcr,
+                        },
+                        Some(read.crop.to_png()),
+                    ));
+                }
+            }
+        }
+
+        let ec = &cfg.limbo.eden;
+        if running && (ec.enabled || ec.sign_contract) && last_eden.elapsed() >= EDEN_CHECK {
+            last_eden = Instant::now();
+            // Only somebody in The Limbo gets the message.
+            let ok = {
+                let st = shared.state.read();
+                st.playing() && st.in_limbo
+            };
+            if ok
+                && shared.ocr.status().is_ok()
+                && let Some(client) =
+                    window::find_roblox_window().and_then(|w| w.is_foreground().then(|| w.client_rect()).flatten())
+                && let Some(read) = eden::read_chat(&cfg, client, &shared.ocr)
+                && !eden_arrivals.update(&read.counts, read.visible, Instant::now()).is_empty()
+            {
+                let _ = shared.event_tx.send((GameEvent::Eden { at: Utc::now() }, Some(read.crop.to_png())));
+            }
         }
         std::thread::sleep(Duration::from_millis(100));
     }
