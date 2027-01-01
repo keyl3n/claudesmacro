@@ -11,6 +11,13 @@ use windows::Security::Cryptography::CryptographicBuffer;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::core::HSTRING;
 
+/// The largest width and height the engine takes, which is up to the system (10,000 on a Windows 11 of 2026).
+pub fn max_size() -> u32 {
+    /// A cautious one, for when Windows doesn't say.
+    const UNKNOWN: u32 = 2_600;
+    OcrEngine::MaxImageDimension().unwrap_or(UNKNOWN)
+}
+
 pub struct Engine(OcrEngine);
 
 impl Engine {

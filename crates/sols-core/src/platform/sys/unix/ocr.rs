@@ -10,6 +10,11 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, anyhow, bail};
 
+/// The largest width and height to send. Tesseract takes up to 32,767, but the time it needs grows with the size.
+pub fn max_size() -> u32 {
+    10_000
+}
+
 pub struct Engine {
     program: PathBuf,
 }

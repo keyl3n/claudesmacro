@@ -4,7 +4,7 @@
 //! (see `sys::ocr`). An engine that can't be created surfaces as an `Err` from
 //! [`OcrService::status`] and disables the OCR features.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
@@ -164,6 +164,24 @@ impl Worker {
     }
 }
 
+/// The largest width and height the engine takes.
+fn max_size() -> u32 {
+    static MAX: OnceLock<u32> = OnceLock::new();
+    *MAX.get_or_init(super::sys::ocr::max_size)
+}
+
+/// The size to read a `w` by `h` picture at: `scale` times its own, or less if that's over `max`. A picture that is
+/// too large itself is made smaller.
+fn size_for(w: u32, h: u32, scale: u32, max: u32) -> (u32, u32) {
+    let longest = w.max(h);
+    let scale = scale.clamp(1, (max / longest).max(1));
+    if longest <= max {
+        return (w * scale, h * scale);
+    }
+    let shrink = |side: u32| (u64::from(side) * u64::from(max) / u64::from(longest)).max(1) as u32;
+    (shrink(w), shrink(h))
+}
+
 /// Mask/grayscale -> autocontrast -> dark-text-on-light -> upscale -> BGRA.
 pub fn preprocess(frame: &Frame, opts: OcrOptions) -> (u32, u32, Vec<u8>) {
     let (w, h) = (frame.rect.w.max(1) as u32, frame.rect.h.max(1) as u32);
@@ -203,13 +221,9 @@ pub fn preprocess(frame: &Frame, opts: OcrOptions) -> (u32, u32, Vec<u8>) {
             p[0] = v;
         }
     }
-    let max_dim = 9_000u32;
-    let mut scale = opts.scale.max(1);
-    while scale > 1 && (w * scale > max_dim || h * scale > max_dim) {
-        scale -= 1;
-    }
-    let gray = if scale > 1 {
-        image::imageops::resize(&gray, w * scale, h * scale, image::imageops::FilterType::Triangle)
+    let size = size_for(w, h, opts.scale, max_size());
+    let gray = if size != (w, h) {
+        image::imageops::resize(&gray, size.0, size.1, image::imageops::FilterType::Triangle)
     } else {
         gray
     };
@@ -234,6 +248,17 @@ mod tests {
         assert_eq!(bgra.len(), 12 * 6 * 4);
         let (_, _, masked) = preprocess(&f, OcrOptions { scale: 1, color_mask: Some(([10, 10, 10], 0)) });
         assert_eq!(masked[0], 0); // matching pixels become dark text
+    }
+
+    #[test]
+    fn pictures_fit_the_engine() {
+        assert_eq!(size_for(950, 100, 3, 10_000), (2_850, 300));
+        // With a lower limit.
+        assert_eq!(size_for(950, 100, 3, 2_600), (1_900, 200));
+        assert_eq!(size_for(2_000, 100, 3, 2_600), (2_000, 100));
+        assert_eq!(size_for(3_840, 1_200, 2, 2_600), (2_600, 812));
+        assert_eq!(size_for(5, 20_000, 1, 10_000), (2, 10_000));
+        assert!((2_600..=32_767).contains(&max_size()), "{}", max_size());
     }
 
     /// Real OCR round trip on a rendered screen region is environment-dependent; just make sure
