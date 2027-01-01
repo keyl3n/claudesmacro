@@ -167,11 +167,7 @@ fn shoot(ctx: &mut Ctx, w: &Window, search: &str) -> Step {
 }
 
 fn inside(ctx: &mut Ctx, w: &Window, search: &str) -> Step {
-    // Clicked twice like in item use: the first click on a freshly opened window can go missing.
-    ctx.click_key(w.tab)?;
-    ctx.sleep_ms(250)?;
-    ctx.click_key(w.tab)?;
-    ctx.sleep_ms(300)?;
+    show_tab(ctx, w.tab)?;
     set_search(ctx, w, search)?;
     ctx.sleep_ms(500)?;
     let list = ctx.region(w.list)?;
@@ -188,6 +184,15 @@ fn inside(ctx: &mut Ctx, w: &Window, search: &str) -> Step {
         }
         None => fail("taking the screenshot failed"),
     }
+}
+
+/// Show a tab of the open window. Clicked twice like in item use: the first click on a freshly opened window can go
+/// missing.
+pub(super) fn show_tab(ctx: &mut Ctx, tab: &str) -> Step {
+    ctx.click_key(tab)?;
+    ctx.sleep_ms(250)?;
+    ctx.click_key(tab)?;
+    ctx.sleep_ms(300)
 }
 
 /// Clear the search box and type `text` (nothing for an empty search).
