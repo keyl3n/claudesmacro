@@ -35,6 +35,8 @@ It runs on **Windows** (the Roblox client), **Linux** (the [Sober](https://sober
   also walk there and pick the contract.
 - **Item rules**: per biome, a list of items and amounts to use (in an order you drag into place) when it
   starts; or items every N minutes (with optional biome limits).
+- **??? potions**: uses the blue (1st Anniversary) and gold (3rd Anniversary) ones, one after the other, and never the
+  white one, which doesn't work anymore.
 - **Aura unequip** before every walk.
 - **Daily quests**, the **Season Pass** "Claim All", the **daily login reward** (claimed and closed when the
   Daily Rewards window opens after the daily reset), and **Stella's cauldron** crafting (each potion on its own
@@ -340,6 +342,26 @@ With **Walk to Eden and pick the contract** it also goes there with the `eden` p
 the character falls, the macro notices the screen going black and starts over, up to eight times. **Walk to Eden** tries only
 the walk. Nobody has seen the macro meet Eden yet, so what it says to Eden is based on the wiki. It posts the options it saw
 and what it picked.
+
+## ??? potions
+
+The winter events give out potions that are all named "???". Two of them still work:
+
+| Name in the macro | Effect |
+|---|---|
+| ??? (1st Anniversary, blue) | x2 final luck for a week, but not during some events |
+| ??? (3rd Anniversary, gold) | x2 total luck for 24 hours |
+
+On the Items page, **Keep active** puts one on a timer, or you choose it by this name like any other item. Only one of them
+works at a time, so the macro uses the next one only after the last one is over (`data/anniversary_potions.json`). It doesn't
+know about potions you used yourself. **Use now** ignores this.
+
+It finds the potion by the colour of its name, and then checks its description. The white one (2nd Anniversary) doesn't do
+anything anymore and is never used.
+
+**The macro isn't always accurate and may use one of your ??? potions by accident**, even if none of your rules name one. It
+reads the description of every item before it presses Use and stops if it belongs to a ??? potion, but a misread text or a
+wrong click is still possible. This check needs the **Item description** area on the Calibration page.
 
 ## Grail of Resonance
 
