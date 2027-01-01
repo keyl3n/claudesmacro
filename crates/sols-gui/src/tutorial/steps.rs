@@ -732,6 +732,24 @@ pub const CHAPTERS: &[Chapter] = &[
                 ],
                 checks: checks::memory_match,
             },
+            Step {
+                title: "Christmas event",
+                section: Section::Christmas,
+                spots: &[Spot::Christmas],
+                body: &[
+                    Text(
+                        "While the Christmas event is on, you get Snowflakes by just being in the game when it snows. \
+                         The macro can spend them at the wheel, 500 for each spin.",
+                    ),
+                    Numbered(
+                        "Tick **Spin the wheel every** and choose how often. Every 2 hours is enough for about three \
+                              spins.",
+                    ),
+                    Numbered("Saving your Snowflakes? Tick **At most** and choose how many spins are fine per visit."),
+                    Numbered("Save, and try it with **Run now** while Roblox is open. This spends Snowflakes."),
+                ],
+                checks: checks::christmas,
+            },
         ],
     },
     Chapter {

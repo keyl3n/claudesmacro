@@ -1,4 +1,4 @@
-//! The Memory Match and Schedule pages.
+//! The Memory Match, Christmas and Schedule pages.
 
 use std::time::{Duration, Instant};
 
@@ -97,6 +97,51 @@ pub fn memory_match(app: &mut App, ui: &mut Ui) {
         });
     }
     tutorial::mark(ui, Spot::MemoryMatch, top);
+}
+
+pub fn christmas(app: &mut App, ui: &mut Ui) {
+    let c = &mut app.draft.roulette;
+    let top = tutorial::top(ui);
+    section_title(ui, "Christmas Roulette");
+    help(
+        ui,
+        "Only while the Christmas event is on. Snowflakes come in by themselves when it snows, and much faster in an \
+         Aurora. The wheel takes 500 of them for a spin and gives gift boxes, candy, Pole Light Catalysts, gear and \
+         auras.",
+    );
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut c.enabled, "Spin the wheel every");
+        ui.add(egui::DragValue::new(&mut c.every_min).range(5.0..=1440.0).suffix(" min"));
+        if ui.button("Run now").on_hover_text("Uses the saved settings").clicked() {
+            app.engine.run_now(TaskKind::Roulette);
+        }
+    });
+    ui.horizontal(|ui| {
+        let mut limited = c.max_spins > 0;
+        if ui.checkbox(&mut limited, "At most").changed() {
+            c.max_spins = if limited { 3 } else { 0 };
+        }
+        ui.add_enabled(limited, egui::DragValue::new(&mut c.max_spins).range(u32::from(limited)..=100));
+        ui.label("spins per visit");
+    });
+    help(
+        ui,
+        "Without a limit, the macro spins until the Snowflakes are used up. Set one or leave this off if you save them \
+         for something else, like Pole Light Packages.",
+    );
+    ui.checkbox(&mut c.webhook_result, "Post what was won to the webhook");
+    help(
+        ui,
+        "The walk is built in (recorded with VIP); if it doesn't end at the wheel, record 'Spawn -> Christmas Roulette' \
+         on the Paths page. The wheel is left of the Memory Match stand.",
+    );
+    tutorial::mark(ui, Spot::Christmas, top);
+    ui.add_space(6.0);
+    help(
+        ui,
+        "During the event the island is snowy whenever there's no other biome, so Snowy starts again after every biome. \
+         If that's too many messages, untick Snowy on the Biomes page. Items you set for Snowy are used each time too.",
+    );
 }
 
 /// "4d 3h", "3h 20m", "5m"
