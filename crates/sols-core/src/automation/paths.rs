@@ -19,7 +19,7 @@ use crate::config::PathStart;
 use crate::platform::{input, keys, timing};
 
 use super::ctx::{Abort, Ctx, Step, fail};
-use super::ui;
+use super::{clip, ui};
 
 const BUNDLED: &[(&str, &str)] = &[
     ("fishing_sell", include_str!("../../../../assets/paths/fishing_sell.json")),
@@ -203,6 +203,11 @@ fn play(ctx: &mut Ctx, path: &PathFile, lost: &dyn Fn() -> bool) -> Step<bool> {
                     return Ok(false);
                 }
                 let now = Instant::now();
+                // Only between two steps of the walk, so that it stays on time.
+                if now + clip::PRESS * 2 < due && ctx.shared.clip_due() {
+                    ctx.shared.press_due_clip();
+                    continue;
+                }
                 if now + SPIN >= due {
                     break;
                 }
