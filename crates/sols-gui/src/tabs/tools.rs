@@ -14,17 +14,24 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
     section_title(ui, "Paths");
     help(
         ui,
-        "A path is a recording of the keys you press while walking from spawn. Recording starts with the same \
-         reset + camera alignment the macro uses before every walk, so stand still until the status says RECORDING, \
-         then walk and press the stop hotkey. The equipped aura is saved with the recording, and a walk warns in the \
-         log when a different aura is equipped (movement auras change walk speed). The fishing paths \
-         have defaults, made at VIP speed. The walk from Captain Flarg to the fishing spot is the only one that \
-         doesn't reset you: it starts where you stand, so play \"Spawn -> Captain Flarg\" first.",
+        "A path is a recording of the keys you press on the way to a place. The macro presses them again with the same \
+         timing, and doesn't see where it ends up. Before every walk it takes off your aura, resets your character \
+         and aligns the camera. It does the same before a recording, so stand still until the status says \
+         RECORDING, then walk and press the stop hotkey.",
+    );
+    help(
+        ui,
+        "Paths with the status \"default\" come with the macro and were made at VIP speed. Two don't start at the \
+         spawn: the one to Eden starts where you arrive in Limbo, and \"Captain Flarg -> fishing spot\" starts where \
+         you stand, so play \"Spawn -> Captain Flarg\" before it.",
     );
     ui.horizontal(|ui| {
         ui.label("Playback speed multiplier");
         ui.add(egui::DragValue::new(&mut app.draft.paths.speed_multiplier).range(0.25..=4.0).speed(0.01));
-        help(ui, "(1.0 = as recorded; non-VIP characters walking VIP paths are slowed automatically)");
+        help(
+            ui,
+            "(1.0 = as recorded, more = keys are held longer. Without VIP, VIP paths are stretched by themselves.)",
+        );
     });
     help(
         ui,
@@ -96,6 +103,7 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
     });
     tutorial::mark(ui, Spot::PathTable, top);
 
+    let top = tutorial::top(ui);
     section_title(ui, "Saved paths");
     let saved = paths::list();
     if saved.is_empty() {
@@ -166,6 +174,7 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
             }
         }
     });
+    tutorial::mark(ui, Spot::SavedPaths, top);
 }
 
 pub fn calibration(app: &mut App, ui: &mut Ui, st: &SharedState) {
@@ -175,9 +184,10 @@ pub fn calibration(app: &mut App, ui: &mut Ui, st: &SharedState) {
     section_title(ui, "Calibration");
     help(
         ui,
-        "Points are stored relative to the Roblox window, so moving the window is fine. Pick: hover the spot in Roblox \
-         and press the pick hotkey (regions: top-left corner, then bottom-right). Test: moves the cursor there. \
-         Changes here are saved immediately.",
+        "Where the game's buttons and texts are in the Roblox window. Moving the window is fine, another size isn't. \
+         Test: shows you the place with the mouse. Pick: point at the right spot in Roblox and press the pick hotkey \
+         (areas: top left corner, then bottom right). OCR: shows what the macro reads there. Changes are saved right \
+         away.",
     );
     ui.horizontal(|ui| {
         egui::ComboBox::from_id_salt("preset").width(260.0).selected_text(app.preset.as_str()).show_ui(ui, |ui| {
@@ -198,7 +208,7 @@ pub fn calibration(app: &mut App, ui: &mut Ui, st: &SharedState) {
     tutorial::mark(ui, Spot::Preset, top);
     if let Some(p) = &st.pick {
         ui.horizontal(|ui| {
-            ui.strong(format!("Picking '{}' - press {} in Roblox", p.key, live.hotkeys.pick));
+            ui.strong(format!("Picking '{}' - press {} in Roblox", calibration::label(&p.key), live.hotkeys.pick));
             if ui.button("Cancel").clicked() {
                 app.engine.cancel_pick();
             }

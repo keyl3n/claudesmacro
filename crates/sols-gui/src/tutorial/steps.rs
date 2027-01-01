@@ -103,10 +103,10 @@ pub const CHAPTERS: &[Chapter] = &[
                 spots: &[Spot::StatusTable],
                 body: &[
                     Numbered("Open Sol's RNG in your private server."),
-                    Numbered("Maximize the Roblox window, but don't use fullscreen."),
+                    Numbered("Maximize the Roblox window. Don't use fullscreen."),
                     Text(
                         "It works best on a 1920x1080 screen with display scaling at 100%. The macro clicks at fixed \
-                         places in the window, and the built-in places were measured at that size. With another size \
+                         places in the window, and its ready-made places were measured at that size. On another screen \
                          you have to check them and fix the ones that are off. The Calibration chapter shows how.",
                     ),
                     Text("This table shows what the macro sees. OCR means reading text from the screen."),
@@ -311,45 +311,215 @@ pub const CHAPTERS: &[Chapter] = &[
         title: "Calibration",
         steps: &[
             Step {
-                title: "Where to click",
+                title: "Where the buttons are",
                 section: Section::Calibration,
                 spots: &[Spot::Preset],
                 body: &[
                     Text(
                         "Everything up to now only reads. From here on the macro also clicks, so it has to know where \
-                         the buttons are. That list of places is called the calibration.",
+                         the game's buttons and texts are. That list of places is called the calibration.",
                     ),
                     Text(
-                        "You don't have to start from nothing: as soon as the Roblox window is maximized, the \
-                         macro fills in the built-in places. They were measured on a 1920x1080 monitor.",
+                        "You don't have to make it yourself. The macro has ready-made places, called a preset, and \
+                         fills them in as soon as Roblox's window is maximized. They fit on a 1920x1080 screen with \
+                         display scaling at 100%. On any other screen they're a start, and you have to check them.",
                     ),
-                    Text(
-                        "If that didn't happen, open Roblox and maximize it, pick a preset here and press \
-                          **Apply preset to the Roblox window**.",
+                    Text("You can fill them in again, for example after you got a new screen:"),
+                    Numbered("Open Sol's RNG and maximize its window."),
+                    Numbered(
+                        "Choose the Windowed preset here and press **Apply preset to the Roblox window**. This also \
+                         replaces the places you set yourself.",
+                    ),
+                    Tip(
+                        "Keep the window maximized while the macro runs. In a window of another size, the buttons are \
+                         somewhere else. There's a preset for fullscreen too, but many places are missing in it.",
                     ),
                 ],
                 checks: checks::preset,
             },
             Step {
-                title: "Test and fix places",
+                title: "Check the places",
                 section: Section::Calibration,
                 spots: &[Spot::Positions],
                 body: &[
-                    Text("Open a group to see its places. With Roblox open:"),
-                    Bullet("**Test** moves the mouse to the place, so you can see if it's right."),
-                    Bullet("**Pick** sets it again. Press Pick, hover over the right spot in Roblox and press {pick}."),
-                    Bullet(
-                        "Some entries are areas. For those, press {pick} on the top left corner, then on the bottom \
-                            right one.",
-                    ),
-                    Bullet("**OCR** shows the text the macro reads in an area."),
                     Text(
-                        "The preset doesn't have every place. Below you can see what's still missing. You only need \
-                         the ones for features you want to use.",
+                        "Every group here belongs to a feature, and the numbers behind its name say how many of its \
+                         places are set. You only need the groups for what you want to use.",
                     ),
-                    Tip("Places are saved right away, without pressing Save settings."),
+                    Numbered(
+                        "Open a group, and in Roblox open the window it's about. For Inventory that's your inventory.",
+                    ),
+                    Numbered(
+                        "Press **Test** next to a place and watch the mouse. It goes to the place without clicking. It \
+                         should stop on the button.",
+                    ),
+                    Numbered(
+                        "Some places are areas, like a text or a list. There the mouse goes around the edge, and what \
+                         the name says should be inside.",
+                    ),
+                    Numbered(
+                        "If the name says OCR, the macro reads that text. Press **OCR**, and what it reads appears at \
+                         the bottom of this window. A wrong letter or two is fine.",
+                    ),
+                    Tip("Do General and Inventory first. If they're right on a 1920x1080 screen, the others almost \
+                         always are too."),
                 ],
                 checks: checks::positions,
+            },
+            Step {
+                title: "Fix a place",
+                section: Section::Calibration,
+                spots: &[Spot::Positions],
+                body: &[
+                    Text("When the mouse misses the button, or a place isn't set, show the macro where it is:"),
+                    Numbered("In Roblox, open the window with the button, so that you can see it."),
+                    Numbered("Press **Pick** next to the place here."),
+                    Numbered("Point at the middle of the button in Roblox. Don't click it, press {pick}."),
+                    Numbered(
+                        "For an area, point at its top left corner and press {pick}. Then point at its bottom right \
+                         corner and press {pick} again.",
+                    ),
+                    Numbered("Press **Test** to check it."),
+                    Text(
+                        "Make an area a bit larger than the text in it, because other names can be longer. But keep \
+                         other texts and buttons out of it.",
+                    ),
+                    Text(
+                        "Come back here when the macro clicks next to a button, or when the log says that a window \
+                         isn't open and you can see that it is. An update of the game can move things. The log calls \
+                         the places by the same names as this page.",
+                    ),
+                    Tip("Places are saved right away. You don't have to press **Save settings**."),
+                ],
+                checks: NO_CHECKS,
+            },
+        ],
+    },
+    Chapter {
+        title: "Walks",
+        steps: &[
+            Step {
+                title: "How the macro walks",
+                section: Section::General,
+                spots: &[Spot::Behaviour],
+                body: &[
+                    Text(
+                        "To fish, craft or visit the Quest Board, your character has to get there. For that the macro \
+                         has walks: recordings of the keys someone pressed on the way. It presses the same keys again, \
+                         each at the same moment and for just as long.",
+                    ),
+                    Text(
+                        "It can't see where it's going, so everything has to be as it was during the recording. That's \
+                         why it does this before every walk:",
+                    ),
+                    Bullet("It takes off your aura, because some auras change how fast you walk."),
+                    Bullet("It resets your character, so that you start at the spawn."),
+                    Bullet("It turns the camera to the same angle, because W goes where the camera looks."),
+                    Text("Two settings here are important for that:"),
+                    Bullet(
+                        "**I own VIP** has to be right, because VIP characters walk faster. Without VIP, the macro holds \
+                         the keys longer on walks that were recorded with it.",
+                    ),
+                    Bullet("**Unequip my aura before walking any path** should stay on."),
+                ],
+                checks: checks::walking,
+            },
+            Step {
+                title: "Which walks you need",
+                section: Section::Paths,
+                spots: &[Spot::PathTable],
+                body: &[
+                    Text("Every row is a walk, and its status says if the macro has it:"),
+                    Bullet(
+                        "**default**: it comes with the macro. These are the walks for fishing, and the ones to Memory \
+                         Match, the Christmas Roulette, Fischl and Eden.",
+                    ),
+                    Bullet(
+                        "**missing**: you have to record it if you want to use the feature. The Quest Board and Stella's \
+                         cauldron are the ones most people need. Jake and the Grail have features of their own, and \
+                         Lime, Stella and the obby are only for quests.",
+                    ),
+                    Bullet("**recorded**: you've done that already."),
+                    Text("Try a default walk before you rely on it:"),
+                    Numbered("Open Roblox and press **Play** next to the walk."),
+                    Numbered("Keep your hands off the mouse and the keyboard, and watch."),
+                    Numbered(
+                        "At the end, the game should show what you can do there, like Talk, Craft Potion or the Fish \
+                         button.",
+                    ),
+                    Text(
+                        "It doesn't have to arrive every time. The macro notices a miss and tries again, right away or at \
+                         the next visit. If a walk misses often, record your own. The next step shows how.",
+                    ),
+                ],
+                checks: checks::needed_walks,
+            },
+            Step {
+                title: "Record a walk",
+                section: Section::Paths,
+                spots: &[Spot::PathTable],
+                body: &[
+                    Numbered(
+                        "Walk the way yourself first. Look for a simple one: few turns, few jumps, and not along edges \
+                         you can fall off.",
+                    ),
+                    Numbered(
+                        "Press **Record** next to the walk, go to Roblox and don't touch anything. The macro takes off \
+                         your aura, resets your character, and turns and zooms the camera first.",
+                    ),
+                    Numbered(
+                        "When the top of this window says RECORDING, walk. Can't see it, because you only have one \
+                         screen? Then start two seconds after the camera has stopped moving.",
+                    ),
+                    Numbered(
+                        "Use only W, A, S, D, Space and Shift. Don't turn the camera and don't zoom, because the mouse \
+                         isn't recorded.",
+                    ),
+                    Numbered(
+                        "Stop where the game shows the button for that place, like See Quests or Craft Potion. Don't press \
+                         it. The macro does that itself.",
+                    ),
+                    Numbered("Press {record_stop}. The walk is saved right away."),
+                    Text(
+                        "The Quest Board only opens when the camera faces the other way. That's what **Camera turn (px)** \
+                         is for: about 360 is half a turn. It's already set for the Quest Board. For other walks set it \
+                         before you record, and look at it with **Test**.",
+                    ),
+                    Tip(
+                        "Use walls. If you keep walking against a wall or into a corner for a second, small differences \
+                         on the way there don't matter anymore.",
+                    ),
+                ],
+                checks: checks::paths,
+            },
+            Step {
+                title: "Check and fix a walk",
+                section: Section::Paths,
+                spots: &[Spot::SavedPaths, Spot::PathTable],
+                body: &[
+                    Text("Press **Play** two or three times after you recorded a walk. If it doesn't arrive:"),
+                    Bullet(
+                        "It ends somewhere else every time: there's a jump or a narrow spot on the way that only works \
+                         sometimes. Record a way around it.",
+                    ),
+                    Bullet(
+                        "It's always a little too short or too far: check **I own VIP** on the General page, then record \
+                         it again.",
+                    ),
+                    Bullet(
+                        "It used to arrive: look at its line under **Saved paths**. If that names an aura, you recorded \
+                         the walk with it on, but the macro walks without one. Or an update changed the island. Record it \
+                         again in both cases.",
+                    ),
+                    Text(
+                        "To get a default walk back, press **Delete** next to your recording. The macro then uses its own \
+                         again.",
+                    ),
+                    Text(
+                        "You can also take over walks from EndSol or Noteab: write where the file is and press **Import**.",
+                    ),
+                ],
+                checks: checks::paths,
             },
         ],
     },
@@ -384,9 +554,8 @@ pub const CHAPTERS: &[Chapter] = &[
                     Numbered("Check that the Fishing places are set (see the list below)."),
                     Numbered("Save, press {start} in the game, and watch the first walk and catch."),
                     Text(
-                        "The walk has to end where the Fish button shows up. The built-in walk may not fit your \
-                         server. If the macro says the Fishing dialog isn't there, record your own walk. A later step \
-                         shows how.",
+                        "The walk has to end where the Fish button shows up. If the macro often says that \
+                         the Fishing dialog isn't there, record your own walk. The Walks chapter shows how.",
                     ),
                 ],
                 checks: checks::fishing,
@@ -566,10 +735,18 @@ pub const CHAPTERS: &[Chapter] = &[
                         "The macro can spend your Coins on more space in the Aura Storage. Every upgrade adds a slot \
                          and costs more than the last.",
                     ),
+                    Text(
+                        "Don't let the storage get full: the game then asks whether to equip or delete the next aura, and \
+                         rolls nothing until you answer. The macro never answers that. It warns you before it happens.",
+                    ),
                     Numbered("Tick **Buy Aura Storage upgrades every** and choose how often."),
                     Numbered(
                         "Set your limits. With **Always keep this many Coins**, for example, it never spends your last \
                          Coins. It buys only when every condition is met.",
+                    ),
+                    Numbered(
+                        "Tick **except when the storage is full** if it may also spend the Coins you keep once there's no \
+                         space left.",
                     ),
                     Numbered("Save, then try it with **Run now** while Roblox is open. This spends your Coins."),
                 ],
@@ -633,7 +810,7 @@ pub const CHAPTERS: &[Chapter] = &[
                     Bullet("Tick **Claim daily quests every** to turn it on."),
                     Bullet(
                         "**Do the quests too** uses potions, crafts or fishes when a quest asks for it. Crafting needs \
-                         a recorded walk. A later step shows how.",
+                         a walk to the cauldron, and the obby one through it. The Walks chapter shows how to record them.",
                     ),
                     Bullet("In the table, choose for each kind of quest: do it, reroll it, or skip it."),
                     Text("Only free rerolls are used. The macro never spends Robux."),
@@ -645,10 +822,7 @@ pub const CHAPTERS: &[Chapter] = &[
                 section: Section::Quests,
                 spots: &[Spot::SeasonPass, Spot::LoginReward],
                 body: &[
-                    Bullet(
-                        "**Season pass**: presses Claim All every so many minutes. You have to pick its buttons on \
-                            the Calibration page first.",
-                    ),
+                    Bullet("**Season pass**: opens the pass and presses Claim All every so many minutes."),
                     Bullet(
                         "**Daily login reward**: claims and closes the window the game opens once a day. It's on from \
                          the start.",
@@ -657,36 +831,15 @@ pub const CHAPTERS: &[Chapter] = &[
                 checks: checks::season_pass,
             },
             Step {
-                title: "Record a walk",
-                section: Section::Paths,
-                spots: &[Spot::PathTable],
-                body: &[
-                    Text(
-                        "For the Quest Board and for crafting, the macro has to walk somewhere. You show it the way \
-                         once by recording it.",
-                    ),
-                    Numbered(
-                        "Press **Record** next to the walk, then go to Roblox and don't touch anything. The macro \
-                              resets your character and turns the camera.",
-                    ),
-                    Numbered("When the top of this window says RECORDING, walk the way."),
-                    Numbered("At the end, press {record_stop}."),
-                    Numbered("Press **Play** to check it. The macro should end up at the same spot."),
-                    Tip("Walk without stopping for long, and take the same simple way you'd want it to take every \
-                         time."),
-                ],
-                checks: checks::paths,
-            },
-            Step {
                 title: "Quest Board",
                 section: Section::Quests,
                 spots: &[Spot::QuestBoard],
                 body: &[
                     Text("The macro walks to the board, claims finished quests and accepts new ones you want."),
-                    Numbered("Record the Quest Board walk (previous step)."),
+                    Numbered("Record the walk to the Quest Board on the Paths page. The Walks chapter shows how."),
                     Numbered(
-                        "On the Calibration page, pick the places in the Quest Board group while the board is \
-                              open.",
+                        "When you're there, open the board and check the places in the Quest Board group on the \
+                         Calibration page.",
                     ),
                     Numbered("Choose which quests to accept and which to dismiss."),
                     Numbered("Tick **Visit the quest board every**, save, and try **Run now**."),
@@ -702,8 +855,8 @@ pub const CHAPTERS: &[Chapter] = &[
                     Text("Checks now and then that Auto Roll is still on, and turns it back on if it isn't."),
                     Text("You can also have it turned off during certain biomes, by ticking them."),
                     Text(
-                        "It needs two places on the Calibration page, both in the General group: the ON/OFF text and \
-                          the button.",
+                        "If it says that Auto Roll is off when it's on, check its two places on the Calibration page. \
+                         They're in the General group.",
                     ),
                 ],
                 checks: checks::auto_roll,
@@ -714,10 +867,10 @@ pub const CHAPTERS: &[Chapter] = &[
                 spots: &[Spot::Crafting],
                 body: &[
                     Text("The macro walks to the cauldron and crafts the potions on your list."),
-                    Numbered("Record the walk to Stella's cauldron on the Paths page."),
+                    Numbered("Record the walk to Stella's cauldron on the Paths page. The Walks chapter shows how."),
                     Numbered(
-                        "On the Calibration page, pick what's missing in the Crafting group while the cauldron is \
-                              open.",
+                        "When you're there, press F to open the cauldron and check the places in the Crafting group on \
+                         the Calibration page.",
                     ),
                     Numbered(
                         "Press **Add craft**, choose a potion, how often to craft it, and how many rounds each \
@@ -808,6 +961,7 @@ pub const CHAPTERS: &[Chapter] = &[
                     Numbered("Open Roblox and get into the game."),
                     Numbered("Press a button here, then keep your hands off the mouse and watch."),
                     Numbered("If it clicks in the wrong spot, fix that place on the Calibration page."),
+                    Numbered("If it walks to the wrong place, play that walk on the Paths page and record it again."),
                     Tip("{stop} stops it at any moment. The same buttons are in the menu, under Run now."),
                 ],
                 checks: NO_CHECKS,
@@ -841,7 +995,8 @@ pub const CHAPTERS: &[Chapter] = &[
                     Bullet("**Copy** copies the log, so you can send it to someone who helps you."),
                     Text(
                         "For some problems the macro also saves a screenshot, in the logs folder of its data folder. \
-                          The General page has a button that opens the data folder.",
+                         The General page has a button that opens the data folder, and you can choose there how many \
+                         screenshots to keep.",
                     ),
                 ],
                 checks: NO_CHECKS,
