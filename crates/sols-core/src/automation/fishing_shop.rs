@@ -29,7 +29,7 @@ use crate::platform::fuzzy;
 use crate::platform::ocr::OcrOptions;
 use crate::roblox::links;
 use crate::tracking::stats::Stat;
-use crate::util::{atomic_write, data_dir, group_thousands};
+use crate::util::{atomic_write, data_dir, group_thousands, load_saved};
 
 use super::ctx::{Abort, Ctx, Step, fail};
 use super::game_digits::{self, Ink};
@@ -114,10 +114,7 @@ fn today() -> String {
 }
 
 fn load() -> Day {
-    let day: Day = std::fs::read_to_string(data_dir().join("fishing_shop.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default();
+    let day: Day = load_saved(&data_dir().join("fishing_shop.json")).or_default();
     if day.day == today() { day } else { Day { day: today(), ..Day::default() } }
 }
 

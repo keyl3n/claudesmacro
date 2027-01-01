@@ -22,7 +22,7 @@ use crate::platform::capture::Frame;
 use crate::platform::fuzzy;
 use crate::platform::ocr::OcrOptions;
 use crate::tracking::stats::Stat;
-use crate::util::{atomic_write, data_dir, data_subdir, fmt_duration, unix_now};
+use crate::util::{atomic_write, data_dir, data_subdir, fmt_duration, load_saved, unix_now};
 
 use super::ctx::{Abort, Ctx, Step, fail};
 use super::memory_cards::{CARDS, Card, Side, card_rect};
@@ -101,10 +101,7 @@ fn state_path() -> PathBuf {
 /// The saved state, read from the file once.
 fn saved() -> &'static Mutex<State> {
     static STATE: OnceLock<Mutex<State>> = OnceLock::new();
-    STATE.get_or_init(|| {
-        let state = std::fs::read_to_string(state_path()).ok().and_then(|t| serde_json::from_str(&t).ok());
-        Mutex::new(state.unwrap_or_default())
-    })
+    STATE.get_or_init(|| Mutex::new(load_saved(&state_path()).or_default()))
 }
 
 fn update(change: impl FnOnce(&mut State)) {

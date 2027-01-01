@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use crate::util::{atomic_write, data_dir, unix_now};
+use crate::util::{atomic_write, data_dir, load_saved, unix_now};
 
 const HISTORY_MAX: usize = 200;
 
@@ -151,7 +151,7 @@ impl Stats {
     }
 
     pub fn load() -> Stats {
-        std::fs::read_to_string(Self::path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        load_saved(&Self::path()).or_default()
     }
 
     pub fn save(&self) {

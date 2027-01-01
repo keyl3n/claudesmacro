@@ -15,7 +15,7 @@ use crate::engine::ActiveQuest;
 use crate::platform::fuzzy;
 use crate::platform::ocr::OcrOptions;
 use crate::tracking::stats::Stat;
-use crate::util::{atomic_write, data_dir, fmt_duration, unix_now};
+use crate::util::{atomic_write, data_dir, fmt_duration, load_saved, unix_now};
 
 use super::ctx::{Ctx, Step, fail};
 use super::{paths, ui};
@@ -31,8 +31,7 @@ fn active_path() -> std::path::PathBuf {
 
 /// Accepted quests saved by an earlier run (so the 3-quest cap and the 24h timer survive restarts).
 pub fn load_active() -> Vec<ActiveQuest> {
-    let mut list: Vec<ActiveQuest> =
-        std::fs::read_to_string(active_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let mut list: Vec<ActiveQuest> = load_saved(&active_path()).or_default();
     let now = unix_now();
     for q in &mut list {
         if q.accepted_at <= 0 {

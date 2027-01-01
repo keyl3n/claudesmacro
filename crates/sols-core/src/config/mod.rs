@@ -16,6 +16,7 @@ pub use calibration::Calibration;
 use crate::automation::schedule;
 use crate::data::{biomes, daily_quests, fishing_shop, merchants, quests};
 use crate::platform::keys::{self, KeyCombo};
+use crate::util::{Saved, load_saved};
 
 /// Who to mention in a Discord message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -1245,17 +1246,15 @@ impl Config {
     }
 
     /// Load `data/config.json`, or defaults (first run) with the default calibration preset queued.
-    pub fn load() -> Result<Config> {
-        let path = Self::path();
-        match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                let mut cfg: Config =
-                    serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+    pub fn load() -> Config {
+        match load_saved::<Config>(&Self::path()) {
+            Saved::Read(mut cfg) => {
                 cfg.normalize();
-                Ok(cfg)
+                cfg
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::first_run()),
-            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+            Saved::Missing => Self::first_run(),
+            // Not a new install, so don't ask about the tutorial.
+            Saved::Broken => Config { offer_tutorial: false, ..Self::first_run() },
         }
     }
 
