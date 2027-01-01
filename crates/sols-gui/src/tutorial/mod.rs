@@ -58,6 +58,7 @@ pub enum Spot {
     QuestBoard,
     AutoRoll,
     MemoryMatch,
+    Christmas,
     Crafting,
     Workshop,
     Schedule,

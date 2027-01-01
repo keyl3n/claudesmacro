@@ -2,8 +2,8 @@
 //! the saved settings, because unsaved ones don't do anything yet.
 
 use sols_core::automation::{
-    auto_roll, crafting, dailies, fishing, fishing_shop, memory_match, merchant, paths, quest_board, redeem, schedule,
-    storage_upgrade, ui, workshop,
+    auto_roll, crafting, dailies, fishing, fishing_shop, memory_match, merchant, paths, quest_board, redeem, roulette,
+    schedule, storage_upgrade, ui, workshop,
 };
 use sols_core::config::{Config, IdleActivity, MerchantSource, ScheduledAction};
 use sols_core::data::anniversary::Anniversary;
@@ -178,6 +178,7 @@ pub fn positions(app: &App, _: &SharedState) -> Vec<Check> {
         ("Crafting", crafting::REQUIRED),
         ("Jake's Workshop", workshop::REQUIRED),
         ("Memory Match", memory_match::REQUIRED),
+        ("Christmas Roulette", roulette::REQUIRED),
         ("Redeeming codes", redeem::REQUIRED),
         ("Auto Roll guard", auto_roll::REQUIRED),
     ]
@@ -270,6 +271,15 @@ pub fn memory_match(app: &App, _: &SharedState) -> Vec<Check> {
         check(cfg.memory_match.enabled, "Playing is turned on", "Playing is turned off"),
         path(&cfg, "memory_match", "the stand"),
         places(&cfg, "Memory Match", memory_match::REQUIRED),
+    ]
+}
+
+pub fn christmas(app: &App, _: &SharedState) -> Vec<Check> {
+    let cfg = app.engine.config();
+    vec![
+        check(cfg.roulette.enabled, "Spinning is turned on", "Spinning is turned off"),
+        path(&cfg, "christmas_roulette", "the wheel"),
+        places(&cfg, "Christmas Roulette", roulette::REQUIRED),
     ]
 }
 
