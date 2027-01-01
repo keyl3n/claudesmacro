@@ -179,8 +179,14 @@ fn play(ctx: &mut Ctx, path: &PathFile, lost: &dyn Fn() -> bool) -> Step<bool> {
     if steps.is_empty() {
         return fail(format!("path '{}' has no key events", path.name));
     }
-    if let Some(msg) = aura_mismatch(&path.name, path.recorded_aura.as_deref(), current_aura(ctx).as_deref()) {
-        ctx.warn(msg);
+    if let Some(m) = aura_mismatch(&path.name, path.recorded_aura.as_deref(), current_aura(ctx).as_deref()) {
+        // Once is enough: the same walk would say so each time.
+        let new = ctx.shared.state.write().aura_mismatches.insert(m.text().to_string());
+        match m {
+            _ if !new => {}
+            Mismatch::Unequipped(text) => ctx.log(text),
+            Mismatch::Other(text) => ctx.warn(text),
+        }
     }
     ui::turn_camera(ctx, path.camera_turn_px)?;
     ctx.status(format!("Walking path '{}' ({:.1}s)", path.name, path.duration_s() * mult));
@@ -258,18 +264,48 @@ fn aura_label(aura: &str) -> String {
     if aura == NO_AURA { "no aura".into() } else { format!("\"{aura}\"") }
 }
 
-/// Warning when the aura differs from the one the walk was recorded with (both must be known).
-fn aura_mismatch(path: &str, recorded: Option<&str>, now: Option<&str>) -> Option<String> {
+/// What to say about an aura that isn't the one a walk was recorded with.
+#[derive(Debug, PartialEq)]
+enum Mismatch {
+    /// None is equipped, which is how the macro walks. Recordings from before it unequipped auras say something else.
+    Unequipped(String),
+    Other(String),
+}
+
+impl Mismatch {
+    fn text(&self) -> &str {
+        let (Self::Unequipped(text) | Self::Other(text)) = self;
+        text
+    }
+}
+
+/// Compare the auras, if both are known.
+fn aura_mismatch(path: &str, recorded: Option<&str>, now: Option<&str>) -> Option<Mismatch> {
     let (recorded, now) = (recorded?, now?);
-    (recorded != now).then(|| {
-        format!(
-            "Path '{path}' was recorded with {} equipped, but {} is equipped now. Auras that change walk \
+    if recorded == now {
+        return None;
+    }
+    if now == NO_AURA {
+        return Some(Mismatch::Unequipped(format!(
+            "Path '{path}' was recorded with {} equipped, and the macro walks without one. If it arrives, press \
+             \"Works without an aura\" next to it on the Paths page. If it doesn't, record it again.",
+            aura_label(recorded)
+        )));
+    }
+    Some(Mismatch::Other(format!(
+        "Path '{path}' was recorded with {} equipped, but {} is equipped now. Auras that change walk \
              speed make the walk end up somewhere else. Check that Run now > Unequip aura really unequips, \
              or record the path again.",
-            aura_label(recorded),
-            aura_label(now)
-        )
-    })
+        aura_label(recorded),
+        aura_label(now)
+    )))
+}
+
+/// Note in a saved path that it arrives with no aura equipped, whatever was equipped while it was recorded.
+pub fn works_without_aura(name: &str) -> Result<()> {
+    let mut path = load(name).context("the path can't be read")?;
+    path.recorded_aura = Some(NO_AURA.into());
+    save(&path)
 }
 
 /// Get the character to where a walk starts, with the camera aligned (see [`ui::prelude`]). For a walk that
@@ -416,8 +452,11 @@ mod tests {
         assert_eq!(aura_mismatch("stella", Some(NO_AURA), None), None);
         assert_eq!(aura_mismatch("stella", Some(NO_AURA), Some(NO_AURA)), None);
         assert_eq!(aura_mismatch("stella", Some("Memory"), Some("Memory")), None);
-        let msg = aura_mismatch("stella", Some(NO_AURA), Some("Memory")).unwrap();
+        let Some(Mismatch::Other(msg)) = aura_mismatch("stella", Some(NO_AURA), Some("Memory")) else { panic!() };
         assert!(msg.contains("'stella' was recorded with no aura equipped, but \"Memory\" is equipped now"), "{msg}");
+        // The macro unequips auras before a walk, so this is nothing to warn about.
+        let Some(Mismatch::Unequipped(msg)) = aura_mismatch("stella", Some("Memory"), Some(NO_AURA)) else { panic!() };
+        assert!(msg.contains("'stella' was recorded with \"Memory\" equipped"), "{msg}");
     }
 
     #[test]
