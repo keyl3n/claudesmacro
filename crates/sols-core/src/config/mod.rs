@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 pub use calibration::Calibration;
 
 use crate::automation::schedule;
-use crate::platform::keys::{self, KeyCombo};
 use crate::data::{biomes, daily_quests, fishing_shop, merchants, quests};
+use crate::platform::keys::{self, KeyCombo};
 
 /// Who to mention in a Discord message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -85,6 +85,9 @@ pub struct GeneralConfig {
     pub launch_roblox_on_start: bool,
     /// Look for a newer version of ClaudesMacro on every startup.
     pub check_updates: bool,
+    /// How many screenshots of problems and recordings of lost fish stay in the logs folder (0: all).
+    pub keep_screenshots: u32,
+    pub keep_reels: u32,
 }
 
 impl Default for GeneralConfig {
@@ -100,6 +103,8 @@ impl Default for GeneralConfig {
             anti_afk: AntiAfkConfig::default(),
             launch_roblox_on_start: true,
             check_updates: true,
+            keep_screenshots: 200,
+            keep_reels: 20,
         }
     }
 }

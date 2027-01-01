@@ -42,6 +42,8 @@ const LABELS: &[(&str, &str)] = &[
     ("verify_with_ocr", "Check the first slot with OCR"),
     ("anti_afk", "Anti-AFK"),
     ("check_updates", "Check for updates on startup"),
+    ("keep_screenshots", "Screenshots of problems to keep"),
+    ("keep_reels", "Recordings of lost fish to keep"),
     ("biome_items", "Biome items"),
     ("interval_rules", "Interval rule"),
     ("jobs", "Craft"),

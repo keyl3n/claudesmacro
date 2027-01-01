@@ -43,6 +43,7 @@ use crate::roblox::interpreter::{LogInterpreter, Lost};
 use crate::roblox::logs::{self, LogTailer, logs_dir};
 use crate::roblox::parser::{line_timestamp, parse_line};
 use crate::roblox::{fflags, hosts, links, process};
+use crate::tracking::cleanup;
 use crate::tracking::stats::{Stat, Stats};
 use crate::tracking::summary;
 use crate::update;
@@ -1329,6 +1330,7 @@ fn supervisor_thread(shared: Arc<Shared>) {
     let mut last_save = Instant::now();
     let mut last_stats_hook = Instant::now();
     let mut last_slow = Instant::now() - Duration::from_secs(120);
+    let mut last_cleanup: Option<Instant> = None;
     let mut watchdog = Watchdog::default();
     let mut first_preset = FirstPreset::default();
     if shared.config.load().calibration.filled_in_small() {
@@ -1468,6 +1470,20 @@ fn supervisor_thread(shared: Arc<Shared>) {
                 s.relaunches
             );
             shared.send_status("Session stats", &desc, STATUS_GREY, None);
+        }
+
+        if last_cleanup.is_none_or(|t| t.elapsed() >= Duration::from_secs(24 * 3600)) {
+            last_cleanup = Some(Instant::now());
+            let (shared, keep) = (shared.clone(), (cfg.general.keep_screenshots, cfg.general.keep_reels));
+            std::thread::spawn(move || {
+                let (shots, reels) = cleanup::run(&crate::util::data_subdir("logs"), keep.0, keep.1);
+                if shots + reels > 0 {
+                    shared.info(format!(
+                        "Logs folder: deleted {shots} old screenshots and {reels} old reel recordings (see the General \
+                         page)"
+                    ));
+                }
+            });
         }
 
         if last_slow.elapsed() >= Duration::from_secs(60) {
