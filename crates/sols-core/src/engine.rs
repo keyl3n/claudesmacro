@@ -4,7 +4,8 @@
 //! - **log**: tails the Roblox log, parses + interprets lines, updates [`SharedState`], forwards
 //!   [`GameEvent`]s to the dispatcher (backlog lines only seed state).
 //! - **dispatcher**: webhooks, stats, and reactive tasks (biome items, Limbo exit/re-entry...).
-//! - **supervisor**: hotkeys, calibration picks, relaunch watchdog, merchant chat OCR, stats saving.
+//! - **supervisor**: hotkeys, calibration picks, relaunch watchdog, stats saving.
+//! - **chat**: reads the chat for merchants and Eden (OCR).
 //! - **actor**: the only thread that sends input; runs queued tasks by priority, interval tasks,
 //!   and the idle activity (fishing / Limbo / anti-AFK).
 //! - **discord-bot**: optional slash-command remote control (see [`crate::discord::bot`]).

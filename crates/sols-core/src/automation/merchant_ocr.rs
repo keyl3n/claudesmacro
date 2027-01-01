@@ -1,5 +1,5 @@
 //! Merchant detection from the chat box (OCR), read-only: no input is sent, so this runs on the
-//! supervisor thread. Each merchant's arrival text is read through its own color mask
+//! chat thread. Each merchant's arrival text is read through its own color mask
 //! (J.JARAM `ocr_worker.py`): Jester purple, Mari white, Rin orange.
 //!
 //! An arrival line stays in the chat until enough newer messages push it out, which in a quiet
@@ -153,7 +153,7 @@ mod tests {
         assert_eq!(count_arrivals("[Merchant]: Rin has arrived on the island!!", mari, 0.8), 0);
     }
 
-    /// Reads every 10 seconds, like the supervisor's.
+    /// Reads every 10 seconds, like the chat thread.
     #[derive(Default)]
     struct Chat {
         tracker: ArrivalTracker,
