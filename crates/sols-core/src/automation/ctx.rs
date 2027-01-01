@@ -389,6 +389,11 @@ impl Ctx {
     /// log line.
     pub fn save_shot(&mut self, name: &str, why: &str) -> String {
         let Some(png) = self.screenshot_png() else { return String::new() };
+        self.save_png(&png, name, why)
+    }
+
+    /// [`Ctx::save_shot`] for a picture taken before.
+    pub fn save_png(&self, png: &[u8], name: &str, why: &str) -> String {
         let file = format!("{name}-{}-{why}.png", chrono::Local::now().format("%Y%m%d-%H%M%S"));
         let path = crate::util::data_subdir("logs").join(file);
         match std::fs::write(&path, png) {

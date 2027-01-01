@@ -28,6 +28,7 @@ pub mod quest_board;
 pub mod redeem;
 pub mod relaunch;
 pub mod roll_question;
+pub mod roulette;
 pub mod schedule;
 pub mod storage_count;
 pub mod storage_upgrade;

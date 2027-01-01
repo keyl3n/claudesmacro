@@ -42,6 +42,9 @@ pub struct Counters {
     pub workshop: BTreeMap<String, u64>,
     pub memory_games: u64,
     pub memory_pairs: u64,
+    pub roulette_spins: u64,
+    /// What the Christmas Roulette gave.
+    pub roulette_won: BTreeMap<String, u64>,
     pub grail_offers: u64,
     pub codes_redeemed: u64,
     pub eden_seen: u64,
@@ -55,7 +58,7 @@ impl Counters {
     }
 
     /// The totals shown on the Stats page and by the Discord bot's `/stats` (uptime is separate).
-    pub fn totals(&self) -> [(&'static str, u64); 29] {
+    pub fn totals(&self) -> [(&'static str, u64); 30] {
         [
             ("Biomes seen", self.biomes.values().sum()),
             ("Merchants", self.merchants.values().sum()),
@@ -82,6 +85,7 @@ impl Counters {
             ("Recipes worked on at Jake's", self.workshop.values().sum()),
             ("Memory Match games", self.memory_games),
             ("Memory Match pairs", self.memory_pairs),
+            ("Christmas Roulette spins", self.roulette_spins),
             ("Grail offerings", self.grail_offers),
             ("Codes redeemed", self.codes_redeemed),
             ("Eden seen", self.eden_seen),
@@ -138,6 +142,8 @@ pub enum Stat<'a> {
     WorkshopRecipe(&'a str),
     /// A finished game and the pairs found in it.
     MemoryMatch(u64),
+    /// A spin and what came of it, if that could be read.
+    RouletteSpin(Option<(&'a str, u64)>),
     GrailOffer,
     CodeRedeemed,
     EdenSeen,
@@ -194,6 +200,12 @@ impl Stats {
                 Stat::MemoryMatch(pairs) => {
                     c.memory_games += 1;
                     c.memory_pairs += pairs;
+                }
+                Stat::RouletteSpin(won) => {
+                    c.roulette_spins += 1;
+                    if let Some((what, n)) = won {
+                        Counters::bump(&mut c.roulette_won, what, *n);
+                    }
                 }
                 Stat::GrailOffer => c.grail_offers += 1,
                 Stat::CodeRedeemed => c.codes_redeemed += 1,

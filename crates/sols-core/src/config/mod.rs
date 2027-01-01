@@ -649,6 +649,25 @@ impl Default for MemoryMatchConfig {
     }
 }
 
+/// Spinning the Christmas Roulette for Snowflakes (see `automation::roulette`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RouletteConfig {
+    pub enabled: bool,
+    pub every_min: f32,
+    /// Spins per visit, 0 = until the Snowflakes are used up.
+    pub max_spins: u32,
+    /// Post what was won to the webhook.
+    pub webhook_result: bool,
+}
+
+impl Default for RouletteConfig {
+    fn default() -> Self {
+        // Snowflakes for about three spins come in within two hours.
+        Self { enabled: false, every_min: 120.0, max_spins: 0, webhook_result: true }
+    }
+}
+
 /// Offering biome items at the Grail of Resonance (see `quest_board::resonance`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -1184,6 +1203,7 @@ pub const PATH_SLOTS: &[(&str, &str)] = &[
     ("jake", "Spawn -> Jake"),
     ("obby", "Spawn -> through the obby to the finish (daily quest)"),
     ("memory_match", "Spawn -> Memory Match stand"),
+    ("christmas_roulette", "Spawn -> Christmas Roulette"),
     ("eden", "Limbo: where you arrive -> Eden"),
 ];
 
@@ -1255,6 +1275,7 @@ pub struct Config {
     pub quest_board: QuestBoardConfig,
     pub grail: GrailConfig,
     pub memory_match: MemoryMatchConfig,
+    pub roulette: RouletteConfig,
     pub crafting: CraftingConfig,
     pub workshop: WorkshopConfig,
     pub schedule: ScheduleConfig,

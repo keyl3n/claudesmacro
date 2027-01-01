@@ -134,6 +134,8 @@ pub struct SharedState {
     /// Captain Flarg's shop may be open (a sale or a purchase didn't get to close it); the next task
     /// or character reset closes it first.
     pub fishing_shop_open: bool,
+    /// The same for the Christmas Roulette's window.
+    pub roulette_open: bool,
     /// The biome before the one that's about to start.
     pub ended_biome: Option<String>,
     /// The last biome that the macro did something for, and when it started (see `missed_biome`).
@@ -192,6 +194,7 @@ impl SharedState {
         self.menu_open = false;
         self.merchant_window_open = false;
         self.fishing_shop_open = false;
+        self.roulette_open = false;
         self.fishing_shop_stuck = false;
         self.storage_upgrade_stuck = false;
     }
@@ -1867,6 +1870,7 @@ impl Scheduler {
         self.due.insert("quest_board".into(), now + Duration::from_secs(180));
         self.due.insert("auto_roll".into(), now + Duration::from_secs(10));
         self.due.insert("fishing_shop".into(), now + Duration::from_secs(300));
+        self.due.insert("roulette".into(), now + Duration::from_secs(330));
         self.daily_reward_checks.push(now + DAILY_REWARD_AFTER_JOIN);
         for i in 0..cfg.items.interval_rules.len() {
             if let Some((item, nth)) = cfg.items.interval_ref(i) {
@@ -1928,6 +1932,7 @@ impl Scheduler {
             TaskKind::StorageUpgrade,
             &mut self.due,
         );
+        check("roulette".into(), cfg.roulette.enabled, cfg.roulette.every_min, TaskKind::Roulette, &mut self.due);
         check(
             "quest_board".into(),
             cfg.quest_board.enabled,
@@ -2025,6 +2030,7 @@ impl Scheduler {
             TaskKind::FishingShop => "fishing_shop".into(),
             TaskKind::StorageUpgrade => "storage_upgrade".into(),
             TaskKind::MemoryMatch => "memory_match".into(),
+            TaskKind::Roulette => "roulette".into(),
             TaskKind::AutoRollCheck => "auto_roll".into(),
             TaskKind::IntervalItem { item, nth } => item_key(item, *nth),
             TaskKind::CraftDue { jobs } => {
@@ -2470,13 +2476,14 @@ mod tests {
             quest_board_open: true,
             merchant_window_open: true,
             fishing_shop_open: true,
+            roulette_open: true,
             fishing_shop_stuck: true,
             storage_upgrade_stuck: true,
             ..Default::default()
         };
         st.left_server();
         assert!(!st.in_limbo && !st.quest_board_open && !st.merchant_window_open && !st.fishing_shop_open);
-        assert!(!st.fishing_shop_stuck && !st.storage_upgrade_stuck);
+        assert!(!st.roulette_open && !st.fishing_shop_stuck && !st.storage_upgrade_stuck);
         let mut fishing = FishingState::default();
         (fishing.casts_since_sell, fishing.ready) = (7, true);
         fishing.moved_away();
@@ -2524,6 +2531,7 @@ mod tests {
             TaskKind::QuestBoard,
             TaskKind::FishingShop,
             TaskKind::MemoryMatch,
+            TaskKind::Roulette,
             TaskKind::CraftDue { jobs: vec![("Rage Potion".into(), 0)] },
             TaskKind::IntervalItem { item: "Lucky Potion".into(), nth: 0 },
         ] {
