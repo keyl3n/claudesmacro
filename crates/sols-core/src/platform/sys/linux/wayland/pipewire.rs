@@ -442,8 +442,10 @@ impl Stream {
             if core.is_null() {
                 return Err(format!("PipeWire refused the connection ({})", std::io::Error::last_os_error()));
             }
-            let props =
-                (lib.pw_properties_new_string)(c"media.type=Video media.category=Capture media.role=Screen".as_ptr());
+            // Without "dont-reconnect", a stream whose screen is gone only pauses, and waits for another one. With it,
+            // it ends, which is how `is_lost` notices.
+            let props = c"media.type=Video media.category=Capture media.role=Screen node.dont-reconnect=true";
+            let props = (lib.pw_properties_new_string)(props.as_ptr());
             let stream = (lib.pw_stream_new)(core, c"claudesmacro".as_ptr(), props);
             if stream.is_null() {
                 return Err("PipeWire's stream could not be created".into());

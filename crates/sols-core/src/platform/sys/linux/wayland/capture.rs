@@ -1,5 +1,6 @@
 //! Screen capture: the monitor the user shared with the macro.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -55,6 +56,19 @@ enum State {
 
 static STATE: Mutex<State> = Mutex::new(State::Off);
 
+/// Getting a screen back that was shared before.
+struct Retry {
+    at: Instant,
+    tries: u32,
+}
+
+static RETRY: Mutex<Option<Retry>> = Mutex::new(None);
+
+/// How long to wait before the nth try.
+fn pause(tries: u32) -> Duration {
+    Duration::from_secs([5, 15, 30, 60, 120].get(tries as usize).copied().unwrap_or(300))
+}
+
 fn token_file() -> std::path::PathBuf {
     crate::util::data_dir().join("shared-screen.txt")
 }
@@ -99,16 +113,50 @@ pub fn problem() -> Option<String> {
     }
 }
 
-/// Did the compositor end the stream, or the user stop the sharing? Then the macro has to ask again.
-pub fn check_lost() {
+/// Is there no picture of the screen at the moment?
+pub fn is_blind() -> bool {
+    shared().is_none()
+}
+
+/// Whether a lost screen should be asked for again. It's only needed while the macro runs, and somebody who ends the
+/// sharing while it's stopped wants it to stay that way.
+static WANTED: AtomicBool = AtomicBool::new(false);
+
+pub fn set_wanted(wanted: bool) {
+    WANTED.store(wanted, Ordering::Relaxed);
+}
+
+/// Did the compositor end the stream (it restarted, a monitor went off), or somebody stop the sharing? Returns whether
+/// it's time to call [`get_back`].
+pub fn check_lost() -> bool {
     if shared().is_some_and(|s| s.stream.is_lost()) {
+        tracing::warn!("the screen is no longer shared");
         *STATE.lock() = State::Failed("The screen is no longer shared with the macro.".into());
+        retry_after(0);
+    }
+    WANTED.load(Ordering::Relaxed) && RETRY.lock().as_ref().is_some_and(|r| Instant::now() >= r.at)
+}
+
+/// Plan the next try. Without a saved permission each one would open the dialog, so then it's left to the user.
+fn retry_after(tries: u32) {
+    *RETRY.lock() = token_file().exists().then(|| Retry { at: Instant::now() + pause(tries), tries });
+}
+
+/// Ask for the screen that was lost.
+pub fn get_back() {
+    let Some(tries) = RETRY.lock().take().map(|r| r.tries + 1) else { return };
+    if request(false, tries).is_ok() {
+        tracing::info!("the screen is shared again");
     }
 }
 
 /// Ask the desktop for the monitor Roblox is on, and start reading it. Blocks while the dialog is
 /// open. `choose` shows the dialog even if a monitor was chosen before.
 pub fn start(choose: bool) -> Result<(), String> {
+    request(choose, 0)
+}
+
+fn request(choose: bool, tries: u32) -> Result<(), String> {
     let before = {
         let mut state = STATE.lock();
         if matches!(*state, State::Asking) {
@@ -116,21 +164,32 @@ pub fn start(choose: bool) -> Result<(), String> {
         }
         std::mem::replace(&mut *state, State::Asking)
     };
-    let result = super::bus().ok_or("The desktop's message bus (D-Bus) can't be reached.".into()).and_then(|conn| {
+    let bus = super::bus().ok_or_else(|| PortalError::Failed("its message bus, D-Bus, can't be reached".into()));
+    let result = bus.and_then(|conn| {
         if let State::On(old) = before {
             old.share.close(conn);
         }
         share(conn, choose)
     });
-    if let Err(e) = &result {
-        tracing::warn!("screen sharing: {e}");
+    match result {
+        Ok(s) => {
+            *RETRY.lock() = None;
+            *STATE.lock() = State::On(Arc::new(s));
+            Ok(())
+        }
+        Err(e) => {
+            // Somebody who closes the dialog doesn't want to be asked again.
+            if e == PortalError::Dismissed {
+                *RETRY.lock() = None;
+            } else {
+                retry_after(tries);
+            }
+            let text = message(e);
+            tracing::warn!("screen sharing: {text}");
+            *STATE.lock() = State::Failed(text.clone());
+            Err(text)
+        }
     }
-    let (state, result) = match result {
-        Ok(s) => (State::On(Arc::new(s)), Ok(())),
-        Err(e) => (State::Failed(e.clone()), Err(e)),
-    };
-    *STATE.lock() = state;
-    result
 }
 
 fn message(e: PortalError) -> String {
@@ -139,13 +198,16 @@ fn message(e: PortalError) -> String {
         PortalError::Missing => "This desktop can't share the screen yet. Install its desktop portal \
             (xdg-desktop-portal-kde, -gnome, -hyprland or -wlr), then log out and back in."
             .into(),
+        PortalError::NoAnswer => "Nobody answered the question which screen the macro may see, or the desktop portal \
+            hangs."
+            .into(),
         PortalError::Failed(e) => format!("The desktop didn't share the screen ({e})."),
     }
 }
 
-fn share(conn: &Connection, choose: bool) -> Result<Shared, String> {
+fn share(conn: &Connection, choose: bool) -> Result<Shared, PortalError> {
     let token = if choose { None } else { std::fs::read_to_string(token_file()).ok() };
-    let share = portal::share_screen(conn, token.as_deref().map(str::trim)).map_err(message)?;
+    let share = portal::share_screen(conn, token.as_deref().map(str::trim))?;
     match &share.token {
         Some(t) => {
             let _ = crate::util::atomic_write(&token_file(), t.as_bytes());
@@ -154,7 +216,7 @@ fn share(conn: &Connection, choose: bool) -> Result<Shared, String> {
             let _ = std::fs::remove_file(token_file());
         }
     }
-    let stream = share.pipewire(conn).map_err(message).and_then(|fd| Stream::open(fd, share.node));
+    let stream = share.pipewire(conn).and_then(|fd| Stream::open(fd, share.node).map_err(PortalError::Failed));
     let stream = stream.inspect_err(|_| share.close(conn))?;
     Ok(Shared { stream, share, since: Instant::now(), monitor: OnceLock::new() })
 }
@@ -177,9 +239,20 @@ fn find_output(outputs: &[(String, Area)], area: Option<Area>, px: (i32, i32)) -
     }
 }
 
+/// End the sharing the way the desktop does.
+#[cfg(test)]
+pub fn end_sharing() {
+    shared().expect("a shared screen").share.close(super::bus().unwrap());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lost_screen_is_asked_for_less_and_less_often() {
+        assert_eq!([0, 1, 2, 3, 4, 5, 99].map(|n| pause(n).as_secs()), [5, 15, 30, 60, 120, 300, 300]);
+    }
 
     #[test]
     fn finds_the_shared_output() {

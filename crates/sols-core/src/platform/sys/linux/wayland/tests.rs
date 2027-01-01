@@ -424,6 +424,39 @@ fn wayland_end_to_end() {
     }
 }
 
+/// Needs a desktop that remembers the permission. Presses nothing. `END_SHARING` is a command that ends the sharing in
+/// another way, such as restarting the portal.
+#[test]
+#[ignore = "needs a Wayland session with a desktop portal"]
+fn a_lost_screen_comes_back() {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    let data = std::env::temp_dir().join(format!("claudesmacro-lost-{}", std::process::id()));
+    crate::util::set_data_dir(data.clone());
+    super::start(Arc::new(Mutex::new(HotkeyConfig::default())), unbounded().0);
+    until("the screen was not shared", 60, || capture::screen().is_some());
+    let end = || match std::env::var("END_SHARING") {
+        Ok(command) => drop(std::process::Command::new("sh").args(["-c", &command]).status()),
+        Err(_) => capture::end_sharing(),
+    };
+    let picture = || capture::screen().is_some_and(|s| capture::grab(s.rect()).is_some());
+    until("no picture", 10, picture);
+
+    // The macro is stopped: whoever ended the sharing meant it.
+    end();
+    until("the end was not noticed", 10, capture::is_blind);
+    std::thread::sleep(Duration::from_secs(8));
+    assert!(capture::is_blind(), "asked for the screen while the macro is stopped");
+
+    capture::set_wanted(true);
+    until("not shared again", 10, picture);
+    assert_eq!(capture::problem(), None);
+
+    end();
+    until("the end was not noticed", 10, capture::is_blind);
+    until("not shared again after the second time", 15, picture);
+    let _ = std::fs::remove_dir_all(data);
+}
+
 fn input_reaches_the_window(
     seen: &Receiver<Seen>,
     hotkeys: &Receiver<ListenerEvent>,

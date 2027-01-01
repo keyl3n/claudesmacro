@@ -40,6 +40,18 @@ pub fn steps() -> Vec<SetupStep> {
     Vec::new()
 }
 
+/// Is the macro without a picture of the screen, because the desktop doesn't share it at the moment? While the macro is
+/// `running`, a screen that was lost is asked for again.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+pub fn is_blind(running: bool) -> bool {
+    #[cfg(target_os = "linux")]
+    if super::sys::is_wayland() {
+        super::sys::wayland::capture::set_wanted(running);
+        return super::sys::wayland::capture::is_blind();
+    }
+    false
+}
+
 /// Do what a step offers. Blocks while the system asks the user; returns what to tell them.
 #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 pub fn run(action: SetupAction) -> Result<String, String> {

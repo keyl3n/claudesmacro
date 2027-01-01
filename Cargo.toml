@@ -62,6 +62,9 @@ wayland-protocols = { version = "0.32.13", features = ["client", "unstable"] }
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 xkbcommon-dl = "0.4.2"
 zbus = "5"
+# Both are part of zbus already; they put a time limit on its signals.
+async-io = "2"
+futures-lite = "2"
 core-graphics = { version = "0.23.2", features = ["highsierra"] }
 foreign-types = "0.5.0"
 core-foundation = "0.9.4"
