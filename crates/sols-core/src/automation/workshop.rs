@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::config::calibration::{Rect, key_info};
+use crate::config::calibration::Rect;
 use crate::config::{WorkshopJob, WorkshopTab};
 use crate::data::workshop;
 use crate::discord::messages::STATUS_GREEN;
@@ -86,10 +86,7 @@ fn visit(ctx: &mut Ctx, jobs: Vec<WorkshopJob>) -> Step {
     if jobs.is_empty() {
         return Ok(());
     }
-    if let Some(k) = REQUIRED.iter().find(|k| !ctx.has_key(k)) {
-        let label = key_info(k).map_or(*k, |i| i.label);
-        return fail(format!("Jake's Workshop needs '{label}' calibrated (Calibration page)"));
-    }
+    ctx.require_places(REQUIRED)?;
     if !paths::exists(ctx.cfg.paths.slots.get("jake").map(String::as_str).unwrap_or("jake")) {
         return fail("record the 'jake' path first (Paths page)");
     }

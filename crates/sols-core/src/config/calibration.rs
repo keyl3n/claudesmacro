@@ -193,6 +193,17 @@ pub fn key_info(key: &str) -> Option<&'static CalKey> {
     KEYS.iter().find(|k| k.key == key)
 }
 
+/// What the Calibration page calls this place.
+pub fn label(key: &str) -> &str {
+    key_info(key).map_or(key, |i| i.label)
+}
+
+/// For a task that needs this place.
+pub fn not_set(key: &str) -> String {
+    let group = key_info(key).map_or("?", |i| i.group);
+    format!("'{}' isn't set yet (Calibration page, {group} group)", label(key))
+}
+
 pub fn groups() -> Vec<&'static str> {
     let mut out: Vec<&str> = Vec::new();
     for k in KEYS {

@@ -128,10 +128,7 @@ pub fn visit(ctx: &mut Ctx, detected: &str, arrived_at: i64) -> Step {
         ));
         return Ok(());
     }
-    if let Some(k) = REQUIRED.iter().find(|k| !ctx.has_key(k)) {
-        let label = crate::config::calibration::key_info(k).map_or(*k, |i| i.label);
-        return fail(format!("merchant visits need '{label}' calibrated (Calibration page)"));
-    }
+    ctx.require_places(REQUIRED)?;
     ctx.require_in_game()?;
     ctx.focus()?;
     if !ctx.manual {

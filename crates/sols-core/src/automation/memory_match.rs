@@ -521,9 +521,7 @@ fn close_board(ctx: &mut Ctx, board: Rect) -> Step<bool> {
 
 /// Walk to the stand and play, if it's open.
 pub fn play(ctx: &mut Ctx) -> Step {
-    if let Some(key) = REQUIRED.iter().find(|k| !ctx.has_key(k)) {
-        return fail(format!("the Memory Match needs '{key}' calibrated (Calibration page)"));
-    }
+    ctx.require_places(REQUIRED)?;
     ctx.require_in_game()?;
     ctx.focus()?;
     let board = ctx.region(BOARD)?;

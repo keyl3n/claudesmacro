@@ -95,15 +95,6 @@ pub const SEASON_PASS_REQUIRED: &[&str] =
 /// Calibration entries claiming the daily login reward can't run without.
 pub const DAILY_REWARD_REQUIRED: &[&str] = &[DAILY_REWARDS_TITLE, DAILY_REWARDS_CLAIM, DAILY_REWARDS_CLOSE];
 
-fn require(ctx: &Ctx, keys: &[&str]) -> Step {
-    for k in keys {
-        if !ctx.has_key(k) {
-            return fail(format!("'{k}' is not calibrated (Calibration tab)"));
-        }
-    }
-    Ok(())
-}
-
 fn obby_path_ready(ctx: &Ctx) -> bool {
     paths::exists(ctx.cfg.paths.slots.get("obby").map(String::as_str).unwrap_or("obby"))
 }
@@ -328,7 +319,7 @@ fn wants_reroll(ctx: &Ctx, row: &Row) -> bool {
 }
 
 pub fn claim_dailies(ctx: &mut Ctx) -> Step {
-    require(ctx, CLAIM_REQUIRED)?;
+    ctx.require_places(CLAIM_REQUIRED)?;
     ctx.require_in_game()?;
     ctx.focus()?;
     guard(ctx)?;
@@ -425,7 +416,7 @@ fn plan(ctx: &mut Ctx, rows: &[Option<Row>], st: &mut DayState) {
             DailyAction::Do => match &work {
                 DailyWork::Impossible => "the macro can't do this one: left undone".to_string(),
                 DailyWork::Obby { .. } if !obby_path_ready(ctx) => {
-                    "record the 'obby' path (Paths tab) to do this one: left undone".to_string()
+                    "record the 'obby' path (Paths page) to do this one: left undone".to_string()
                 }
                 DailyWork::Passive => describe(&work),
                 _ if st.failed_at.get(&key).is_some_and(|t| now - t < RETRY_AFTER_S) => {
@@ -522,7 +513,7 @@ fn fish(ctx: &mut Ctx, quest: &str, count: u32, st: &mut DayState) -> Step {
 /// Run the recorded 'obby' path (spawn -> through the obby to the finish) `count` times.
 fn obby(ctx: &mut Ctx, quest: &str, count: u32, st: &mut DayState) -> Step {
     if !obby_path_ready(ctx) {
-        return fail("record the 'obby' path first (Paths tab)");
+        return fail("record the 'obby' path first (Paths page)");
     }
     ctx.require_in_game()?;
     ctx.moved = true;
@@ -540,7 +531,7 @@ fn obby(ctx: &mut Ctx, quest: &str, count: u32, st: &mut DayState) -> Step {
 }
 
 pub fn claim_season_pass(ctx: &mut Ctx) -> Step {
-    require(ctx, SEASON_PASS_REQUIRED)?;
+    ctx.require_places(SEASON_PASS_REQUIRED)?;
     ctx.require_in_game()?;
     ctx.focus()?;
     ctx.status("Claiming season pass rewards");
@@ -600,7 +591,7 @@ fn daily_rewards_open(ctx: &mut Ctx) -> Step<bool> {
 /// The Daily Rewards (login reward) window: the game opens it after the daily reset at 00:00 UTC
 /// (and when joining a server on a new day). If it is open, click its Claim button and close it.
 pub fn claim_daily_reward(ctx: &mut Ctx) -> Step {
-    require(ctx, DAILY_REWARD_REQUIRED)?;
+    ctx.require_places(DAILY_REWARD_REQUIRED)?;
     ctx.require_in_game()?;
     ctx.focus()?;
     ctx.status("Looking for the Daily Rewards window");

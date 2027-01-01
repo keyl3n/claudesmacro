@@ -23,7 +23,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::config::FishingShopConfig;
-use crate::config::calibration::{Rect, key_info};
+use crate::config::calibration::Rect;
 use crate::data::fishing_shop::{self as shop, COLUMNS, FishingShopItem, ITEMS, MAX_PER_PURCHASE};
 use crate::platform::capture::Frame;
 use crate::platform::fuzzy;
@@ -188,10 +188,7 @@ fn trip(ctx: &mut Ctx) -> Step {
         }
         return Ok(());
     }
-    if let Some(k) = REQUIRED.iter().find(|k| !ctx.has_key(k)) {
-        let label = key_info(k).map_or(*k, |i| i.label);
-        return fail(format!("'{label}' isn't calibrated (Calibration page, Fishing group)"));
-    }
+    ctx.require_places(REQUIRED)?;
     if let Err(e) = ctx.shared.ocr.status() {
         return fail(format!("the prices are read with OCR, which isn't working ({e})"));
     }

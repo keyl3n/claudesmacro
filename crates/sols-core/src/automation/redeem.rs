@@ -3,7 +3,6 @@
 
 use std::time::{Duration, Instant};
 
-use crate::config::calibration::key_info;
 use crate::platform::fuzzy;
 use crate::platform::ocr::OcrOptions;
 use crate::tracking::stats::Stat;
@@ -103,10 +102,7 @@ pub fn run(ctx: &mut Ctx, codes: &[String]) -> Step {
     if codes.is_empty() {
         return fail("no code to redeem");
     }
-    if let Some(k) = REQUIRED.iter().find(|k| !ctx.has_key(k)) {
-        let label = key_info(k).map_or(*k, |i| i.label);
-        return fail(format!("redeeming codes needs '{label}' calibrated (Calibration page)"));
-    }
+    ctx.require_places(REQUIRED)?;
     ctx.require_in_game()?;
     ctx.focus()?;
     ctx.status("Opening the code box");

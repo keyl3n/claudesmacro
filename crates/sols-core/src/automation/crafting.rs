@@ -260,13 +260,9 @@ fn craft_left(ctx: &mut Ctx, mut work: Vec<Work>) -> Step {
     if work.is_empty() {
         return Ok(());
     }
-    for k in REQUIRED {
-        if !ctx.has_key(k) {
-            return fail(format!("crafting needs '{k}' calibrated"));
-        }
-    }
+    ctx.require_places(REQUIRED)?;
     if !paths::exists(ctx.cfg.paths.slots.get("stella_cauldron").map(String::as_str).unwrap_or("stella_cauldron")) {
-        return fail("record the 'stella_cauldron' path first (Paths tab)");
+        return fail("record the 'stella_cauldron' path first (Paths page)");
     }
     // A walk that ended in the wrong place mostly works the second time.
     if let Err(Abort::Failed(why)) = trip(ctx, &work) {

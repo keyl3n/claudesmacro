@@ -318,11 +318,7 @@ fn unequip_open(ctx: &mut Ctx, p: (i32, i32), mut state: AuraButton) -> Step<Res
 /// click Unequip. Success is the button turning into Equip. Other tasks wait, so the window isn't left open
 /// in front of them.
 pub fn unequip(ctx: &mut Ctx) -> Step {
-    for key in ["aura_menu", "equip_aura_button", "aura_close_button"] {
-        if !ctx.has_key(key) {
-            return fail(format!("aura unequip needs '{key}' calibrated"));
-        }
-    }
+    ctx.require_places(&["aura_menu", "equip_aura_button", "aura_close_button"])?;
     ctx.require_in_game()?;
     ctx.focus()?;
     ctx.status("Unequipping aura");

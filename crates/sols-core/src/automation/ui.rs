@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::config::calibration::{CalKind, Rect, key_info};
+use crate::config::calibration::{self, CalKind, Rect, key_info};
 use crate::data::anniversary::{self, Anniversary};
 use crate::data::recipes::{GODLY_NAME, GodlyPotion};
 use crate::platform::capture::Frame;
@@ -332,11 +332,7 @@ pub fn use_item(ctx: &mut Ctx, item: &str, amount: u32) -> Step<bool> {
 /// the Items page, and treats a slot that can't be checked as not found (the Merchant Teleporter
 /// has to be there before the macro goes looking for the merchant).
 pub fn use_item_checked(ctx: &mut Ctx, item: &str, amount: u32, must_verify: bool) -> Step<bool> {
-    for key in ITEM_REQUIRED {
-        if !ctx.has_key(key) {
-            return fail(format!("item use needs '{key}' calibrated"));
-        }
-    }
+    ctx.require_places(ITEM_REQUIRED)?;
     if anniversary::is_ambiguous(item) {
         ctx.warn("Three potions are named '???', and one of them does nothing. Choose yours from the list of names; not using it");
         return Ok(false);
@@ -624,7 +620,8 @@ pub fn ocr_test(ctx: &mut Ctx, key: &str) -> Step {
     ctx.sleep_ms(300)?;
     let text = ctx.ocr_key(key, OcrOptions::default())?;
     let msg = format!(
-        "OCR '{key}': {}",
+        "OCR '{}': {}",
+        calibration::label(key),
         if text.trim().is_empty() { "(nothing read)".into() } else { text.replace('\n', " | ") }
     );
     ctx.log(msg.clone());

@@ -126,7 +126,7 @@ fn get_into_game(ctx: &mut Ctx, before: Option<u32>, timeout: Duration) -> Step<
             }
             clicks += 1;
         } else if clicks == 0 {
-            ctx.warn("'reconnect_start_button' is not calibrated; using UI navigation keys instead");
+            ctx.warn("The Start button on the title screen isn't set (Calibration page, General group). Using UI navigation keys instead");
             clicks += 1;
         }
         // Last resort every ~40 s: UI navigation (backslash) to the Play button.
