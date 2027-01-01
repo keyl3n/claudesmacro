@@ -2,6 +2,7 @@
 //! Only the engine's actor thread runs these (it is the only thread that sends input).
 
 pub mod actions;
+pub mod anniversary;
 pub mod aura_storage;
 pub mod auto_roll;
 pub mod chat;

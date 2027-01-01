@@ -1,5 +1,6 @@
 //! Static Sol's RNG knowledge used by the macro.
 
+pub mod anniversary;
 pub mod auras;
 pub mod biomes;
 pub mod daily_quests;
