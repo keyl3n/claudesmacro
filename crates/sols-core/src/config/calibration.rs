@@ -65,6 +65,7 @@ pub const KEYS: &[CalKey] = &[
     r!("first_item_slot_ocr_pos", "First item slot (OCR check)", "Inventory"),
     p!("amount_box", "Amount box", "Inventory"),
     p!("use_button", "Use button", "Inventory"),
+    r!("item_description_region", "Item description, below Use (OCR, ??? potions)", "Inventory"),
     p!("inventory_close_button", "Inventory close button", "Inventory"),
     // Aura storage
     p!("aura_menu", "Aura storage button (left menu)", "Auras"),
@@ -255,6 +256,8 @@ pub const PRESET_WINDOWED_1080: Preset = Preset {
         ("first_item_slot_ocr_pos", &[804, 418, 91, 91]),
         ("amount_box", &[568, 568]),
         ("use_button", &[678, 567]),
+        // Measured on a screenshot of the inventory with a ??? potion selected (January 2027).
+        ("item_description_region", &[486, 600, 277, 191]),
         ("inventory_close_button", &[1414, 285]),
         ("aura_menu", &[32, 395]),
         ("aura_search_bar", &[823, 353]),
@@ -381,6 +384,8 @@ pub const PRESET_FULLSCREEN_1080: Preset = Preset {
         ("first_item_slot_ocr_pos", &[805, 433, 87, 89]),
         ("amount_box", &[566, 577]),
         ("use_button", &[687, 581]),
+        // Calculated from the windowed place above: the inventory has the same size, in the middle of the screen.
+        ("item_description_region", &[486, 608, 277, 191]),
         ("inventory_close_button", &[1413, 301]),
         ("aura_menu", &[28, 401]),
         ("aura_search_bar", &[809, 361]),
