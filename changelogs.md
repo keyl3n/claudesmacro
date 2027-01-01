@@ -47,6 +47,9 @@ This version fixes the problems found in a check of the whole macro. They were t
 - **Fixed the logs folder growing without end.** The macro now keeps the newest 200 screenshots of problems and the newest 20 recordings of lost fish. **The first start of this version deletes the older ones.** You can change both numbers on the General page afterwards, and to keep a single file, move it to another folder first
 - **Fixed fish being left over after a sale.** **Sell All** only sells one kind of fish. The macro clicked it 15 times at most, and there are 56 kinds. It now clicks it up to 56 times per visit and stops when nothing is left. You can change the number on the Fishing page
   - Removed the **Use Sell All** checkbox, which never did anything. The macro always uses Sell All
+- **Added more to the tutorial about calibration and walks.** Both now have their own chapter that explains how they work, what you need, how to record a walk, and what to do when the macro clicks next to a button or walks to the wrong place
+  - The preset for a 1920x1080 window now also has the places for the Quest Board, the cauldron, the season pass and Auto Roll, so you don't have to pick them anymore
+  - Messages about a missing place now call it by the name it has on the Calibration page
 - Fixed a biome that's already on when you press Start or Resume being ignored. The macro now uses its items, posts rare ones and leaves Limbo, once per biome
 - Fixed the click positions being wrong on a new install when Roblox's window was still small. The macro now waits until the window is maximized. If your positions are already affected, the Status page says so and has a button to fix them
 - Fixed clips of rare rolls being saved too late while fishing or walking, and the first of two rare rolls getting no clip
