@@ -8,7 +8,7 @@ use sols_core::util::{fmt_duration, group_thousands};
 
 use crate::app::App;
 use crate::tutorial::{self, Spot};
-use crate::widgets::{help, section_title};
+use crate::widgets::{ask_first, help, section_title};
 
 pub fn paths(app: &mut App, ui: &mut Ui) {
     section_title(ui, "Paths");
@@ -110,7 +110,8 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
                 format!("{} events, {:.1}s, {}{aura}", p.events.len(), p.duration_s(), p.created)
             });
             ui.label(format!("{name}  ({})", info.unwrap_or_default()));
-            if ui.small_button("Delete").clicked() {
+            let question = "It can't be brought back.";
+            if ask_first(ui, &mut app.asking, &format!("path {name}"), "Delete", question) {
                 delete = Some(name.clone());
             }
         });
@@ -261,9 +262,12 @@ pub fn stats(app: &mut App, ui: &mut Ui) {
     map_list(ui, "Items used", &c.items_used);
     map_list(ui, "Bought from Captain Flarg", &c.fishing_shop_bought);
     ui.add_space(8.0);
-    if ui.button("Reset lifetime stats").clicked() {
-        app.engine.reset_stats();
-    }
+    ui.horizontal(|ui| {
+        let question = "Every counter and the history are cleared for good.";
+        if ask_first(ui, &mut app.asking, "stats", "Reset lifetime stats", question) {
+            app.engine.reset_stats();
+        }
+    });
 }
 
 pub fn logs(app: &mut App, ui: &mut Ui) {
