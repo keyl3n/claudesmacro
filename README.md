@@ -160,18 +160,13 @@ The tutorial walks you through all of this inside the macro (menu in the top lef
      button). If it doesn't, the log says so and saves a screenshot in `data/logs`.
 6. **Calibration** page: press **Test** on the groups you'll use. It moves the cursor to each point (and traces
    each region). If a point is off, press **Pick**, hover the spot in Roblox, and press **F6**. For a region,
-   press F6 on its top-left corner, then on its bottom-right corner. These groups have no preset and must be
-   picked:
-   - **Season Pass**: the Season Pass button inside the menu, Claim All, and close. (The Daily Rewards entries in
-     this group come with the 1920x1080 windowed preset.)
-   - **Quest Board**: quest-name OCR region, Accept, Dismiss, Claim, next arrow, and close.
-   - **Crafting extras**: Add Everything, Craft, the X on the Add Ingredients window, the Auto button color region,
-     and the cauldron close button.
-   - **Auto Roll**: the ON/OFF text region and the button.
-
-   Regions have an **OCR** button that shows what the macro reads there.
+   press F6 on its top-left corner, then on its bottom-right corner. Regions have an **OCR** button that shows what
+   the macro reads there. The 1920x1080 windowed preset has every place that a feature needs. The fullscreen preset
+   doesn't: there you have to pick the ones for merchants, the Fishing Shop's Buy tab, the Quest Board, crafting, the
+   season pass and login reward, and a few in Auras and Quests.
 7. **Paths** page: record `quest_board` and `stella_cauldron`. Record `jake` for Jake's Workshop and `grail` for the
-   Grail of Resonance; the quest helpers use them too, and also `lime` and `stella`.
+   Grail of Resonance; the quest helpers use them too, and also `lime` and `stella`. Walk simple ways, without turning
+   the camera: only the keys are recorded.
    - When you press Record, the macro first resets your character and aligns the camera (the same prelude it
      uses before every walk). When the status shows **RECORDING**, walk the route and press **F8** to finish.
      Only `fishing_return` (Captain Flarg to the fishing spot) starts where you stand: play `fishing_sell` first. And
