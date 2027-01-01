@@ -176,7 +176,7 @@ pub fn biomes(app: &mut App, ui: &mut Ui) {
     ui.checkbox(&mut c.include_link, "Include the private server link");
     ui.checkbox(
         &mut c.announce_present_at_join,
-        "Also announce the biome that is already active when joining a server",
+        "Also announce the biome that is already active when joining a server or starting the macro",
     );
     ui.add_space(6.0);
     ui.strong("Rare biomes (always notified)");
