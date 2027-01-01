@@ -14,7 +14,8 @@ pub use super::unix::{elevate, ocr, process, single_instance};
 use anyhow::{Context, Result, bail};
 use std::process::{Command, Stdio};
 
-/// Open a URL / deep link with its registered handler (Roblox registers `roblox://`).
+/// Open a URL / deep link with its registered handler (Roblox registers `roblox://`). The error leaves the link out: it
+/// can be the private server's, and errors end up in the log.
 pub fn open_url(url: &str) -> Result<()> {
     let status = Command::new("/usr/bin/open")
         .arg(url)
@@ -23,7 +24,7 @@ pub fn open_url(url: &str) -> Result<()> {
         .status()
         .context("running open")?;
     if !status.success() {
-        bail!("open failed ({status}) for {url}");
+        bail!("open failed ({status})");
     }
     Ok(())
 }
