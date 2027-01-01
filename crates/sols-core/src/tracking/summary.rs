@@ -88,11 +88,13 @@ pub fn topics(day: &Counters) -> Vec<(&'static str, String)> {
         ("Used", list(&day.items_used)),
         ("Crafting cycles", list(&day.crafted)),
         ("Jake's Workshop", list(&day.workshop)),
+        ("Christmas Roulette", list(&day.roulette_won)),
     ];
     let other = [
         ("Fish caught", day.fish_caught),
         ("Quests claimed", day.quests_claimed),
         ("Memory Match pairs", day.memory_pairs),
+        ("Christmas Roulette spins", day.roulette_spins),
         ("Storage upgrades", day.storage_upgrades),
         ("Grail offerings", day.grail_offers),
         ("Codes redeemed", day.codes_redeemed),

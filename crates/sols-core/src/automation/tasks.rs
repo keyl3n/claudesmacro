@@ -8,7 +8,7 @@ use crate::events::SessionState;
 use super::ctx::{Abort, Ctx, Step, fail};
 use super::{
     auto_roll, chat, crafting, dailies, dialogue, eden, fishing, fishing_shop, items, limbo, memory_match, merchant,
-    paths, quest_board, redeem, relaunch, storage_upgrade, storage_view, ui, workshop,
+    paths, quest_board, redeem, relaunch, roulette, storage_upgrade, storage_view, ui, workshop,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -70,6 +70,8 @@ pub enum TaskKind {
     },
     /// Play the Memory Match stand (see `automation::memory_match`).
     MemoryMatch,
+    /// Spin the Christmas Roulette (see `automation::roulette`).
+    Roulette,
     /// Walk to Eden in The Limbo. `appeared_at` is unix seconds, 0 when started by hand (then only the walk).
     Eden {
         appeared_at: i64,
@@ -164,6 +166,7 @@ impl TaskKind {
             | TaskKind::Delivery { .. }
             | TaskKind::DailyQuest { .. }
             | TaskKind::MemoryMatch
+            | TaskKind::Roulette
             | TaskKind::Crafting
             | TaskKind::CraftDue { .. }
             | TaskKind::Workshop
@@ -202,6 +205,7 @@ impl TaskKind {
                 | TaskKind::Delivery { .. }
                 | TaskKind::DailyQuest { .. }
                 | TaskKind::MemoryMatch
+                | TaskKind::Roulette
                 | TaskKind::Crafting
                 | TaskKind::CraftDue { .. }
                 | TaskKind::Workshop
@@ -231,6 +235,7 @@ impl TaskKind {
             TaskKind::Resonance { biome } if biome.is_empty() => "Offer at the Grail".into(),
             TaskKind::Resonance { biome } => format!("Offer at the Grail ({biome})"),
             TaskKind::MemoryMatch => "Memory Match".into(),
+            TaskKind::Roulette => "Christmas Roulette".into(),
             TaskKind::Eden { .. } => "Walk to Eden".into(),
             TaskKind::RedeemCodes { codes } => format!("Redeem {}", codes.join(", ")),
             TaskKind::Workshop => "Jake's Workshop".into(),
@@ -309,6 +314,7 @@ impl TaskKind {
                 | TaskKind::Delivery { .. }
                 | TaskKind::DailyQuest { .. }
                 | TaskKind::MemoryMatch
+                | TaskKind::Roulette
                 | TaskKind::Eden { .. }
                 | TaskKind::Crafting
                 | TaskKind::CraftDue { .. }
@@ -332,6 +338,7 @@ impl TaskKind {
                 | TaskKind::DailyQuest { .. }
                 | TaskKind::MerchantVisit { .. }
                 | TaskKind::MemoryMatch
+                | TaskKind::Roulette
                 | TaskKind::Eden { .. }
                 | TaskKind::Crafting
                 | TaskKind::CraftDue { .. }
@@ -416,6 +423,7 @@ pub fn run(ctx: &mut Ctx, kind: &TaskKind) -> Step {
         allow_failure(dialogue::sweep(ctx))?;
         allow_failure(fishing::clear_screen(ctx))?;
         allow_failure(ui::close_left_menu(ctx))?;
+        allow_failure(roulette::close_leftover(ctx))?;
         allow_failure(chat::restore(ctx))?;
     }
     let result = run_kind(ctx, kind);
@@ -461,6 +469,7 @@ fn run_kind(ctx: &mut Ctx, kind: &TaskKind) -> Step {
         TaskKind::Workshop => workshop::run(ctx),
         TaskKind::WorkshopDue { jobs } => workshop::run_due(ctx, jobs),
         TaskKind::MemoryMatch => memory_match::play(ctx),
+        TaskKind::Roulette => roulette::visit(ctx),
         TaskKind::Eden { appeared_at } => eden::visit(ctx, *appeared_at),
         TaskKind::RedeemCodes { codes } => redeem::run(ctx, codes),
         TaskKind::DailyQuest { quest } => dailies::work(ctx, quest),
@@ -517,7 +526,16 @@ mod tests {
             ("interval items", &[]),
             ("Auto Roll", &[TaskKind::AutoRollCheck]),
             ("codes", &[]),
-            ("crafting", &[TaskKind::Crafting, TaskKind::QuestBoard, TaskKind::MemoryMatch, TaskKind::StorageUpgrade]),
+            (
+                "crafting",
+                &[
+                    TaskKind::Crafting,
+                    TaskKind::QuestBoard,
+                    TaskKind::MemoryMatch,
+                    TaskKind::Roulette,
+                    TaskKind::StorageUpgrade,
+                ],
+            ),
         ];
         let (mut at, mut above) = (0, u8::MAX);
         for (name, kinds) in groups {

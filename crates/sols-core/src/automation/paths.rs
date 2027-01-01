@@ -27,6 +27,7 @@ const BUNDLED: &[(&str, &str)] = &[
     ("fishing_return", include_str!("../../../../assets/paths/fishing_return.json")),
     ("fishing_spot", include_str!("../../../../assets/paths/fishing_spot.json")),
     ("memory_match", include_str!("../../../../assets/paths/memory_match.json")),
+    ("christmas_roulette", include_str!("../../../../assets/paths/christmas_roulette.json")),
     ("eden", include_str!("../../../../assets/paths/eden.json")),
 ];
 
