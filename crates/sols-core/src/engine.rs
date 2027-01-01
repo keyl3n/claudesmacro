@@ -28,7 +28,7 @@ use crate::automation::fishing::{self, FishingState};
 use crate::automation::tasks::{self, QueuedTask, TaskKind, TaskUpdate};
 use crate::automation::{
     Abort, Control, Ctx, RunState, auto_roll, chat, crafting, eden, fishing_shop, memory_match, merchant, merchant_ocr,
-    roll_question, schedule, ui,
+    quest_board, roll_question, schedule, ui,
 };
 use crate::config::calibration::{self, CalKind, Fit, Rect};
 use crate::config::{Config, IdleActivity, MerchantSource as CfgMerchantSource, Ping, settings};
@@ -150,6 +150,8 @@ pub struct SharedState {
     pub storage_told: crate::automation::storage_count::Told,
     /// When something was last offered at the Grail (see `config::GrailConfig::every_min`).
     pub last_grail_offer: Option<Instant>,
+    /// How the last walks to the Grail went.
+    pub grail_walks: quest_board::GrailWalks,
     /// When Eden's message was last seen in the chat.
     pub eden_seen: Option<Instant>,
     /// When each merchant was last visited (talked to), so one arrival gets one visit.
@@ -1177,7 +1179,11 @@ fn on_biome(shared: &Shared, cfg: &Config, (biome, at): (&str, DateTime<Utc>), w
     let again = Duration::from_secs(u64::from(cfg.grail.every_min) * 60);
     let for_buff = cfg.grail.wants(biome) && last_offer.is_none_or(|t| t.elapsed() >= again);
     if for_quest || for_buff {
-        shared.queue_task(TaskKind::Resonance { biome: biome.to_string() }, false);
+        if shared.state.read().grail_walks.given_up(&quest_board::grail_recording(cfg)) {
+            shared.info(format!("{biome}: nothing is offered, because the 'grail' path doesn't arrive at the Grail"));
+        } else {
+            shared.queue_task(TaskKind::Resonance { biome: biome.to_string() }, false);
+        }
     }
     if cfg.auto_roll.enabled
         && let Some(kind) = auto_roll::on_biome_change(&cfg.auto_roll.off_in_biomes, before, biome)

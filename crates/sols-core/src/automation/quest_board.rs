@@ -7,10 +7,11 @@
 //! quest when it shows a Claim button, and after a visit that read every slot, tracked quests the
 //! board no longer shows as accepted (claimed or dismissed by hand) stop being tracked.
 
-use crate::config::MerchantConfig;
 use crate::config::calibration::{Calibration, Rect};
+use crate::config::{Config, MerchantConfig};
 use crate::data::game_text::fix_k;
 use crate::data::quests::{self, QuestAction, QuestHandler};
+use crate::discord::messages::STATUS_YELLOW;
 use crate::engine::ActiveQuest;
 use crate::platform::fuzzy;
 use crate::platform::ocr::OcrOptions;
@@ -244,7 +245,9 @@ fn handler_ready(ctx: &Ctx, h: QuestHandler, name: &str) -> bool {
     match h {
         QuestHandler::Passive => true,
         QuestHandler::Fishing => ctx.has_key("fishing_click_position") && ctx.has_key("fishing_bar_region"),
-        QuestHandler::Resonance => path_ready(ctx, "grail"),
+        QuestHandler::Resonance => {
+            path_ready(ctx, "grail") && !ctx.shared.state.read().grail_walks.given_up(&grail_recording(&ctx.cfg))
+        }
         QuestHandler::Delivery => delivery_blocker(ctx, name).is_none(),
         QuestHandler::Jester => jester_blocker(&ctx.cfg.merchants, &ctx.cfg.calibration).is_none(),
         QuestHandler::Never => false,
@@ -607,6 +610,39 @@ fn queue_deliveries(ctx: &Ctx) {
     }
 }
 
+/// So many walks in a row that don't end at the Grail mean that the recording doesn't work (anymore). One can be a
+/// prompt that wasn't read.
+const MAX_GRAIL_MISSES: u32 = 2;
+
+/// How the last walks to the Grail went. Each one takes a character reset and about two minutes.
+#[derive(Clone, Debug, Default)]
+pub struct GrailWalks {
+    recording: String,
+    missed: u32,
+}
+
+impl GrailWalks {
+    /// Note whether a walk `arrived`. True when it was the last one with this recording.
+    fn walked(&mut self, recording: String, arrived: bool) -> bool {
+        if self.recording != recording {
+            *self = Self { recording, missed: 0 };
+        }
+        self.missed = if arrived { 0 } else { self.missed + 1 };
+        self.missed == MAX_GRAIL_MISSES
+    }
+
+    /// Whether the macro doesn't walk there by itself until the path is recorded again.
+    pub fn given_up(&self, recording: &str) -> bool {
+        self.missed >= MAX_GRAIL_MISSES && self.recording == recording
+    }
+}
+
+/// Tells the recording that's used for the Grail from one made later.
+pub fn grail_recording(cfg: &Config) -> String {
+    let name = cfg.paths.slots.get("grail").map_or("grail", String::as_str);
+    paths::load(name).map_or_else(String::new, |p| format!("{name}, {}, {}", p.created, p.events.len()))
+}
+
 /// Offer the biome's item at the Grail of Resonance: for an accepted "Resonance of X" quest, or as set on
 /// the Items page. An empty `biome` (Run now) is the current one.
 ///
@@ -642,7 +678,22 @@ pub fn resonance(ctx: &mut Ctx, biome: &str) -> Step {
         ctx.click_key("grail_offer_button")?;
         ctx.sleep_ms(800)?;
     }
-    ctx.shared.state.write().last_grail_offer = Some(std::time::Instant::now());
+    let recording = grail_recording(&ctx.cfg);
+    let last = {
+        let mut st = ctx.shared.state.write();
+        st.last_grail_offer = Some(std::time::Instant::now());
+        st.grail_walks.walked(recording, there)
+    };
+    if last {
+        let text = format!(
+            "The walk to the Grail of Resonance missed it {MAX_GRAIL_MISSES} times in a row, so the macro doesn't go there \
+             by itself until you record the 'grail' path again (Paths page) or an offer with \"Run now\" works."
+        );
+        ctx.warn(&text);
+        if ctx.cfg.webhook.status_messages {
+            ctx.webhook_status("Grail walk doesn't arrive", &text, STATUS_YELLOW, true);
+        }
+    }
     if !there {
         return fail(format!(
             "the Grail's prompt couldn't be read at the end of the 'grail' path. E was pressed anyway. If the \
@@ -675,6 +726,27 @@ fn is_grail_prompt(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_grail_walk_that_misses_twice_is_given_up() {
+        let mut walks = GrailWalks::default();
+        let old = || "grail, 2026-11-07 10:00, 304".to_string();
+        assert!(!walks.walked(old(), false));
+        assert!(!walks.given_up(&old()));
+        // One that arrives clears the count.
+        assert!(!walks.walked(old(), true));
+        assert!(!walks.walked(old(), false));
+        assert!(walks.walked(old(), false));
+        assert!(walks.given_up(&old()));
+        // By hand it's still tried. That says nothing new.
+        assert!(!walks.walked(old(), false));
+        assert!(walks.given_up(&old()));
+        // A new recording starts over.
+        let new = || "grail, 2026-12-31 10:00, 120".to_string();
+        assert!(!walks.given_up(&new()));
+        assert!(!walks.walked(new(), false));
+        assert!(!walks.given_up(&new()));
+    }
 
     #[test]
     fn grail_prompts() {
