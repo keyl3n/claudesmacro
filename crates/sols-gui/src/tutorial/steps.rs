@@ -320,11 +320,11 @@ pub const CHAPTERS: &[Chapter] = &[
                          the buttons are. That list of places is called the calibration.",
                     ),
                     Text(
-                        "You don't have to start from nothing: as soon as Roblox is open, the macro fills in the \
-                         built-in places for a maximized 1920x1080 window.",
+                        "You don't have to start from nothing: as soon as the Roblox window is maximized, the \
+                         macro fills in the built-in places. They were measured on a 1920x1080 monitor.",
                     ),
                     Text(
-                        "If that didn't happen, open Roblox, pick a preset here and press \
+                        "If that didn't happen, open Roblox and maximize it, pick a preset here and press \
                           **Apply preset to the Roblox window**.",
                     ),
                 ],

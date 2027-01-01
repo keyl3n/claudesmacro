@@ -141,7 +141,8 @@ The tutorial walks you through all of this inside the macro (menu in the top lef
 
 1. **Start Roblox** in your private server, windowed and maximized (your setup: 1920x1080 at 100% scale), then
    start ClaudesMacro. The default click positions (the 1920x1080 windowed preset) are applied to the Roblox
-   window automatically. This works on either monitor.
+   window automatically once it's maximized. This works on either monitor. On a monitor of another size, check
+   them on the Calibration page.
 2. **General** page: paste your **private server link** (a share link or a `privateServerLinkCode` link) and
    pick the **idle activity**: stay put, Fishing, or Limbo.
 3. **Webhook** page: paste the webhook URL (**Add webhook** adds more; every message goes to each of them),
