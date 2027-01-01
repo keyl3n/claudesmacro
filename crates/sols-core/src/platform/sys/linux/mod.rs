@@ -52,14 +52,15 @@ fn is_sober_title(title: &str) -> bool {
 }
 
 /// Open a URL / deep link with its registered handler (Sober registers `roblox://`). If the
-/// desktop has no working handler, the link is handed to Sober directly.
+/// desktop has no working handler, the link is handed to Sober directly. The error leaves the link out: it can be the
+/// private server's, and errors end up in the log.
 pub fn open_url(url: &str) -> Result<()> {
     let opened = Command::new("xdg-open").arg(url).stdout(Stdio::null()).stderr(Stdio::null()).status();
     if opened.is_ok_and(|s| s.success()) {
         return Ok(());
     }
     if !url.to_lowercase().starts_with("roblox") {
-        bail!("xdg-open could not open {url}");
+        bail!("xdg-open failed");
     }
     // `flatpak run` stays alive as long as Sober does: a thread waits for it, so the finished
     // process doesn't linger as a zombie.
@@ -145,7 +146,7 @@ fn launch_as_service(flatpak: &std::path::Path, url: &str) -> Result<()> {
             if let Some(mut stderr) = child.stderr.take() {
                 let _ = std::io::Read::read_to_string(&mut stderr, &mut err);
             }
-            bail!("systemd-run failed ({status}): {}", err.trim());
+            bail!("systemd-run failed ({status}): {}", err.trim().replace(url, "(the link)"));
         }
         if std::time::Instant::now() > deadline {
             let _ = child.kill();
