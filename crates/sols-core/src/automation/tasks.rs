@@ -1,7 +1,5 @@
 //! Task kinds, priorities and dispatch.
 
-use std::time::Instant;
-
 use crossbeam_channel::Sender;
 
 use crate::config::{PathStart, path_start};
@@ -376,7 +374,6 @@ pub enum TaskUpdate {
 pub struct QueuedTask {
     pub kind: TaskKind,
     pub manual: bool,
-    pub not_before: Option<Instant>,
     pub seq: u64,
     pub reply: Option<Sender<TaskUpdate>>,
     /// Started by hand and cut off by another task: the epoch in which that was. It doesn't go on after a Stop.
