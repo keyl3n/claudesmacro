@@ -6,6 +6,7 @@ use sols_core::automation::{
     storage_upgrade, ui, workshop,
 };
 use sols_core::config::{Config, IdleActivity, MerchantSource, ScheduledAction};
+use sols_core::data::anniversary::Anniversary;
 use sols_core::discord::bot::BotStatus;
 use sols_core::engine::SharedState;
 use sols_core::events::SessionState;
@@ -284,6 +285,20 @@ pub fn timed_items(app: &App, _: &SharedState) -> Vec<Check> {
     let n = cfg.items.interval_rules.iter().filter(|r| r.enabled && !r.item.trim().is_empty()).count();
     let yes = format!("{n} {} on a timer", if n == 1 { "item is" } else { "items are" });
     vec![check(n > 0, &yes, "No item is on a timer yet"), places(&cfg, "Using items", ui::ITEM_REQUIRED)]
+}
+
+pub fn anniversary(app: &App, _: &SharedState) -> Vec<Check> {
+    let cfg = app.engine.config();
+    let timed = cfg.items.interval_rules.iter().filter(|r| r.enabled).map(|r| &r.item);
+    let sets = cfg.items.biome_items.iter().filter(|b| b.enabled).flat_map(|b| &b.items);
+    let n = timed
+        .chain(sets.filter(|i| i.enabled).map(|i| &i.item))
+        .filter(|i| Anniversary::from_name(i).is_some())
+        .count();
+    vec![
+        check(n > 0, "A ??? potion is set up to be used", "No ??? potion is set up to be used"),
+        places(&cfg, "Checking which potion it is", &["item_description_region"]),
+    ]
 }
 
 pub fn auto_buy(app: &App, st: &SharedState) -> Vec<Check> {
