@@ -20,6 +20,9 @@ This version fixes the problems found in a check of the whole macro. They were t
   - Fixed the macro not noticing the game's "no merchant spawned" popup and waiting half a minute for an answer
   - Fixed **Purchase** being clicked for items you don't have enough Coins for
 - **Added a buying order for merchants.** On the Merchants page, drag the dots to put what matters most first. When a merchant has several ticked items, the macro buys them from top to bottom, as long as you can pay for them. Until you change it, the most expensive ones come first
+- **Added support for the Christmas 2026 event.** The macro walks to the Christmas Roulette every two hours, or as often as you like, and spins it until your Snowflakes are used up. You can set a limit if you're saving them. It's on the new Christmas page and off by default
+  - Added the nine new auras and their rarities
+  - It's always Snowy during the event when no other biome is on, so you get a message after every biome. If that's too many, untick Snowy on the Biomes page
 - **Added support for the ??? potions.** You can now choose the blue one (2x luck for a week) and the gold one (2x luck for 24 hours) on the Items page. **Keep active** uses the next one when the last one is over. The white one doesn't work anymore, so the macro never uses it
   - **The macro isn't always accurate and may use one of your ??? potions by accident.** It now reads the description of every item before it uses it, and stops if it's a ??? potion that you didn't choose
 - **Fixed potions being reported as crafted when the cauldron wasn't open.** After a walk that missed Stella, the macro clicked through all cycles anyway. It now looks for the cauldron's title before every potion, and walks there again if it isn't open
