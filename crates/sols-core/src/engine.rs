@@ -105,6 +105,9 @@ pub struct SharedState {
     pub notice: Option<String>,
     pub last_merchant: Option<(String, DateTime<Local>)>,
     pub in_limbo: bool,
+    /// Don't enter Limbo before this: after a biome it was left for, and after failures.
+    pub limbo_not_before: Option<Instant>,
+    pub limbo_fails: u32,
     pub relaunching: bool,
     pub recording: Option<String>,
     pub pick: Option<PickState>,
@@ -285,26 +288,14 @@ impl Shared {
     }
 
     pub fn queue_task(&self, kind: TaskKind, manual: bool) {
-        self.queue_task_at(kind, manual, None);
+        self.queue_task_with(kind, manual, None);
     }
 
-    pub fn queue_task_at(&self, kind: TaskKind, manual: bool, not_before: Option<Instant>) {
-        self.queue_task_with(kind, manual, not_before, None);
-    }
-
-    fn queue_task_with(
-        &self,
-        kind: TaskKind,
-        manual: bool,
-        not_before: Option<Instant>,
-        reply: Option<Sender<TaskUpdate>>,
-    ) {
+    fn queue_task_with(&self, kind: TaskKind, manual: bool, reply: Option<Sender<TaskUpdate>>) {
         let prio = kind.cut_in_priority();
         let seq = self.task_seq.fetch_add(1, Ordering::SeqCst);
-        let _ = self.task_tx.send(QueuedTask { kind, manual, not_before, seq, reply, paused_in: None });
-        if not_before.is_none() {
-            self.control.raise_pending(prio);
-        }
+        let _ = self.task_tx.send(QueuedTask { kind, manual, seq, reply, paused_in: None });
+        self.control.raise_pending(prio);
         self.control.notify();
     }
 
@@ -522,7 +513,7 @@ impl Engine {
     pub fn run_now_tracked(&self, kind: TaskKind) -> Receiver<TaskUpdate> {
         let (tx, rx) = unbounded();
         self.shared.info(format!("Queued: {}", kind.label()));
-        self.shared.queue_task_with(kind, true, None, Some(tx));
+        self.shared.queue_task_with(kind, true, Some(tx));
         rx
     }
 
@@ -909,6 +900,8 @@ fn start_macro(shared: &Arc<Shared>) {
         let mut st = shared.state.write();
         st.started_at = Some(Instant::now());
         st.relaunch_failed = None;
+        // The user may have walked out of Limbo meanwhile.
+        (st.in_limbo, st.limbo_not_before, st.limbo_fails) = (false, None, 0);
     }
     shared.control.set_state(RunState::Running);
     shared.info("Macro started");
@@ -1140,6 +1133,8 @@ fn on_biome(shared: &Shared, cfg: &Config, (biome, at): (&str, DateTime<Utc>), w
         let st = shared.state.read();
         (st.in_limbo, st.active_quests.clone(), st.last_grail_offer)
     };
+    // At Start it isn't known where the character is. Leaving Limbo only resets it.
+    let in_limbo = in_limbo || when == BiomeSeen::AtStart;
     if cfg.general.idle_activity == IdleActivity::Limbo && in_limbo && in_list(&cfg.limbo.exit_biomes, biome) {
         shared.queue_task(TaskKind::LimboExit { biome: biome.to_string() }, false);
     } else if !cfg.items.for_biome(biome).is_empty() {
@@ -1191,11 +1186,8 @@ fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
             if cfg.biomes.enabled && cfg.biomes.rule_for(&biome).notify_end {
                 shared.webhook_send(messages::biome_ended(&biome, started, at), None);
             }
-            let in_limbo = shared.state.read().in_limbo;
-            if cfg.general.idle_activity == IdleActivity::Limbo && !in_limbo && in_list(&cfg.limbo.exit_biomes, &biome)
-            {
-                let when = Instant::now() + Duration::from_secs(cfg.limbo.reenter_delay_s as u64);
-                shared.queue_task_at(TaskKind::LimboEnter, false, Some(when));
+            if in_list(&cfg.limbo.exit_biomes, &biome) {
+                shared.state.write().limbo_not_before = Some(reenter_at(&cfg));
             }
         }
         GameEvent::AuraChanged { to, seeding, .. } => {
@@ -2001,32 +1993,24 @@ fn queue_scheduled(queue: &mut Vec<QueuedTask>, kind: TaskKind) {
         return;
     }
     if !queue.iter().any(|q| q.kind == kind) {
-        queue.push(QueuedTask { kind, manual: false, not_before: None, seq: 0, reply: None, paused_in: None });
+        queue.push(QueuedTask { kind, manual: false, seq: 0, reply: None, paused_in: None });
     }
 }
 
 /// Add an action from the Schedule page. `seq`: actions for the same time run in the order of the list.
 fn queue_planned(queue: &mut Vec<QueuedTask>, kind: TaskKind, seq: u64) {
     if !queue.iter().any(|q| q.kind == kind) {
-        queue.push(QueuedTask { kind, manual: false, not_before: None, seq, reply: None, paused_in: None });
+        queue.push(QueuedTask { kind, manual: false, seq, reply: None, paused_in: None });
     }
 }
 
 fn pop_task(queue: &mut Vec<QueuedTask>, can_run: impl Fn(&QueuedTask) -> bool) -> Option<QueuedTask> {
-    let now = Instant::now();
-    let idx = queue
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| t.not_before.is_none_or(|nb| nb <= now) && can_run(t))
-        .max_by(|a, b| a.1.cmp(b.1))
-        .map(|(i, _)| i)?;
+    let idx = queue.iter().enumerate().filter(|(_, t)| can_run(t)).max_by(|a, b| a.1.cmp(b.1)).map(|(i, _)| i)?;
     Some(queue.remove(idx))
 }
 
 fn recompute_pending(shared: &Shared, queue: &[QueuedTask]) {
-    let now = Instant::now();
-    let ready = queue.iter().filter(|t| t.not_before.is_none_or(|nb| nb <= now));
-    shared.control.set_pending(ready.map(|t| t.kind.cut_in_priority()).max().unwrap_or(0));
+    shared.control.set_pending(queue.iter().map(|t| t.kind.cut_in_priority()).max().unwrap_or(0));
 }
 
 fn execute(shared: &Arc<Shared>, task: &QueuedTask, fishing_state: &mut FishingState) -> (bool, Option<Abort>) {
@@ -2242,11 +2226,12 @@ fn idle_step(
     idle_dirty: &mut bool,
     fails: &mut u32,
 ) {
-    let (playing, in_limbo, fishing_quest, biome) = {
+    let (playing, in_limbo, not_before, fishing_quest, biome) = {
         let st = shared.state.read();
         (
             st.playing(),
             st.in_limbo,
+            st.limbo_not_before,
             st.active_quests.iter().any(|q| q.type_id == "fishing"),
             st.biome.as_ref().map(|(b, _)| b.clone()),
         )
@@ -2293,8 +2278,10 @@ fn idle_step(
             }
         }
         IdleActivity::Limbo => {
-            let blocked = biome.as_deref().is_some_and(|b| in_list(&cfg.limbo.exit_biomes, b));
-            if !in_limbo && !blocked {
+            if biome.as_deref().is_some_and(|b| in_list(&cfg.limbo.exit_biomes, b)) {
+                // Its end can be seen here before its event is handled.
+                shared.state.write().limbo_not_before = Some(reenter_at(cfg));
+            } else if !in_limbo && not_before.is_none_or(|t| Instant::now() >= t) {
                 shared.queue_task(TaskKind::LimboEnter, false);
                 return;
             }
@@ -2302,6 +2289,11 @@ fn idle_step(
         }
         IdleActivity::None => anti_afk_tick(shared, cfg),
     }
+}
+
+/// When to go back to Limbo if the biome it was left for ends now.
+fn reenter_at(cfg: &Config) -> Instant {
+    Instant::now() + Duration::from_secs(u64::from(cfg.limbo.reenter_delay_s))
 }
 
 fn anti_afk_tick(shared: &Arc<Shared>, cfg: &Config) {
@@ -2362,7 +2354,7 @@ mod tests {
 
     #[test]
     fn tasks_wait_until_the_game_is_back() {
-        let task = |kind, manual, seq| QueuedTask { kind, manual, not_before: None, seq, reply: None, paused_in: None };
+        let task = |kind, manual, seq| QueuedTask { kind, manual, seq, reply: None, paused_in: None };
         let mut queue = vec![
             task(TaskKind::FishingShop, false, 1),
             task(TaskKind::UnequipAura, false, 2),
@@ -2403,14 +2395,7 @@ mod tests {
     #[test]
     fn a_stop_ends_a_task_that_waits_to_go_on() {
         let (tx, rx) = unbounded();
-        let mut task = QueuedTask {
-            kind: TaskKind::Crafting,
-            manual: true,
-            not_before: None,
-            seq: 0,
-            reply: Some(tx),
-            paused_in: None,
-        };
+        let mut task = QueuedTask { kind: TaskKind::Crafting, manual: true, seq: 0, reply: Some(tx), paused_in: None };
         // Queued by hand while the macro was stopped.
         assert!(stays_after_stop(&task, 7));
         task.paused_in = Some(7);
