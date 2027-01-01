@@ -2,8 +2,8 @@
 //! the saved settings, because unsaved ones don't do anything yet.
 
 use sols_core::automation::{
-    auto_roll, crafting, dailies, fishing, fishing_shop, memory_match, merchant, paths, quest_board, redeem, roulette,
-    schedule, storage_upgrade, ui, workshop,
+    auto_roll, crafting, dailies, fischl, fishing, fishing_shop, memory_match, merchant, paths, quest_board, redeem,
+    roulette, schedule, storage_upgrade, ui, workshop,
 };
 use sols_core::config::{Config, IdleActivity, MerchantSource, ScheduledAction};
 use sols_core::data::anniversary::Anniversary;
@@ -170,6 +170,7 @@ pub fn positions(app: &App, _: &SharedState) -> Vec<Check> {
         ("Selling fish", fishing::SELL_REQUIRED),
         ("Buying from Captain Flarg", fishing_shop::REQUIRED),
         ("Buying from merchants", merchant::REQUIRED),
+        ("Buying from Fischl", fischl::REQUIRED),
         ("Storage upgrades", storage_upgrade::REQUIRED),
         ("Daily quests", dailies::CLAIM_REQUIRED),
         ("Daily login reward", dailies::DAILY_REWARD_REQUIRED),
@@ -320,6 +321,16 @@ pub fn auto_buy(app: &App, st: &SharedState) -> Vec<Check> {
         check(ticked, "You ticked something to buy", "Nothing is ticked yet"),
         detects_merchants(&cfg, st),
         places(&cfg, "Buying", merchant::REQUIRED),
+    ]
+}
+
+pub fn buy_from_fischl(app: &App, _: &SharedState) -> Vec<Check> {
+    let cfg = app.engine.config();
+    vec![
+        check(cfg.fischl.enabled, "Buying is turned on", "Buying is turned off"),
+        check(cfg.fischl.wants_to_buy(), "You ticked something to buy", "Nothing is ticked yet"),
+        path(&cfg, "fischl", "Fischl"),
+        places(&cfg, "Buying", fischl::REQUIRED),
     ]
 }
 
