@@ -47,17 +47,22 @@ rustfmt --edition 2024 <changed files>
 ```
 Roblox log -> log thread -> dispatcher --queue_task--> actor -> input
                             (webhooks, stats)            ^
-              supervisor, GUI, Discord bot --------------+
+        supervisor, chat, GUI, Discord bot --------------+
 ```
 
 - **log**: `roblox/logs.rs` tails the file, `parser.rs` turns a line into a stateless `LogFact`, and `interpreter.rs` turns
   facts into `GameEvent`s. Lines from before the macro attached only seed the state and produce no events.
 - **dispatcher**: reacts to events with webhooks, stats and tasks. It sends no webhooks and queues no tasks unless the
   macro is running.
-- **supervisor**: hotkeys, calibration picks, the relaunch watchdog, chat OCR for merchants, saving stats.
+- **supervisor**: hotkeys, calibration picks, the relaunch watchdog (the rules are in `watchdog.rs`), saving stats. It
+  has to stay quick, so nothing slow like OCR belongs there.
+- **chat**: reads the game's chat for merchants and Eden, and notices when the chat is closed.
 - **actor**: **the only thread that may send input** (others may only call `input::release_all`). It runs queued tasks by
   priority, including the interval tasks that `Scheduler` adds. With nothing queued it runs the idle activity (fishing,
-  Limbo or anti-AFK). The task code in `automation/` runs here.
+  Limbo or anti-AFK). The task code in `automation/` runs here. Tasks wait while the game can't be played
+  (`SharedState::playing`): not in a server, relaunching, or no picture of the screen.
+
+Start a thread the macro can't do without through `Shared::keep_running`. It reports a crash and starts the thread again.
 
 ### Tasks (`automation/`)
 
@@ -68,13 +73,15 @@ and returns `Step<T>` (`Result<T, Abort>`).
   Roblox if it isn't in front, after waiting until the user's hands are off the mouse. `ctx.sleep_ms` can be interrupted,
   `thread::sleep` can't. Code that has to use `input::` directly (drags, the fishing reel) needs its own
   `ctx.checkpoint()` calls.
-- `Abort::Stopped` and `Abort::Preempted` have to propagate. Only `Abort::Failed` may be caught and handled.
+- `Abort::Stopped`, `Abort::Preempted` and `Abort::Rejoined` (the game joined a server again, so nothing is where the
+  task left it) have to propagate. Only `Abort::Failed` may be caught and handled.
 - Preemptible tasks can end at any checkpoint when something more important is queued. Only the kinds in
   `Scheduler::retry_soon` run again soon after, from the start. Wrap a sequence that must not be cut in half in
   `ctx.critical(..)`.
 - Stop works by bumping `Control`'s epoch: a `Ctx` from an older epoch aborts at its next checkpoint. A relaunch does the
   same.
-- `manual` tasks (Run now, tests, the Discord bot) also run while the macro is stopped.
+- `manual` tasks (Run now, tests, the Discord bot) also run while the macro is stopped. Those in
+  `again_when_cut_off` go back into the queue when something more important cuts them off.
 - `Ctx::cfg` is a snapshot from when the task started.
 - A task equal to one that is already queued is dropped.
 
@@ -88,11 +95,15 @@ The compiler points out `priority()`, `label()` and `run_kind()`. It doesn't poi
 
 - `preemptible`, `needs_clear_screen`, `may_start_dialogue` and `moves_character` in `tasks.rs` are `matches!` lists.
   `moves_character` makes the idle activity walk back to its place.
+- `enters_game` and `again_when_cut_off` in `tasks.rs`: `matches!` lists as well
 - Interval tasks: `Scheduler::start`, `due_tasks` and `retry_soon` in `engine.rs`
+- The task order in `README.md`, which a test compares with `priority()`
 - Run now: `run_now_actions` (`tabs/status.rs`), and `RUN_ACTIONS` with `run_action` (`discord/bot/commands.rs`)
 
 ### Settings (`config/`)
 
+- Read the macro's own JSON files with `util::load_saved`: it keeps a damaged file as `<name>.broken-<time>`, so the next
+  save doesn't wipe it out.
 - Every config struct is `#[serde(default)]`, so old files keep loading. Renamed or moved fields are migrated in
   `Config::normalize`, which also adds the missing entry for each known biome, merchant, quest type and path slot.
 - The Discord bot's `/settings` and the GUI's "Show changes" window are generated from the config's JSON form, so a new
@@ -106,12 +117,16 @@ The compiler points out `priority()`, `label()` and `run_kind()`. It doesn't poi
 
 - The positions of buttons and text aren't hard-coded. They're named keys in `config/calibration.rs` (`KEYS`), stored as
   fractions of Roblox's client area. Preset values are pixels on a 1920x1080 monitor, relative to that monitor's corner.
+  A preset is only applied to a window that `Preset::fit` accepts.
 - A key added to a preset reaches existing users by itself (`top_up_preset`). Keys without a preset value have to be picked
   by the user, so check `ctx.has_key` or handle the failure from `ctx.point`.
 - OCR differs between Windows (Windows.Media.Ocr) and Linux/macOS (Tesseract) and misreads letters. Match game text with
-  `platform/fuzzy.rs` and the lookups in `data/`, not with `==`.
+  `platform/fuzzy.rs` and the lookups in `data/`, not with `==`. `data/game_text.rs` undoes the misreadings that always
+  come out the same ("Lucl<y").
 - Image checks are plain functions on a `Frame`, tested with screenshots in `crates/sols-core/tests/fixtures`. When one
-  fails in the game, add the screenshot as a fixture.
+  fails in the game, add the screenshot as a fixture: only the part that matters, without player names.
+- Save a picture of a failure with `ctx.save_shot`. `tracking/cleanup.rs` recognizes the names it gives them and deletes the
+  oldest.
 
 ### Platform code (`platform/`)
 
@@ -146,6 +161,7 @@ Sober, with either backend, runs Roblox's Android app:
 
 - All pages draw from one `App`, and the same page can be open in several tabs and windows at once. State that belongs to
   a page goes in `App`.
+- Buttons that delete something the user made ask first (`widgets::ask_first`).
 - The tutorial (`tutorial/steps.rs`) quotes buttons and settings in `**bold**`, and tests check that the pages' source
   still has that exact text and every outlined `Spot`. Renaming a button means updating the tutorial.
 - Never call `ctx.request_repaint_of`, or anything else that writes the egui context, inside an `input(|i| ..)` closure: it
