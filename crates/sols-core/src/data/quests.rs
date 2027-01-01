@@ -205,7 +205,7 @@ fn compact(s: &str) -> String {
 
 /// Board quest names the macro knows, used to snap OCR-damaged names back to the real one.
 /// Player Hunt / NPC / tutorial names vary or aren't listed; those keep their OCR text.
-fn known_names() -> &'static Vec<String> {
+pub fn known_names() -> &'static Vec<String> {
     static N: OnceLock<Vec<String>> = OnceLock::new();
     N.get_or_init(|| {
         let mut v: Vec<String> = [

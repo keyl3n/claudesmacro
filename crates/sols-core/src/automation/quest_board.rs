@@ -161,9 +161,15 @@ fn claim_state(ctx: &mut Ctx) -> ClaimState {
 fn try_claim(ctx: &mut Ctx, name: &str) -> Step<bool> {
     ctx.click_key("quest_board_claim_button")?;
     ctx.sleep_ms(1000)?;
-    let (after, _) = read_name(ctx)?;
-    let same = after.eq_ignore_ascii_case(name) || fuzzy::contains_fuzzy(&after, name, 0.85);
-    Ok(!(same && claim_state(ctx) != ClaimState::Absent))
+    let after = read_slot(ctx)?;
+    Ok(claim_worked(name, &after.name, after.claim))
+}
+
+/// After a click on Claim for the quest `before`, the slot shows `after`. The board moves on to another quest, which
+/// can have a Claim button too. A name that can't be read says nothing.
+fn claim_worked(before: &str, after: &str, claim: ClaimState) -> bool {
+    let readable = is_known(after) || (!is_known(before) && !after.is_empty());
+    claim == ClaimState::Absent || (readable && !same_name(before, after))
 }
 
 fn save_active(list: &[ActiveQuest]) {
@@ -174,9 +180,28 @@ fn save_active(list: &[ActiveQuest]) {
     }
 }
 
+/// Are these two names the same quest? Names in the game's list are exact by now ([`resolve_name`]), and many of them
+/// differ in only a letter or two (Null and Hell Breakthrough, Delivery I and II). Only names that aren't in it may
+/// have a misread letter, but never a different number at the end.
+fn same_name(a: &str, b: &str) -> bool {
+    if a.eq_ignore_ascii_case(b) {
+        return true;
+    }
+    match (quests::canonical_name(a), quests::canonical_name(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => end_number(a) == end_number(b) && fuzzy::contains_fuzzy(a, b, 0.85),
+    }
+}
+
+/// The number a quest name ends with ("#2", "IV"). OCR takes I, l and 1 for each other.
+fn end_number(name: &str) -> Option<String> {
+    let last = name.split_whitespace().last()?.trim_start_matches('#').to_lowercase().replace(['l', '1', '|'], "i");
+    (!last.is_empty() && last.chars().all(|c| matches!(c, 'i' | 'v' | 'x') || c.is_ascii_digit())).then_some(last)
+}
+
 /// Is the OCR'd board name `name` the tracked quest `q`?
 fn same_quest(q: &ActiveQuest, name: &str) -> bool {
-    q.name.eq_ignore_ascii_case(name) || fuzzy::contains_fuzzy(&q.name, name, 0.85)
+    same_name(&q.name, name)
 }
 
 /// Stop tracking a quest (claimed or dismissed). Removes one entry: the board can show the same
@@ -200,7 +225,7 @@ fn take_match(unmatched: &mut Vec<ActiveQuest>, name: &str) -> Option<ActiveQues
 /// several slots. Counting each view again tracked one quest many times (v0.4.2). Also, the game
 /// never lets more than [`MAX_ACTIVE`] be accepted, so an untracked one past that is a repeat.
 fn wrapped_around(seen_accepted: &[String], unmatched: &[ActiveQuest], held: usize, name: &str) -> bool {
-    let seen = seen_accepted.iter().any(|n| n.eq_ignore_ascii_case(name) || fuzzy::contains_fuzzy(n, name, 0.85));
+    let seen = seen_accepted.iter().any(|n| same_name(n, name));
     seen || (held >= MAX_ACTIVE && !unmatched.iter().any(|q| same_quest(q, name)))
 }
 
@@ -396,6 +421,7 @@ fn work_board(ctx: &mut Ctx, summary: &mut Vec<String>) -> Step {
             if claim == ClaimState::Ready && ctx.has_key("quest_board_claim_button") {
                 if try_claim(ctx, &name)? {
                     claimed = true;
+                    ctx.log(format!("Quest board slot {slot}: claimed '{name}'"));
                     take_match(&mut unmatched, &name);
                     ctx.stat(Stat::QuestClaimed);
                     forget(ctx, &name);
@@ -698,6 +724,42 @@ mod tests {
         assert!(same_quest(&q, "river angler"));
         assert!(same_quest(&q, "Rlver Angler"));
         assert!(!same_quest(&q, "Basic Hunt"));
+    }
+
+    #[test]
+    fn similar_names_are_different_quests() {
+        let names = quests::known_names();
+        for a in names {
+            for b in names {
+                assert_eq!(same_name(a, b), a == b, "{a} / {b}");
+                assert_eq!(wrapped_around(std::slice::from_ref(a), &[], 1, b), a == b, "{a} / {b}");
+            }
+        }
+        for (read, name) in [
+            ("Hell Breol<through", "Hell Breakthrough"),
+            ("Null Breol<through", "Null Breakthrough"),
+            ("Starfall Breal<through I", "Starfall Breakthrough"),
+            ("A symbol of lucl< #2", "A symbol of luck #2"),
+            ("Meditation Il", "Meditation II"),
+        ] {
+            assert!(same_name(read, name) && same_name(name, read), "{read}");
+        }
+        assert!(!same_name("Strange Quest #1", "Strange Quest #2"));
+        assert!(!same_name("Strange Quest I", "Strange Quest II"));
+        assert!(same_name("Strange Quest II", "Stronge Quest Il"));
+    }
+
+    #[test]
+    fn a_claim_that_moves_the_board_to_a_similar_quest() {
+        use ClaimState::*;
+        // December 11: Hell Breakthrough was claimed, and the board showed the accepted Null Breakthrough.
+        assert!(claim_worked("Hell Breakthrough", "Null Breakthrough", Greyed));
+        assert!(claim_worked("Delivery I", "Delivery II", Ready));
+        assert!(claim_worked("Hell Breakthrough", "Hell Breakthrough", Absent));
+        assert!(!claim_worked("Hell Breakthrough", "Hell Breakthrough", Ready));
+        assert!(!claim_worked("Hell Breakthrough", "", Ready));
+        assert!(!claim_worked("Hell Breakthrough", "Quest completed", Greyed));
+        assert!(claim_worked("Strange Quest", "Another Quest", Greyed));
     }
 
     fn quest(name: &str, accepted_at: i64) -> ActiveQuest {
