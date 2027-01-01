@@ -190,9 +190,20 @@ pub fn move_item<T>(items: &mut Vec<T>, from: usize, to: usize) {
     items.insert(to, item);
 }
 
+/// A table cell in a [`drag_list`] row, whose columns don't line up by themselves.
+pub fn cell<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> R) {
+    let size = egui::vec2(width, ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_width(width);
+        add(ui);
+    });
+}
+
+pub const DRAG_HANDLE_WIDTH: f32 = 10.0;
+
 /// Six dots to grab a row by.
 fn drag_handle(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 18.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(DRAG_HANDLE_WIDTH, 18.0), egui::Sense::hover());
     let color =
         if ui.rect_contains_pointer(rect) { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() };
     for col in [-1.0, 1.0] {

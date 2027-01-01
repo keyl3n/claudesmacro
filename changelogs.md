@@ -19,6 +19,7 @@ This version fixes the problems found in a check of the whole macro. They were t
   - Fixed visits ending at a conversation page with only one button
   - Fixed the macro not noticing the game's "no merchant spawned" popup and waiting half a minute for an answer
   - Fixed **Purchase** being clicked for items you don't have enough Coins for
+- **Added a buying order for merchants.** On the Merchants page, drag the dots to put what matters most first. When a merchant has several ticked items, the macro buys them from top to bottom, as long as you can pay for them. Until you change it, the most expensive ones come first
 - **Fixed potions being reported as crafted when the cauldron wasn't open.** After a walk that missed Stella, the macro clicked through all cycles anyway. It now looks for the cauldron's title before every potion, and walks there again if it isn't open
   - Crafting that was interrupted now goes on at the same cycle instead of starting over
   - Fixed every biome change interrupting crafting and other long tasks when **Turn Auto Roll OFF during** had a biome ticked

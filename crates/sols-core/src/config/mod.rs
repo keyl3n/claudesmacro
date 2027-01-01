@@ -286,6 +286,9 @@ pub struct AutoBuyConfig {
     pub screenshot: bool,
     /// Merchant -> item -> rule (every item each merchant can stock).
     pub items: BTreeMap<String, BTreeMap<String, BuyRule>>,
+    /// Merchant -> everything they can stock, the most important first: what to buy first when they have several
+    /// ticked items.
+    pub order: BTreeMap<String, Vec<String>>,
     /// Item -> what to exchange at the Jester for points, before buying from him.
     pub jester_exchange: BTreeMap<String, ExchangeRule>,
 }
@@ -297,6 +300,7 @@ impl Default for AutoBuyConfig {
             webhook_summary: true,
             screenshot: false,
             items: BTreeMap::new(),
+            order: BTreeMap::new(),
             jester_exchange: BTreeMap::new(),
         };
         c.normalize();
@@ -305,15 +309,30 @@ impl Default for AutoBuyConfig {
 }
 
 impl AutoBuyConfig {
-    /// One rule per item the merchants can stock (and nothing else).
+    /// One rule and one place in the order per item the merchants can stock (and nothing else).
     fn normalize(&mut self) {
-        self.items.retain(|m, _| merchants::lookup(m).is_some_and(|i| i.name == m.as_str()));
+        let known = |m: &str| merchants::lookup(m).is_some_and(|i| i.name == m);
+        self.items.retain(|m, _| known(m));
+        self.order.retain(|m, _| known(m));
         for m in merchants::MERCHANTS {
             let rules = self.items.entry(m.name.to_string()).or_default();
             rules.retain(|item, _| m.shop.iter().any(|i| i.name == item.as_str()));
             for i in m.shop {
                 rules.entry(i.name.to_string()).or_default();
             }
+            // Until the user changes it, and for items a later version adds: the most expensive first. Those come
+            // less often, and cheap ones bought first could leave too little for them.
+            let mut by_price: Vec<&merchants::ShopItem> = m.shop.iter().collect();
+            by_price.sort_by_key(|i| std::cmp::Reverse(i.price));
+            let order = self.order.entry(m.name.to_string()).or_default();
+            let mut names: Vec<&str> = Vec::new();
+            let chosen = order.iter().filter_map(|n| m.shop.iter().find(|i| i.name.eq_ignore_ascii_case(n.trim())));
+            for i in chosen.chain(by_price) {
+                if !names.contains(&i.name) {
+                    names.push(i.name);
+                }
+            }
+            *order = names.into_iter().map(String::from).collect();
         }
         self.jester_exchange.retain(|item, _| merchants::exchange_item(item).is_some());
         for i in merchants::JESTER_EXCHANGE {
@@ -323,6 +342,12 @@ impl AutoBuyConfig {
 
     pub fn buy_rule(&self, merchant: &str, item: &str) -> Option<&BuyRule> {
         self.items.get(merchant)?.get(item).filter(|r| r.buy)
+    }
+
+    /// The ticked items of a merchant, the most important first.
+    pub fn wanted(&self, merchant: &str) -> Vec<&str> {
+        let order = self.order.get(merchant).into_iter().flatten();
+        order.map(String::as_str).filter(|item| self.buy_rule(merchant, item).is_some()).collect()
     }
 
     pub fn wants_to_buy(&self, merchant: &str) -> bool {
@@ -1498,6 +1523,32 @@ mod tests {
         let mut again = d.clone();
         again.normalize();
         assert_eq!(again, d);
+    }
+
+    #[test]
+    fn merchant_items_have_an_order() {
+        let load = |json: &str| {
+            let mut cfg: Config = serde_json::from_str(json).unwrap();
+            cfg.normalize();
+            cfg.merchants.auto_buy
+        };
+        // The most expensive first until the user changes it.
+        let d = load("{}");
+        assert_eq!(d.order["Mari"][..3], ["Void Coin", "Lucky Penny", "Gear A"]);
+        for m in merchants::MERCHANTS {
+            assert_eq!(d.order[m.name].len(), m.shop.len());
+        }
+        // What the user put first stays first, unknown and repeated names go, and the rest follows.
+        let ab = load(
+            r#"{"merchants":{"auto_buy":{
+            "items":{"Mari":{"Gear B":{"buy":true},"Void Coin":{"buy":true},"Lucky Potion":{"buy":true}}},
+            "order":{"Mari":["Gear B","Rainbow Syrup"," lucky potion","Gear B"],"Nobody":["Gear A"]}}}}"#,
+        );
+        assert_eq!(ab.order["Mari"][..3], ["Gear B", "Lucky Potion", "Void Coin"]);
+        assert_eq!(ab.order["Mari"].len(), merchants::MARI_SHOP.len());
+        assert!(!ab.order.contains_key("Nobody"));
+        assert_eq!(ab.wanted("Mari"), ["Gear B", "Lucky Potion", "Void Coin"]);
+        assert!(ab.wanted("Rin").is_empty() && ab.wanted("Nobody").is_empty());
     }
 
     #[test]

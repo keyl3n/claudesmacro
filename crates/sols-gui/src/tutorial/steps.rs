@@ -504,6 +504,7 @@ pub const CHAPTERS: &[Chapter] = &[
                         "Turn it on, open each merchant's list and tick what to buy. 0 means as many as there \
                               are.",
                     ),
+                    Text("Items at the top of a list are bought first. Drag the dots to change the order."),
                     Text(
                         "The Jester can also take biome items in exchange for points. Choose which, and how many to \
                           keep.",
