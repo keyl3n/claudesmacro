@@ -1810,9 +1810,10 @@ impl Watchdog {
 
 fn force_relaunch(shared: &Arc<Shared>, reason: &str) {
     shared.warn(format!("Relaunching: {reason}"));
-    shared.queue_task(TaskKind::Relaunch { reason: reason.to_string() }, false);
-    // Abort whatever the actor is doing (it cannot work without a game).
+    // Abort whatever the actor is doing (it cannot work without a game). This has to come first: a relaunch that had
+    // begun already would be aborted too.
     shared.control.bump_epoch();
+    shared.queue_task(TaskKind::Relaunch { reason: reason.to_string() }, false);
 }
 
 // ---------------------------------------------------------------------------------------------
