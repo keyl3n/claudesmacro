@@ -1401,7 +1401,15 @@ impl Config {
                 Some(combo) if self.hotkeys.uses(&combo) => {
                     out.push("Auras: the clip hotkey is one of the macro's own hotkeys (General page).".into())
                 }
-                Some(_) => {}
+                Some(combo) => {
+                    if let Some(what) = combo.in_roblox() {
+                        let key = self.auras.clip.hotkey.trim();
+                        out.push(format!(
+                            "Auras: the clip hotkey {key} also {what}. Choose another one here and in the recorder, \
+                             for example Alt+F10."
+                        ));
+                    }
+                }
             }
         }
         if self.grail.enabled && self.grail.biomes.is_empty() {
@@ -1660,5 +1668,15 @@ mod tests {
         assert!(cfg.biomes.rule_for("WINDY").notify_start);
         assert_eq!(cfg.quest_board.action_for("player_hunt"), quests::QuestAction::Dismiss);
         assert_eq!(cfg.merchants.asset_ids.get("18247420806").map(String::as_str), Some("Jester"));
+    }
+
+    #[test]
+    fn a_clip_hotkey_that_roblox_uses() {
+        let mut cfg = Config::default();
+        cfg.auras.clip.enabled = true;
+        for (hotkey, warns) in [("F9", true), ("F11", true), ("F10", false), ("Alt+F10", false), ("Alt+F9", false)] {
+            cfg.auras.clip.hotkey = hotkey.into();
+            assert_eq!(cfg.validate().iter().any(|w| w.contains("clip hotkey")), warns, "{hotkey}");
+        }
     }
 }
