@@ -105,7 +105,7 @@ pub fn button_rect(cast: (i32, i32)) -> Rect {
 }
 
 /// Which button the fishing dialog shows at the calibrated Fish button point: its text colour and
-/// its outline colour both have to be there, which a world showing through doesn't produce.
+/// its outline colour both have to be there, but only as thin lines. Snow at dusk is the outline colour all over.
 pub fn button_state(f: &Frame, cast: (i32, i32)) -> Dialog {
     let r = button_rect(cast);
     let mut n = [0u32; 4]; // fish text, fish outline, exit text, exit outline
@@ -121,8 +121,9 @@ pub fn button_state(f: &Frame, cast: (i32, i32)) -> Dialog {
             }
         }
     }
-    let fish = n[0] >= 15 && n[1] >= 10;
-    let exit = n[2] >= 15 && n[3] >= 10;
+    let few = (r.w * r.h / 8) as u32;
+    let fish = (15..few).contains(&n[0]) && (10..few).contains(&n[1]);
+    let exit = (15..few).contains(&n[2]) && (10..few).contains(&n[3]);
     match (fish, exit) {
         (true, false) => Dialog::Fish,
         (false, true) => Dialog::Exit,
@@ -418,6 +419,8 @@ mod tests {
             "result_failed" => &include_bytes!("../../tests/fixtures/fishing/result_failed.png")[..],
             "close_snow" => &include_bytes!("../../tests/fixtures/fishing/close_snow.png")[..],
             "close_aura" => &include_bytes!("../../tests/fixtures/fishing/close_aura.png")[..],
+            "snow_dawn" => &include_bytes!("../../tests/fixtures/fishing/snow_dawn.png")[..],
+            "snow_dusk" => &include_bytes!("../../tests/fixtures/fishing/snow_dusk.png")[..],
             _ => panic!("no fixture {name}"),
         };
         let img = image::load_from_memory(bytes).unwrap().to_rgb8();
@@ -657,6 +660,23 @@ mod tests {
             let f = crate::platform::capture::frame_from_png(png, (2655, 677)).unwrap();
             let p = read_progress(&f, &bar).unwrap();
             assert!((p - expected).abs() < 0.03, "{p} instead of {expected}");
+        }
+    }
+
+    /// Snow has the colour of the Fish button's outline at dusk, and nearly that of its text in other light.
+    #[test]
+    fn snow_is_not_a_fish_button() {
+        for name in ["snow_dawn", "snow_dusk"] {
+            let mut f = fixture(name);
+            assert_eq!(button_state(&f, CAST), Dialog::Hidden, "{name}");
+            // With a patch of it in the text's colour.
+            for y in 75..100 {
+                for x in 60..120 {
+                    let i = ((y * f.rect.w + x) * 4) as usize;
+                    f.bgra[i..i + 3].copy_from_slice(&[FISH_TEXT[2], FISH_TEXT[1], FISH_TEXT[0]]);
+                }
+            }
+            assert_eq!(button_state(&f, CAST), Dialog::Hidden, "{name}");
         }
     }
 }

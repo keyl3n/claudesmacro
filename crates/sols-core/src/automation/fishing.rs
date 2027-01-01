@@ -137,11 +137,15 @@ pub fn close_leftover_result(ctx: &mut Ctx) -> Step<bool> {
 fn wait_result(ctx: &mut Ctx, at: &Spots) -> Step<bool> {
     ctx.critical(|ctx| {
         let end = Instant::now() + Duration::from_secs(5);
+        // The Fish button has to stay for a second: in Snowy, something else looked like it for a moment.
+        let mut fish_since: Option<Instant> = None;
         while Instant::now() < end {
             if result_x(at.close).is_some() {
                 return Ok(true);
             }
-            if dialog(at.cast) == Dialog::Fish {
+            if dialog(at.cast) != Dialog::Fish {
+                fish_since = None;
+            } else if fish_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(1) {
                 return Ok(false);
             }
             ctx.sleep_ms(100)?;
