@@ -490,6 +490,27 @@ pub const CHAPTERS: &[Chapter] = &[
                 checks: checks::timed_items,
             },
             Step {
+                title: "??? potions",
+                section: Section::Items,
+                spots: &[Spot::Anniversary],
+                body: &[
+                    Text(
+                        "The winter events give out potions that are all named ???. The blue one doubles your luck for a \
+                         week and the gold one for 24 hours. The white one doesn't work anymore.",
+                    ),
+                    Text(
+                        "**Keep active** puts one on a timer. The macro uses the next one only after the last one is \
+                         over.",
+                    ),
+                    Tip(
+                        "The macro isn't always accurate. If you have ??? potions, it may use one by accident, even if \
+                         you never told it to. It checks what it has selected before it uses an item, but that can go \
+                         wrong.",
+                    ),
+                ],
+                checks: checks::anniversary,
+            },
+            Step {
                 title: "Buy from merchants",
                 section: Section::Merchants,
                 spots: &[Spot::AutoBuy],

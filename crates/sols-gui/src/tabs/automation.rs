@@ -3,6 +3,7 @@ use sols_core::automation::{TaskKind, quest_board, redeem};
 use sols_core::config::{
     AutoAddState, BiomeItems, CraftJob, IdleActivity, IntervalItemRule, ItemUse, WorkshopJob, WorkshopTab,
 };
+use sols_core::data::anniversary::Anniversary;
 use sols_core::data::biomes;
 use sols_core::data::daily_quests::{self, DailyAction};
 use sols_core::data::fishing_shop::{self, KINDS_OF_FISH};
@@ -261,6 +262,10 @@ pub fn items(app: &mut App, ui: &mut Ui) {
     tutorial::mark(ui, Spot::TimedItems, top);
 
     let top = tutorial::top(ui);
+    anniversary(app, ui);
+    tutorial::mark(ui, Spot::Anniversary, top);
+
+    let top = tutorial::top(ui);
     section_title(ui, "Test");
     ui.horizontal(|ui| {
         item_field(ui, &mut app.test_item, 200.0);
@@ -277,6 +282,38 @@ pub fn items(app: &mut App, ui: &mut Ui) {
     let top = tutorial::top(ui);
     codes(app, ui);
     tutorial::mark(ui, Spot::Codes, top);
+}
+
+/// Items page: the potions that are all named "???".
+fn anniversary(app: &mut App, ui: &mut Ui) {
+    section_title(ui, "??? potions");
+    ui.colored_label(
+        ui.visuals().warn_fg_color,
+        "The macro isn't always accurate and may use one of your ??? potions by accident. It checks the description of \
+         every item before it presses Use, but a misread text or a wrong click is still possible.",
+    );
+    egui::Grid::new("anniversary_potions").num_columns(3).striped(true).show(ui, |ui| {
+        for (potion, effect) in [
+            (Anniversary::Third, "x2 total luck for 24 hours"),
+            (Anniversary::First, "x2 final luck for a week, but not during some events"),
+        ] {
+            ui.label(potion.name());
+            ui.weak(effect);
+            let rules = &mut app.draft.items.interval_rules;
+            let listed = rules.iter().any(|r| Anniversary::from_name(&r.item) == Some(potion));
+            let add = ui.add_enabled(!listed, egui::Button::new("Keep active").small());
+            if add.on_hover_text("Adds a timer that uses the next one when the last one is over").clicked() {
+                rules.push(IntervalItemRule { item: potion.name().into(), ..Default::default() });
+            }
+            ui.end_row();
+        }
+    });
+    help(
+        ui,
+        "You can also choose them by these names like any other item, for example to use one when a rare biome starts. \
+         Only one of them works at a time, so the macro doesn't use another one until the last one it used is over. \
+         The white one (2nd Anniversary) doesn't do anything anymore and is never used.",
+    );
 }
 
 /// Items page: offering biome items at the Grail of Resonance.

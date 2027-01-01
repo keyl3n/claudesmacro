@@ -44,6 +44,7 @@ pub enum Spot {
     Positions,
     BiomeItems,
     TimedItems,
+    Anniversary,
     TestItem,
     Grail,
     Codes,
