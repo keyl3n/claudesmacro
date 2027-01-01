@@ -133,6 +133,8 @@ pub struct App {
     pub offer_tutorial: bool,
     /// The update check, its prompt, and an update in progress.
     pub update: update::Updater,
+    /// The button that asks whether to go on (see `widgets::ask_first`).
+    pub asking: Option<String>,
     /// The "unsaved changes, exit anyway?" dialog is open.
     confirm_exit: bool,
     /// The user confirmed exiting; let the next close request through.
@@ -213,6 +215,7 @@ impl App {
             tutorial: None,
             offer_tutorial,
             update: Default::default(),
+            asking: None,
             confirm_exit: false,
             allow_close: false,
             disconnecting: false,
