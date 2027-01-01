@@ -819,7 +819,11 @@ pub struct FishingConfig {
     pub walk_to_spot: bool,
     pub sell_enabled: bool,
     pub casts_before_sell: u32,
-    pub sells_per_visit: u32,
+    /// How many times to select the first fish and click Sell All, at most: once per kind of fish.
+    pub sell_all_rounds: u32,
+    /// The same setting up to v1.4.0, when its default of 15 left fish unsold; moved by [`Config::normalize`].
+    #[serde(rename = "sells_per_visit", skip_serializing)]
+    pub legacy_sells_per_visit: Option<u32>,
     /// Shortest time between two clicks while reeling. Each click pushes the bar's tip right, so
     /// clicking faster than the game shows the result overshoots the target zone.
     pub reel_click_gap_ms: u32,
@@ -840,7 +844,8 @@ impl Default for FishingConfig {
             walk_to_spot: true,
             sell_enabled: true,
             casts_before_sell: 15,
-            sells_per_visit: 15,
+            sell_all_rounds: fishing_shop::KINDS_OF_FISH,
+            legacy_sells_per_visit: None,
             reel_click_gap_ms: 70,
             reel_max_s: 20.0,
             bite_timeout_s: 31,
@@ -1306,6 +1311,9 @@ impl Config {
             self.merchants.repeat_after_s = s;
         }
         self.merchants.auto_buy.normalize();
+        if let Some(n) = self.fishing.legacy_sells_per_visit.take().filter(|n| *n != 15) {
+            self.fishing.sell_all_rounds = n;
+        }
         self.fishing.auto_buy.normalize();
         for q in quests::QUEST_TYPES {
             self.quest_board.actions.entry(q.id.to_string()).or_insert(q.default_action);
@@ -1579,6 +1587,24 @@ mod tests {
         let json = serde_json::to_string(&load(r#"{"merchants":{"repeat_after_s":600}}"#)).unwrap();
         assert!(!json.contains("dedupe_s"));
         assert_eq!(load(&json).merchants.repeat_after_s, 600);
+    }
+
+    #[test]
+    fn the_old_sell_limit_is_replaced_unless_it_was_changed() {
+        let load = |json: &str| {
+            let mut cfg: Config = serde_json::from_str(json).unwrap();
+            cfg.normalize();
+            cfg
+        };
+        let rounds = |json: &str| load(json).fishing.sell_all_rounds;
+        assert_eq!(rounds("{}"), fishing_shop::KINDS_OF_FISH);
+        // "Use Sell All" is gone; a file that still has it loads.
+        assert_eq!(rounds(r#"{"fishing":{"sells_per_visit":15,"sell_all":true}}"#), fishing_shop::KINDS_OF_FISH);
+        assert_eq!(rounds(r#"{"fishing":{"sells_per_visit":30}}"#), 30);
+        // 15 can still be chosen.
+        let json = serde_json::to_string(&load(r#"{"fishing":{"sell_all_rounds":15}}"#)).unwrap();
+        assert!(!json.contains("sells_per_visit"));
+        assert_eq!(rounds(&json), 15);
     }
 
     #[test]
