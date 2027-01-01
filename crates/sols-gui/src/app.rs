@@ -392,7 +392,10 @@ impl App {
                 self.show_changes = !shown;
                 self.changes_window_in = self.here;
             }
-            if dirty {
+            // The Start button saves first, but the hotkey and the Discord bot start with what was saved.
+            if dirty && self.engine.run_state() != RunState::Stopped {
+                ui.strong("The macro doesn't use your unsaved changes yet");
+            } else if dirty {
                 ui.weak("Unsaved changes");
             }
             if self.here == WindowId::Main {
