@@ -14,6 +14,8 @@ use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 use reqwest::blocking::{Client, multipart};
 use serde_json::Value;
 
+use crate::util::{crash_pause, keep_running};
+
 /// How long a message is worth sending. Its embed says when it happened.
 const GIVE_UP: Duration = Duration::from_secs(10 * 60);
 /// The same for the Test button, where somebody is waiting.
@@ -47,7 +49,11 @@ pub struct WebhookSender {
 impl WebhookSender {
     pub fn start() -> Self {
         let (tx, rx) = bounded::<OutgoingMessage>(256);
-        std::thread::Builder::new().name("webhook".into()).spawn(move || worker(rx)).expect("spawn webhook thread");
+        let run = move || {
+            let crashed = |_, _| tracing::error!("the webhook thread crashed");
+            keep_running(crash_pause, crashed, || worker(&rx));
+        };
+        std::thread::Builder::new().name("webhook".into()).spawn(run).expect("spawn webhook thread");
         Self { tx }
     }
 
@@ -98,7 +104,7 @@ fn header_secs(resp: &reqwest::blocking::Response, name: &str) -> Option<f64> {
     resp.headers().get(name)?.to_str().ok()?.trim().parse().ok()
 }
 
-fn worker(rx: Receiver<OutgoingMessage>) {
+fn worker(rx: &Receiver<OutgoingMessage>) {
     let client = http_client();
     while let Ok(msg) = rx.recv() {
         let result = deliver(&client, &msg, pause);

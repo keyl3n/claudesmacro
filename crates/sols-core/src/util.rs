@@ -1,9 +1,10 @@
 //! Small shared helpers: data directory, atomic file writes, time formatting.
 
 use std::io::Write;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
 use serde::de::DeserializeOwned;
@@ -146,6 +147,24 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// Run `f` until it returns, and start it again after a crash: soon after the first one, later and later if it keeps
+/// crashing. `crashed` hears how often that happened in the last hour, and how long the wait is.
+pub fn keep_running(pause: impl Fn(usize) -> Duration, crashed: impl Fn(usize, Duration), f: impl Fn()) {
+    let mut crashes: Vec<Instant> = Vec::new();
+    while std::panic::catch_unwind(AssertUnwindSafe(&f)).is_err() {
+        crashes.retain(|t| t.elapsed() < Duration::from_secs(60 * 60));
+        crashes.push(Instant::now());
+        let wait = pause(crashes.len());
+        crashed(crashes.len(), wait);
+        std::thread::sleep(wait);
+    }
+}
+
+/// The wait after the nth crash within an hour.
+pub fn crash_pause(n: usize) -> Duration {
+    Duration::from_secs([5, 30, 2 * 60].get(n.saturating_sub(1)).copied().unwrap_or(10 * 60))
+}
+
 /// Seconds since the Unix epoch.
 pub fn unix_now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
@@ -195,6 +214,24 @@ pub fn group_thousands(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_crashed_part_starts_again() {
+        use std::cell::{Cell, RefCell};
+        let (runs, heard) = (Cell::new(0), RefCell::new(Vec::new()));
+        let pause = |n: usize| Duration::from_millis(n as u64);
+        keep_running(
+            pause,
+            |n, wait| heard.borrow_mut().push((n, wait)),
+            || {
+                runs.set(runs.get() + 1);
+                assert!(runs.get() > 2, "crash {}", runs.get());
+            },
+        );
+        assert_eq!(runs.get(), 3);
+        assert_eq!(*heard.borrow(), [(1, pause(1)), (2, pause(2))]);
+        assert_eq!([1, 2, 3, 4, 50].map(|n| crash_pause(n).as_secs()), [5, 30, 120, 600, 600]);
+    }
 
     #[test]
     fn a_damaged_file_is_put_aside() {
