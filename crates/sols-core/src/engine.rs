@@ -26,7 +26,7 @@ use parking_lot::{Mutex, RwLock};
 use crate::automation::fishing::{self, FishingState};
 use crate::automation::tasks::{self, QueuedTask, TaskKind, TaskUpdate};
 use crate::automation::{
-    Abort, Control, Ctx, RunState, chat, crafting, eden, fishing_shop, memory_match, merchant, merchant_ocr,
+    Abort, Control, Ctx, RunState, auto_roll, chat, crafting, eden, fishing_shop, memory_match, merchant, merchant_ocr,
     roll_question, schedule, ui,
 };
 use crate::config::calibration::{self, CalKind, Rect};
@@ -122,6 +122,8 @@ pub struct SharedState {
     /// Captain Flarg's shop may be open (a sale or a purchase didn't get to close it); the next task
     /// or character reset closes it first.
     pub fishing_shop_open: bool,
+    /// The biome before the one that's about to start.
+    pub ended_biome: Option<String>,
     /// The craft jobs that were interrupted, or finished on a trip that was.
     pub craft_progress: HashMap<String, crafting::Progress>,
     /// Captain Flarg's buy button stopped taking clicks, which lasts until Roblox joins a server again.
@@ -1062,6 +1064,7 @@ fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
             } else {
                 format!("Biome started: {biome}")
             });
+            let before = shared.state.write().ended_biome.take();
             if !at_join {
                 let mut st = shared.stats.lock();
                 st.record(Stat::Biome(&biome));
@@ -1099,13 +1102,16 @@ fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
             if for_quest || for_buff {
                 shared.queue_task(TaskKind::Resonance { biome: biome.clone() }, false);
             }
-            if cfg.auto_roll.enabled && !cfg.auto_roll.off_in_biomes.is_empty() {
-                shared.queue_task(TaskKind::AutoRollCheck, false);
+            if cfg.auto_roll.enabled
+                && let Some(kind) = auto_roll::on_biome_change(&cfg.auto_roll.off_in_biomes, before.as_deref(), &biome)
+            {
+                shared.queue_task(kind, false);
             }
         }
         GameEvent::BiomeEnded { biome, started, at } => {
             let dur = (at - started).num_seconds().max(0) as u64;
             shared.info(format!("Biome ended: {biome} ({})", fmt_duration(dur)));
+            shared.state.write().ended_biome = Some(biome.clone());
             if !running {
                 return;
             }
@@ -1117,9 +1123,6 @@ fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
             {
                 let when = Instant::now() + Duration::from_secs(cfg.limbo.reenter_delay_s as u64);
                 shared.queue_task_at(TaskKind::LimboEnter, false, Some(when));
-            }
-            if cfg.auto_roll.enabled && !cfg.auto_roll.off_in_biomes.is_empty() {
-                shared.queue_task(TaskKind::AutoRollCheck, false);
             }
         }
         GameEvent::AuraChanged { to, seeding, .. } => {
