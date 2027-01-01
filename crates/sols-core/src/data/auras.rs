@@ -258,11 +258,19 @@ fn parse_rarity(field: &str) -> Option<u64> {
     re.captures(field).and_then(|c| c[1].replace(',', "").parse().ok())
 }
 
+/// The biome in a wiki "required" field. The time of day is there as well for some, e.g. Aurora at night.
+fn native_biome(field: &str) -> Option<String> {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"\{\{Biome\|([^|{}\]]+)").expect("static regex"));
+    let named: Vec<&str> = re.captures_iter(field).filter_map(|c| c.get(1)).map(|m| m.as_str().trim()).collect();
+    let biome = named.iter().find(|b| !matches!(norm_key(b).as_str(), "daytime" | "nighttime"));
+    biome.or(named.first()).map(|b| b.to_string())
+}
+
 /// Download every aura page from the wiki. Nothing is saved; see [`diff`] and [`apply_changes`].
 pub fn fetch_from_wiki(client: &reqwest::blocking::Client) -> Result<AuraMap> {
     const API: &str = "https://sol-rng.fandom.com/api.php";
     let infobox = Regex::new(r"(?i)\{\{\s*Aura[ _]Infobox")?;
-    let biome_re = Regex::new(r"\{\{Biome\|([^|{}\]]+)")?;
     let field = |text: &str, name: &str| -> String {
         let re = Regex::new(&format!(r"\|\s*{name}\s*=([^\n]*)")).expect("static regex");
         re.captures(text).map(|c| c[1].trim().to_string()).unwrap_or_default()
@@ -323,7 +331,7 @@ pub fn fetch_from_wiki(client: &reqwest::blocking::Client) -> Result<AuraMap> {
                 AuraEntry {
                     rarity: parse_rarity(&field(text, "aura_rarity")),
                     native_rarity: parse_rarity(&field(text, "native_rarity")),
-                    native_biome: biome_re.captures(&required).map(|c| c[1].trim().to_string()),
+                    native_biome: native_biome(&required),
                 },
             );
         }
@@ -363,6 +371,14 @@ mod tests {
         assert_eq!(parse_rarity("1 in 19,000<br>1 in 50 from [[Miracle Rose]]"), Some(19_000));
         assert_eq!(parse_rarity("Unobtainable"), None);
         assert_eq!(parse_rarity("N/A (Unobtainable outside of [[Biomes]])"), None);
+    }
+
+    #[test]
+    fn wiki_required_fields() {
+        assert_eq!(native_biome("{{Biome|Snowy}}").as_deref(), Some("Snowy"));
+        assert_eq!(native_biome("{{Biome|Nighttime}}").as_deref(), Some("Nighttime"));
+        assert_eq!(native_biome("{{Biome|Nighttime}} in {{Biome|Aurora|text}}").as_deref(), Some("Aurora"));
+        assert_eq!(native_biome("None"), None);
     }
 
     #[test]
