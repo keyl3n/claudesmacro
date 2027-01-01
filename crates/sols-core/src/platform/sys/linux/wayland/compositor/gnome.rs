@@ -1,13 +1,15 @@
 //! GNOME Shell. It tells programs nothing about other windows, so the macro brings an extension
 //! (`assets/gnome-extension`) that answers its questions over D-Bus.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use zbus::blocking::Proxy;
-use zbus::zvariant::{DynamicType, Type};
+use zbus::zvariant::{DynamicType, OwnedValue, Type};
 
 use super::{Compositor, Win};
 use crate::platform::sys::wayland::bus;
@@ -85,9 +87,11 @@ impl Compositor for Gnome {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Extension {
     Missing,
+    /// The shell couldn't start it, with its reason.
+    Broken(String),
     /// Installed, but the running shell doesn't know it: it only looks for new ones when it starts.
     NeedsLogin,
     Running,
@@ -100,22 +104,62 @@ fn folder() -> PathBuf {
     data.join("gnome-shell").join("extensions").join(UUID)
 }
 
+/// The running shell's major version.
+fn shell_version() -> Option<u32> {
+    let shell = Proxy::new(bus()?, "org.gnome.Shell", "/org/gnome/Shell", "org.gnome.Shell").ok()?;
+    shell.get_property::<String>("ShellVersion").ok()?.split('.').next()?.parse().ok()
+}
+
+/// The extension's files for this shell. GNOME doesn't start an extension that doesn't name its version, and a new one
+/// comes out every 6 months, so the running one is added to the list.
+fn files(shell: Option<u32>) -> Vec<(&'static str, String)> {
+    let mut files: Vec<_> = FILES.iter().map(|(name, text)| (*name, text.to_string())).collect();
+    let mut metadata: serde_json::Value = serde_json::from_str(FILES[0].1).expect("the extension's metadata");
+    if let (Some(shell), Some(versions)) = (shell, metadata["shell-version"].as_array_mut()) {
+        let listed = |v: &serde_json::Value| v.as_str().and_then(|v| v.parse::<u32>().ok());
+        if versions.iter().filter_map(listed).all(|v| v < shell) {
+            versions.push(shell.to_string().into());
+            files[0].1 = metadata.to_string();
+        }
+    }
+    files
+}
+
+/// Why the shell couldn't start the extension, if it tried.
+fn failure() -> Option<String> {
+    const ERROR: f64 = 3.0;
+    let shell = Proxy::new(bus()?, "org.gnome.Shell", "/org/gnome/Shell", "org.gnome.Shell.Extensions").ok()?;
+    let info: HashMap<String, OwnedValue> = shell.call("GetExtensionInfo", &(UUID,)).ok()?;
+    let state = info.get("state").and_then(|v| f64::try_from(v).ok())?;
+    let why = info.get("error").and_then(|v| <&str>::try_from(v).ok()).unwrap_or_default();
+    (state == ERROR).then(|| why.to_string())
+}
+
+/// The extension was installed since the macro started.
+static INSTALLED: AtomicBool = AtomicBool::new(false);
+
 pub fn extension() -> Extension {
     if call::<_, String>("Windows", &()).is_ok() {
         return Extension::Running;
     }
-    let installed =
-        FILES.iter().all(|(name, text)| std::fs::read_to_string(folder().join(name)).is_ok_and(|t| t == *text));
-    if installed { Extension::NeedsLogin } else { Extension::Missing }
+    let is_there =
+        |(name, text): &(&str, String)| std::fs::read_to_string(folder().join(name)).is_ok_and(|t| t == *text);
+    if !files(shell_version()).iter().all(is_there) {
+        return Extension::Missing;
+    }
+    // What the shell says is about the files it started with.
+    let outdated = INSTALLED.load(Ordering::Relaxed);
+    failure().filter(|_| !outdated).map_or(Extension::NeedsLogin, Extension::Broken)
 }
 
 /// Copy the extension to where GNOME looks for it, and have it switched on from the next login.
 pub fn install_extension() -> Result<(), String> {
     let folder = folder();
     std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    for (name, text) in FILES {
+    for (name, text) in files(shell_version()) {
         std::fs::write(folder.join(name), text).map_err(|e| format!("{name}: {e}"))?;
     }
+    INSTALLED.store(true, Ordering::Relaxed);
     let settings = |args: &[&str]| -> Result<String, String> {
         let out = Command::new("gsettings").args(args).output().map_err(|e| format!("gsettings: {e}"))?;
         if !out.status.success() {
@@ -156,6 +200,36 @@ mod tests {
         assert_eq!(with_extension(&format!("['a@b', '{UUID}']")), None);
         let metadata: serde_json::Value = serde_json::from_str(FILES[0].1).unwrap();
         assert_eq!(metadata["uuid"], UUID);
+    }
+
+    /// An extension that doesn't name the running version isn't started.
+    #[test]
+    fn a_newer_shell_is_added_to_the_versions() {
+        let versions = |shell| -> Vec<String> {
+            let metadata: serde_json::Value = serde_json::from_str(&files(shell)[0].1).unwrap();
+            assert_eq!(metadata["uuid"], UUID);
+            serde_json::from_value(metadata["shell-version"].clone()).unwrap()
+        };
+        let known = versions(None);
+        let newest: u32 = known.last().unwrap().parse().unwrap();
+        // Unchanged, or everybody would have to install it again.
+        assert_eq!(files(Some(newest))[0].1, FILES[0].1);
+        // Too old for the extension's code.
+        assert_eq!(files(Some(44))[0].1, FILES[0].1);
+        assert_eq!(versions(Some(newest + 2)), [known, vec![(newest + 2).to_string()]].concat());
+    }
+
+    /// Run it twice, and start the shell again in between.
+    #[test]
+    #[ignore = "needs GNOME Shell, and installs the extension"]
+    fn the_extension_runs() {
+        eprintln!("GNOME {:?}, {:?}", shell_version(), extension());
+        if extension() == Extension::Missing {
+            install_extension().unwrap();
+            assert_eq!(extension(), Extension::NeedsLogin);
+            panic!("It's installed now. Start the shell again, then this test.");
+        }
+        assert_eq!(extension(), Extension::Running);
     }
 
     #[test]
