@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use crate::config::calibration::Rect;
 use crate::platform::capture::Frame;
 use crate::platform::fuzzy;
-use crate::platform::ocr::OcrOptions;
+use crate::platform::ocr::{OcrOptions, OcrService};
 
 use super::ctx::{Ctx, Step, fail};
 use super::roll_question;
@@ -270,17 +270,24 @@ pub fn wait_options(ctx: &mut Ctx, max_clicks: u32) -> Step<Option<Vec<(i32, i32
 pub fn option_labels(ctx: &mut Ctx, buttons: &[(i32, i32)]) -> Step<Vec<String>> {
     let row = ctx.region("npc_dialogue_options_region")?;
     let Some(f) = ctx.grab(row) else { return Ok(vec![String::new(); buttons.len()]) };
-    Ok(buttons
-        .iter()
-        .map(|&(s, e)| {
-            // Inside the outline: the corner brackets would otherwise read as letters.
-            let inner = Rect::new(s + 8, row.y + 3, (e - s - 16).max(1), row.h - 6);
-            f.crop(inner)
-                .and_then(|b| ctx.shared.ocr.read(&b, OcrOptions { scale: 2, color_mask: None }).ok())
-                .map(|t| t.replace('\n', " ").trim().to_string())
-                .unwrap_or_default()
-        })
-        .collect())
+    Ok(read_labels(&ctx.shared.ocr, &f, buttons))
+}
+
+/// The colors of labels that OCR doesn't see on a bright background: red, green and gold.
+const LABEL_COLORS: [[u8; 3]; 3] = [[255, 45, 45], [40, 255, 60], [255, 190, 50]];
+
+fn read_labels(ocr: &OcrService, row: &Frame, buttons: &[(i32, i32)]) -> Vec<String> {
+    let label = |&(s, e): &(i32, i32)| {
+        // Inside the outline: the corner brackets would otherwise read as letters.
+        let b = row.crop(Rect::new(s + 8, row.rect.y + 3, (e - s - 16).max(1), row.rect.h - 6))?;
+        let plain = OcrOptions { scale: 2, color_mask: None };
+        let colored = LABEL_COLORS.map(|c| OcrOptions { scale: 2, color_mask: Some((c, 70)) });
+        std::iter::once(plain)
+            .chain(colored)
+            .filter_map(|o| Some(ocr.read(&b, o).ok()?.replace('\n', " ").trim().to_string()))
+            .find(|t| t.chars().any(char::is_alphabetic))
+    };
+    buttons.iter().map(|b| label(b).unwrap_or_default()).collect()
 }
 
 /// Which of `labels` best matches one of `wanted` (the game font draws "a" like "o", so
@@ -313,10 +320,10 @@ pub fn leave(ctx: &mut Ctx, who: &str) -> Step {
     end_conversation(ctx, who, true)
 }
 
-/// Which option ends a conversation. `last_leaves`: the last one is it when none reads like "Leave", which
+/// Which option ends a conversation (Fischl's is called "Nothing"). `last_leaves`: the last one is it when none reads like "Leave", which
 /// only holds for an NPC the macro went to. A single option (often "...") only goes on.
 fn leave_option(labels: &[String], last_leaves: bool) -> Option<usize> {
-    pick_option(labels, &["Leave", "Goodbye", "Bye"])
+    pick_option(labels, &["Leave", "Goodbye", "Bye", "Nothing"])
         .or_else(|| (last_leaves || labels.len() == 1).then(|| labels.len().checked_sub(1)).flatten())
 }
 
@@ -540,10 +547,31 @@ mod tests {
     fn a_sweep_only_picks_leave() {
         let labels = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(leave_option(&labels(&["Open", "Leove", "Who ore you?"]), false), Some(1));
+        assert_eq!(leave_option(&labels(&["Who are you?", "[ Shop ]", "[ Quests ]", "Nothing"]), false), Some(3));
         assert_eq!(leave_option(&labels(&["Equip", ""]), false), None);
         assert_eq!(leave_option(&labels(&["Equip", ""]), true), Some(1));
         assert_eq!(leave_option(&labels(&[""]), false), Some(0));
         assert_eq!(leave_option(&[], true), None);
+    }
+
+    /// Fischl over snow, and in front of another window. OCR sees nothing in the red label, so her conversation
+    /// stayed open. Needs the system's OCR, so it isn't part of the normal test run.
+    #[test]
+    #[ignore]
+    fn reads_fischls_colored_options() {
+        let ocr = OcrService::start();
+        std::thread::sleep(Duration::from_secs(2));
+        for png in [
+            &include_bytes!("../../tests/fixtures/dialogue/fischl.png")[..],
+            include_bytes!("../../tests/fixtures/dialogue/fischl_over_window.png"),
+        ] {
+            let Dialogue::Options(buttons) = read_crop(png) else { panic!("no options") };
+            assert_eq!(buttons.len(), 4, "{buttons:?}");
+            let shot = crate::platform::capture::frame_from_png(png, (540, 653)).unwrap();
+            let labels = read_labels(&ocr, &shot.crop(Rect::new(540, 880, 840, 48)).unwrap(), &buttons);
+            println!("{labels:?}");
+            assert_eq!(leave_option(&labels, false), Some(3), "{labels:?}");
+        }
     }
 
     /// Lime's single "..." button spans the whole row.
