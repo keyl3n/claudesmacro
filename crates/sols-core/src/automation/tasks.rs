@@ -499,6 +499,36 @@ fn run_kind(ctx: &mut Ctx, kind: &TaskKind) -> Step {
 mod tests {
     use super::*;
 
+    /// The README says in which order tasks run.
+    #[test]
+    fn the_readme_has_the_right_task_order() {
+        let readme = include_str!("../../../../README.md").replace("\r\n", "\n");
+        let order = readme.split_once("**Task order**").unwrap().1.split_once("When nothing is due").unwrap().0;
+        let biome = || "Starfall".to_string();
+        let groups: [(&str, &[TaskKind]); 12] = [
+            ("relaunch", &[TaskKind::Relaunch { reason: String::new() }]),
+            ("Limbo", &[TaskKind::LimboEnter, TaskKind::LimboExit { biome: biome() }]),
+            ("Eden", &[TaskKind::Eden { appeared_at: 0 }]),
+            ("biome items", &[TaskKind::BiomeItems { biome: biome() }]),
+            ("the Grail", &[TaskKind::Resonance { biome: biome() }]),
+            ("merchants", &[TaskKind::MerchantVisit { merchant: "Mari".into(), arrived_at: 0 }]),
+            ("aura unequip", &[TaskKind::UnequipAura]),
+            ("daily login reward", &[TaskKind::DailyReward]),
+            ("interval items", &[]),
+            ("Auto Roll", &[TaskKind::AutoRollCheck]),
+            ("codes", &[]),
+            ("crafting", &[TaskKind::Crafting, TaskKind::QuestBoard, TaskKind::MemoryMatch, TaskKind::StorageUpgrade]),
+        ];
+        let (mut at, mut above) = (0, u8::MAX);
+        for (name, kinds) in groups {
+            at += order[at..].find(name).unwrap_or_else(|| panic!("{name} isn't in its place in the README"));
+            for kind in kinds {
+                assert!(kind.priority() < above, "{name}");
+            }
+            above = kinds.iter().map(TaskKind::priority).min().unwrap_or(above);
+        }
+    }
+
     #[test]
     fn storage_screenshots_wait_for_the_running_task() {
         let inventory = TaskKind::InventoryShot { search: String::new(), exact: false };
