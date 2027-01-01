@@ -457,7 +457,6 @@ pub fn fishing(app: &mut App, ui: &mut Ui) {
         ui.add(egui::DragValue::new(&mut c.sells_per_visit).range(1..=100));
         ui.label("sells per visit");
     });
-    ui.checkbox(&mut c.sell_all, "Use Sell All");
     egui::Grid::new("fishing_timing").num_columns(2).show(ui, |ui| {
         ui.label("Time between reel clicks (ms)")
             .on_hover_text("Shortest gap between two clicks. The macro also waits until the screen shows a click lifting the tip before it clicks again.");

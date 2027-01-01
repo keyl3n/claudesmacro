@@ -29,7 +29,6 @@ use super::{fishing_shop, paths, roll_question, ui};
 pub struct FishingState {
     pub casts_since_sell: u32,
     pub ready: bool,
-    pub consecutive_misses: u32,
     /// When a diagnostic screenshot was last saved, per reason (one per reason per 30 min).
     shots: HashMap<&'static str, Instant>,
 }
@@ -37,7 +36,7 @@ pub struct FishingState {
 impl FishingState {
     /// The character isn't at the water anymore. The fish are still there.
     pub fn moved_away(&mut self) {
-        (self.ready, self.consecutive_misses) = (false, 0);
+        self.ready = false;
     }
 }
 
@@ -352,7 +351,6 @@ fn wait_bite(ctx: &mut Ctx, st: &mut FishingState, cfg: &FishingConfig, at: &Spo
         let waited = start.elapsed();
         if waited >= Duration::from_secs(cfg.pathing_failsafe_s.max(10) as u64) {
             st.ready = false;
-            st.consecutive_misses += 1;
             return fail(format!("no bite for {}s; walking back to the fishing spot", waited.as_secs()));
         }
         if Instant::now() >= next_dialog_check {
@@ -643,10 +641,7 @@ pub fn cycle(ctx: &mut Ctx, st: &mut FishingState) -> Step<bool> {
     }
     if caught {
         st.casts_since_sell += 1;
-        st.consecutive_misses = 0;
         ctx.stat(Stat::FishCaught(1));
-    } else {
-        st.consecutive_misses += 1;
     }
 
     // The result window stays until its X is clicked. When another task is waiting, this stops at
@@ -777,9 +772,6 @@ pub(super) fn sell_fish(ctx: &mut Ctx) -> Step {
         }
         if watch.over(fishing_shop::glance_at_points(ctx)?) {
             break;
-        }
-        if !ctx.cfg.fishing.sell_all {
-            continue;
         }
     }
     ctx.sold_fish = true;
