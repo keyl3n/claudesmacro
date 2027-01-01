@@ -59,7 +59,10 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
                 Some(p) => format!("recorded ({:.1}s)", p.duration_s()),
                 None => "missing".into(),
             };
-            ui.label(status);
+            match paths::name_problem(file) {
+                Some(why) => ui.label("can't be a file name").on_hover_text(why),
+                None => ui.label(status),
+            };
             // Only non-zero turns are stored, so just looking at the page never changes the config.
             let turns = &mut app.draft.paths.camera_turn_px;
             let mut turn = turns.get(*slot).copied().unwrap_or(0);
@@ -135,12 +138,17 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
     }
     ui.horizontal(|ui| {
         ui.add(egui::TextEdit::singleline(&mut app.new_path_name).desired_width(140.0).hint_text("new path name"));
-        if ui.button("Record new").clicked() && !app.new_path_name.trim().is_empty() {
+        let name = app.new_path_name.trim();
+        let problem = paths::name_problem(name);
+        if ui.add_enabled(problem.is_none(), egui::Button::new("Record new")).clicked() {
             app.engine.run_now(TaskKind::RecordPath {
-                name: app.new_path_name.trim().to_string(),
+                name: name.to_string(),
                 camera_turn_px: 0,
                 start: PathStart::Spawn,
             });
+        }
+        if let Some(why) = problem.filter(|_| !name.is_empty()) {
+            ui.weak(format!("The name doesn't work: {why}."));
         }
     });
     ui.horizontal(|ui| {
