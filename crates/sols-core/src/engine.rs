@@ -293,7 +293,7 @@ impl Shared {
     ) {
         let prio = kind.cut_in_priority();
         let seq = self.task_seq.fetch_add(1, Ordering::SeqCst);
-        let _ = self.task_tx.send(QueuedTask { kind, manual, not_before, seq, reply });
+        let _ = self.task_tx.send(QueuedTask { kind, manual, not_before, seq, reply, paused_in: None });
         if not_before.is_none() {
             self.control.raise_pending(prio);
         }
@@ -1857,14 +1857,14 @@ fn queue_scheduled(queue: &mut Vec<QueuedTask>, kind: TaskKind) {
         return;
     }
     if !queue.iter().any(|q| q.kind == kind) {
-        queue.push(QueuedTask { kind, manual: false, not_before: None, seq: 0, reply: None });
+        queue.push(QueuedTask { kind, manual: false, not_before: None, seq: 0, reply: None, paused_in: None });
     }
 }
 
 /// Add an action from the Schedule page. `seq`: actions for the same time run in the order of the list.
 fn queue_planned(queue: &mut Vec<QueuedTask>, kind: TaskKind, seq: u64) {
     if !queue.iter().any(|q| q.kind == kind) {
-        queue.push(QueuedTask { kind, manual: false, not_before: None, seq, reply: None });
+        queue.push(QueuedTask { kind, manual: false, not_before: None, seq, reply: None, paused_in: None });
     }
 }
 
@@ -1951,9 +1951,21 @@ fn execute(shared: &Arc<Shared>, task: &QueuedTask, fishing_state: &mut FishingS
         if let Some(text) = answer {
             let _ = tx.send(TaskUpdate::Answer(text));
         }
-        let _ = tx.send(TaskUpdate::Finished(abort.clone().map_or(Ok(()), Err)));
+        let goes_on = task.manual && abort == Some(Abort::Preempted);
+        let end = || TaskUpdate::Finished(abort.clone().map_or(Ok(()), Err));
+        let _ = tx.send(if goes_on { TaskUpdate::Paused } else { end() });
     }
     (moved, abort)
+}
+
+/// Whether a task stays in the queue while the macro is stopped: one started by hand, unless Stop was pressed after
+/// another task had cut it off.
+fn stays_after_stop(task: &QueuedTask, epoch: u64) -> bool {
+    let stopped_since = task.paused_in.is_some_and(|e| e != epoch);
+    if stopped_since && let Some(tx) = &task.reply {
+        let _ = tx.send(TaskUpdate::Finished(Err(Abort::Stopped)));
+    }
+    task.manual && !stopped_since
 }
 
 /// Tasks waited this long for Roblox to be in the game.
@@ -1988,9 +2000,13 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
                 };
                 fishing_state = FishingState::default();
                 idle_dirty = true;
-                queue.retain(|t| t.manual);
-                if let Some(t) = pop_task(&mut queue, |t| t.manual) {
-                    let _ = execute(&shared, &t, &mut fishing_state);
+                queue.retain(|t| stays_after_stop(t, shared.control.epoch()));
+                if let Some(mut t) = pop_task(&mut queue, |t| t.manual) {
+                    let (_, abort) = execute(&shared, &t, &mut fishing_state);
+                    if abort == Some(Abort::Preempted) {
+                        t.paused_in = Some(shared.control.epoch());
+                        queue.push(t);
+                    }
                     continue;
                 }
                 waiting_since = None;
@@ -2039,7 +2055,7 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
                 shared.send_status("The macro is waiting", &text, STATUS_YELLOW, None);
             }
         }
-        if let Some(t) = pop_task(&mut queue, |t| t.can_run(playing)) {
+        if let Some(mut t) = pop_task(&mut queue, |t| t.can_run(playing)) {
             recompute_pending(&shared, &queue);
             let (moved, abort) = execute(&shared, &t, &mut fishing_state);
             if moved {
@@ -2053,21 +2069,21 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
             let relaunch = abort == Some(Abort::Stopped) && shared.control.state() == RunState::Running;
             let rejoined = abort == Some(Abort::Rejoined) || relaunch;
             let preempted = abort == Some(Abort::Preempted);
-            if preempted || (rejoined && !t.manual) {
+            if t.manual {
+                // After a rejoin the user was told to start it again.
+                if preempted {
+                    t.paused_in = Some(shared.control.epoch());
+                    queue.push(t);
+                }
+            } else if preempted || rejoined {
                 let mut kind = t.kind.clone();
                 if let TaskKind::CraftDue { jobs } = &mut kind {
                     *jobs = crafting::unfinished(&mut shared.state.write().craft_progress, jobs);
                 }
                 sched.retry_soon(&kind);
-            }
-            // There's no interval that brings these back. (Crafting: from the Schedule page.)
-            let again = if preempted {
-                matches!(t.kind, TaskKind::Crafting | TaskKind::Workshop)
-            } else {
-                rejoined && t.kind.again_after_rejoin()
-            };
-            if again && !t.manual {
-                queue.push(t);
+                if t.kind.again_when_cut_off() {
+                    queue.push(t);
+                }
             }
             continue;
         }
@@ -2180,7 +2196,7 @@ mod tests {
 
     #[test]
     fn tasks_wait_until_the_game_is_back() {
-        let task = |kind, manual, seq| QueuedTask { kind, manual, not_before: None, seq, reply: None };
+        let task = |kind, manual, seq| QueuedTask { kind, manual, not_before: None, seq, reply: None, paused_in: None };
         let mut queue = vec![
             task(TaskKind::FishingShop, false, 1),
             task(TaskKind::UnequipAura, false, 2),
@@ -2219,6 +2235,28 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_ends_a_task_that_waits_to_go_on() {
+        let (tx, rx) = unbounded();
+        let mut task = QueuedTask {
+            kind: TaskKind::Crafting,
+            manual: true,
+            not_before: None,
+            seq: 0,
+            reply: Some(tx),
+            paused_in: None,
+        };
+        // Queued by hand while the macro was stopped.
+        assert!(stays_after_stop(&task, 7));
+        task.paused_in = Some(7);
+        assert!(stays_after_stop(&task, 7));
+        assert!(rx.try_recv().is_err());
+        assert!(!stays_after_stop(&task, 8));
+        assert_eq!(rx.try_recv(), Ok(TaskUpdate::Finished(Err(Abort::Stopped))));
+        (task.manual, task.paused_in) = (false, None);
+        assert!(!stays_after_stop(&task, 7));
+    }
+
+    #[test]
     fn when_tasks_can_be_done() {
         let lost = |strength| Some(Lost { at: Utc::now(), strength, line: String::new() });
         let mut st = SharedState { session: SessionState::InGame, ..Default::default() };
@@ -2249,11 +2287,11 @@ mod tests {
         ] {
             let mut sched = Scheduler::new();
             sched.retry_soon(&kind);
-            assert!(!sched.due.is_empty() && !kind.again_after_rejoin(), "{kind:?}");
+            assert!(!sched.due.is_empty() && !kind.again_when_cut_off(), "{kind:?}");
         }
-        assert!(TaskKind::MerchantVisit { merchant: "Mari".into(), arrived_at: 0 }.again_after_rejoin());
+        assert!(TaskKind::MerchantVisit { merchant: "Mari".into(), arrived_at: 0 }.again_when_cut_off());
         // It may have been used.
-        assert!(!TaskKind::UseItem { item: "Heavenly Potion".into(), amount: 1 }.again_after_rejoin());
+        assert!(!TaskKind::UseItem { item: "Heavenly Potion".into(), amount: 1 }.again_when_cut_off());
     }
 
     #[test]

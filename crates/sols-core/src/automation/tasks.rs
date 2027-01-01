@@ -271,12 +271,14 @@ impl TaskKind {
         matches!(self, TaskKind::Relaunch { .. } | TaskKind::PressStart)
     }
 
-    /// Runs again if the game rejoined in the middle of it. The scheduler brings the interval tasks back itself (see
-    /// `Scheduler::retry_soon`). Tasks that use an item or a code aren't in the list, because it may be used already.
-    pub fn again_after_rejoin(&self) -> bool {
+    /// Goes back into the queue when it was cut off: by another task, a relaunch, or the game joining a server again.
+    /// The scheduler brings the interval tasks back itself (see `Scheduler::retry_soon`). Tasks that use an item or a
+    /// code aren't in the list, because it may be used already.
+    pub fn again_when_cut_off(&self) -> bool {
         matches!(
             self,
             TaskKind::UnequipAura
+                | TaskKind::AutoRollOff { .. }
                 | TaskKind::MerchantVisit { .. }
                 | TaskKind::Resonance { .. }
                 | TaskKind::Delivery { .. }
@@ -360,6 +362,8 @@ fn search_label(search: &str, exact: bool) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub enum TaskUpdate {
     Started,
+    /// Another task cut in. `Started` follows again when it goes on.
+    Paused,
     /// The picture the task took (Aura Storage / inventory screenshots), sent just before `Finished`.
     Screenshot(Vec<u8>),
     /// What came of it in words (redeemed codes), sent just before `Finished`.
@@ -375,6 +379,8 @@ pub struct QueuedTask {
     pub not_before: Option<Instant>,
     pub seq: u64,
     pub reply: Option<Sender<TaskUpdate>>,
+    /// Started by hand and cut off by another task: the epoch in which that was. It doesn't go on after a Stop.
+    pub paused_in: Option<u64>,
 }
 
 impl QueuedTask {
