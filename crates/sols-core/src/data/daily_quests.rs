@@ -11,6 +11,8 @@ use std::sync::OnceLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use super::game_text::{digit, fix_k};
+
 /// What to do with a daily quest of a given type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum DailyAction {
@@ -167,9 +169,9 @@ fn number_after(text: &str, verb: &str) -> Option<u32> {
     digits.parse().ok().filter(|n| *n > 0)
 }
 
-/// "Complete obby 3 times" -> 3.
+/// "Complete obby 3 times" -> 3. The last word is often cut off ("3 tin-").
 fn times(text: &str) -> Option<u32> {
-    let re = Regex::new(r"(?i)(\d+)\s*times?\b").ok()?;
+    let re = Regex::new(r"(?i)(\d+)\s*(?:times?\b|ti\S{0,3}$)").ok()?;
     re.captures(text)?.get(1)?.as_str().parse().ok().filter(|n| *n > 0)
 }
 
@@ -279,13 +281,57 @@ fn fix_word(word: &str) -> Option<String> {
     )
 }
 
+/// "LuckY" -> "Lucky", when it's a word that quests use.
+fn fix_case(word: &str) -> String {
+    let Some(at) = word.find(char::is_alphabetic) else { return word.to_string() };
+    let split = at + word[at..].chars().next().map_or(0, char::len_utf8);
+    let (start, rest) = word.split_at(split);
+    let mixed = rest.chars().any(char::is_uppercase) && rest.chars().any(char::is_lowercase);
+    if mixed && vocabulary().contains(&letters(word)) { format!("{start}{}", rest.to_lowercase()) } else { word.into() }
+}
+
+/// The number that `word` stands for, if all of it can be one ("IO" -> "10", "I,ooo" -> "1,000"). The font's
+/// zero also reads as an n ("ano" is 300).
+fn fix_number(word: &str) -> Option<String> {
+    if vocabulary().contains(&letters(word)) || !word.contains(char::is_alphanumeric) {
+        return None;
+    }
+    let digit = |c| match c {
+        ',' | '.' => Some(c),
+        'n' => Some('0'),
+        c => digit(c),
+    };
+    word.chars().map(digit).collect()
+}
+
+/// Turn letters into digits where a number has to be: after "use", "catch" and "collect", and before "times" and
+/// "minutes". (Not simply after "roll": an aura may follow.)
+fn fix_numbers(words: &mut [String]) {
+    for i in 1..words.len() {
+        let after = matches!(words[i - 1].to_lowercase().as_str(), "use" | "catch" | "collect");
+        // Cut off at the edge: "tin-", "tiff".
+        let before =
+            words.get(i + 1).map(|w| w.to_lowercase()).is_some_and(|w| w.starts_with("ti") || w.starts_with("min"));
+        if (after || before)
+            && let Some(number) = fix_number(&words[i])
+        {
+            words[i] = number;
+        }
+    }
+}
+
 /// The game's quest font draws a lowercase "a" like an "o", so OCR reads "Craft Haste Potion I"
 /// as "Croft Hoste Potion I" and "Play in Windy Biome" as "Ploy in Windy Biome". Put the a's
-/// back in words that only make sense with them; everything else stays as read.
+/// back in words that only make sense with them, and repair "I<" (k) and the digits that come out as letters.
+/// Everything else stays as read.
 pub fn fix_font(text: &str) -> String {
-    text.lines()
+    fix_k(text)
+        .lines()
         .map(|line| {
-            line.split_whitespace().map(|w| fix_word(w).unwrap_or_else(|| w.to_string())).collect::<Vec<_>>().join(" ")
+            let mut words: Vec<String> =
+                line.split_whitespace().map(|w| fix_case(&fix_word(w).unwrap_or_else(|| w.to_string()))).collect();
+            fix_numbers(&mut words);
+            words.join(" ")
         })
         .collect::<Vec<_>>()
         .join(
@@ -295,12 +341,26 @@ pub fn fix_font(text: &str) -> String {
 }
 
 /// Split the OCR of one quest row into its title (first line, font-fixed, without progress
-/// numbers) and its progress ("0/5" under the title) when that could be read. The progress text
+/// numbers, see [`title`]) and its progress ("0/5" under the title) when that could be read. The progress text
 /// is tiny and often comes out as junk ("07Æ"), so it never becomes part of the title.
 pub fn split_row(raw: &str) -> (String, Option<(u32, u32)>) {
     let mut lines = raw.lines().map(str::trim).filter(|l| !l.is_empty());
-    let title = lines.next().map(|l| quest_key(&fix_font(l))).unwrap_or_default();
+    let title = lines.next().map(title).unwrap_or_default();
     (title, progress(raw))
+}
+
+/// What a quest is called in the macro, from the OCR of its title.
+pub fn title(line: &str) -> String {
+    quest_key(&fix_font(line))
+}
+
+/// What's still to do of `amount` when the game counts `done` already ("7/10").
+pub fn left(amount: u32, done: Option<(u32, u32)>) -> u32 {
+    match done {
+        // Another total means that the small text was misread.
+        Some((done, total)) if total == amount => amount.saturating_sub(done),
+        _ => amount,
+    }
 }
 
 /// "Lucky Potions" / "lucky potion" -> "Lucky Potion".
@@ -390,6 +450,60 @@ mod tests {
         assert_eq!(fix_font("Godly Potion (Poseidon) to on 07Æ"), "Godly Potion (Poseidon) to on 07Æ");
         assert_eq!(classify(&fix_font("Croft Hoste Potion I")).id, "craft");
         assert_eq!(work_for(&fix_font("Croft Hoste Potion I")), DailyWork::Craft { potion: "Haste Potion I".into() });
+    }
+
+    /// Every kind of misread text from 13 days of logs.
+    #[test]
+    fn numbers_and_ks_from_the_live_logs() {
+        for (read, means, id) in [
+            ("use IO LucI<Y Potion", "use 10 Lucky Potion", "use_potion"),
+            ("use 10 LucI<Y Potion", "use 10 Lucky Potion", "use_potion"),
+            ("Collect IO Lucl<Y Potions", "Collect 10 Lucky Potions", "collect"),
+            ("Roll ano times", "Roll 300 times", "roll"),
+            ("Roll Glocl< 2 times", "Roll Glock 2 times", "aura"),
+            ("Ploy Gol's RNG for IO minutes", "Play Gol's RNG for 10 minutes", "playtime"),
+            ("Play Gol's RNG for ao minutes", "Play Gol's RNG for 30 minutes", "playtime"),
+            ("Play Gol's RNG for an minutes", "Play Gol's RNG for 30 minutes", "playtime"),
+            ("Catch a fishes.", "Catch 3 fishes.", "fishing"),
+            ("Roll I,ooo times", "Roll 1,000 times", "roll"),
+        ] {
+            assert_eq!(title(read), means);
+            assert_eq!(classify(means).id, id, "{means}");
+        }
+        assert_eq!(
+            work_for(&title("use IO LucI<Y Potion")),
+            DailyWork::UseItem { item: "Lucky Potion".into(), amount: 10 }
+        );
+        assert_eq!(work_for(&title("Catch a fishes.")), DailyWork::Fish { count: 3 });
+        let obby = |read| work_for(&title(read));
+        assert_eq!(obby("Complete the obby for the Bosic Blessing a tin-"), DailyWork::Obby { count: 3 });
+        assert_eq!(obby("Complete the obby for the Bosic Blessing 5 tiff"), DailyWork::Obby { count: 5 });
+    }
+
+    #[test]
+    fn words_dont_become_numbers() {
+        for text in ["Complete all daily quests", "Roll Solis", "Play in Hell Biome", "Craft Haste Potion I"] {
+            assert_eq!(fix_font(text), text);
+        }
+        for name in crate::data::auras::db().entries().keys() {
+            let text = format!("Roll {name} 2 times");
+            assert_eq!(fix_numbers_in(&text), text);
+        }
+    }
+
+    fn fix_numbers_in(text: &str) -> String {
+        let mut words: Vec<String> = text.split(' ').map(String::from).collect();
+        fix_numbers(&mut words);
+        words.join(" ")
+    }
+
+    #[test]
+    fn what_is_left() {
+        assert_eq!(left(10, None), 10);
+        assert_eq!(left(10, Some((7, 10))), 3);
+        assert_eq!(left(10, Some((12, 10))), 0);
+        // "7/10" read as "7/70".
+        assert_eq!(left(10, Some((7, 70))), 10);
     }
 
     #[test]

@@ -4,6 +4,7 @@ pub mod auras;
 pub mod biomes;
 pub mod daily_quests;
 pub mod fishing_shop;
+pub mod game_text;
 pub mod items;
 pub mod merchants;
 pub mod quests;
