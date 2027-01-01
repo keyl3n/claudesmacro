@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::config::PathStart;
@@ -86,13 +86,38 @@ pub fn paths_dir() -> PathBuf {
     crate::util::data_subdir("paths")
 }
 
-fn file_for(name: &str) -> PathBuf {
-    paths_dir().join(format!("{name}.json"))
+/// Why a path can't have this name, which is also its file's. What one system doesn't allow is refused on all of them,
+/// so that recordings can be shared.
+pub fn name_problem(name: &str) -> Option<&'static str> {
+    const RESERVED: &[&str] = &["con", "prn", "aux", "nul"];
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_lowercase();
+    let is_port =
+        |s: &str| (s.starts_with("com") || s.starts_with("lpt")) && s.len() == 4 && s.as_bytes()[3].is_ascii_digit();
+    if name.trim().is_empty() {
+        Some("it's empty")
+    } else if name.chars().any(|c| c.is_control() || r#"\/:*?"<>|"#.contains(c)) {
+        Some(r#"it can't contain \ / : * ? " < > |"#)
+    } else if name.starts_with([' ', '.']) || name.ends_with([' ', '.']) {
+        Some("it can't start or end with a space or a dot")
+    } else if RESERVED.contains(&stem.as_str()) || is_port(&stem) {
+        Some("the system uses it for something else")
+    } else if name.len() > 100 {
+        Some("it's too long")
+    } else {
+        None
+    }
+}
+
+fn file_for(name: &str) -> Result<PathBuf> {
+    match name_problem(name) {
+        Some(why) => bail!("'{name}' can't be the name of a path: {why}"),
+        None => Ok(paths_dir().join(format!("{name}.json"))),
+    }
 }
 
 /// User path from `data/paths`, else the bundled default.
 pub fn load(name: &str) -> Option<PathFile> {
-    if let Saved::Read(p) = load_saved::<PathFile>(&file_for(name)) {
+    if let Saved::Read(p) = load_saved::<PathFile>(&file_for(name).ok()?) {
         return Some(p);
     }
     BUNDLED.iter().find(|(n, _)| *n == name).and_then(|(_, json)| serde_json::from_str(json).ok())
@@ -103,16 +128,16 @@ pub fn exists(name: &str) -> bool {
 }
 
 pub fn is_bundled_default(name: &str) -> bool {
-    !file_for(name).exists() && BUNDLED.iter().any(|(n, _)| *n == name)
+    file_for(name).is_ok_and(|f| !f.exists()) && BUNDLED.iter().any(|(n, _)| *n == name)
 }
 
 pub fn save(p: &PathFile) -> Result<()> {
     let json = serde_json::to_string_pretty(p)?;
-    crate::util::atomic_write(&file_for(&p.name), json.as_bytes()).context("saving path")
+    crate::util::atomic_write(&file_for(&p.name)?, json.as_bytes()).context("saving path")
 }
 
 pub fn delete(name: &str) -> Result<()> {
-    std::fs::remove_file(file_for(name)).context("deleting path")
+    std::fs::remove_file(file_for(name)?).context("deleting path")
 }
 
 /// Saved path names (user files only).
@@ -328,6 +353,10 @@ pub fn go_to_start(ctx: &mut Ctx, start: PathStart) -> Step {
 /// camera turn, then capture physical key presses until the record-stop hotkey (F8) or Stop.
 pub fn record(ctx: &mut Ctx, name: &str, camera_turn_px: i32, start: PathStart) -> Step {
     use std::sync::atomic::Ordering;
+    // Better now than after the walk.
+    if let Err(e) = file_for(name) {
+        return fail(e.to_string());
+    }
     ctx.require_in_game()?;
     go_to_start(ctx, start)?;
     ui::turn_camera(ctx, camera_turn_px)?;
@@ -457,6 +486,23 @@ mod tests {
         // The macro unequips auras before a walk, so this is nothing to warn about.
         let Some(Mismatch::Unequipped(msg)) = aura_mismatch("stella", Some("Memory"), Some(NO_AURA)) else { panic!() };
         assert!(msg.contains("'stella' was recorded with \"Memory\" equipped"), "{msg}");
+    }
+
+    #[test]
+    fn path_names_stay_in_their_folder() {
+        for bad in
+            ["", "  ", r"..\x", "../x", "a:b", "a/b", "what?", "nul", "COM1", "aux.old", ".hidden", "end.", " a", "a\n"]
+        {
+            assert!(name_problem(bad).is_some(), "{bad:?}");
+            assert!(file_for(bad).is_err() && load(bad).is_none(), "{bad:?}");
+        }
+        for good in ["quest_board", "Jake 2", "to the grail (new)", "común", "v1.2", "null", "com", "company"] {
+            assert_eq!(name_problem(good), None, "{good:?}");
+            assert_eq!(file_for(good).unwrap().parent(), Some(paths_dir().as_path()));
+        }
+        // What the macro comes with and uses.
+        assert!(BUNDLED.iter().all(|(n, _)| name_problem(n).is_none()));
+        assert!(crate::config::PATH_SLOTS.iter().all(|(slot, _)| name_problem(slot).is_none()));
     }
 
     #[test]
