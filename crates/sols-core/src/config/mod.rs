@@ -820,7 +820,6 @@ pub struct FishingConfig {
     pub sell_enabled: bool,
     pub casts_before_sell: u32,
     pub sells_per_visit: u32,
-    pub sell_all: bool,
     /// Shortest time between two clicks while reeling. Each click pushes the bar's tip right, so
     /// clicking faster than the game shows the result overshoots the target zone.
     pub reel_click_gap_ms: u32,
@@ -842,7 +841,6 @@ impl Default for FishingConfig {
             sell_enabled: true,
             casts_before_sell: 15,
             sells_per_visit: 15,
-            sell_all: true,
             reel_click_gap_ms: 70,
             reel_max_s: 20.0,
             bite_timeout_s: 31,
