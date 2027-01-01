@@ -439,6 +439,7 @@ fn run_task(out: Out, kind: TaskKind, screenshot: bool) {
                 started = true;
                 out.edit(embeds::task_running(&label), None);
             }
+            Ok(TaskUpdate::Paused) => out.edit(embeds::task_paused(&label), None),
             Ok(TaskUpdate::Screenshot(png)) => shot = Some(png),
             Ok(TaskUpdate::Answer(text)) => answer = Some(text),
             Ok(TaskUpdate::Finished(result)) => {
@@ -471,7 +472,7 @@ fn post_late_picture(engine: &Engine, label: &str, rx: &Receiver<TaskUpdate>, mu
     // Ends when the task is dropped, too: that closes the channel.
     while let Ok(update) = rx.recv() {
         match update {
-            TaskUpdate::Started | TaskUpdate::Answer(_) => {}
+            TaskUpdate::Started | TaskUpdate::Paused | TaskUpdate::Answer(_) => {}
             TaskUpdate::Screenshot(png) => shot = Some(png),
             TaskUpdate::Finished(result) => {
                 let (title, desc, color) = embeds::task_result(label, &result);

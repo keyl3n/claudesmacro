@@ -201,6 +201,10 @@ pub fn task_running(label: &str) -> Value {
     embed(&format!("Running: {label}"), "", STATUS_YELLOW)
 }
 
+pub fn task_paused(label: &str) -> Value {
+    embed(&format!("Paused: {label}"), "A more urgent task cut in. This one goes on after it.", STATUS_YELLOW)
+}
+
 pub fn task_finished(label: &str, result: &Result<(), Abort>) -> Value {
     let (title, desc, color) = task_result(label, result);
     embed(&title, &desc, color)
