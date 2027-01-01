@@ -36,6 +36,8 @@ This version fixes the problems found in a check of the whole macro. They were t
 - **Fixed your webhook address and private server link ending up in the log.** Anybody who has the webhook address can post to your channel. If you've shared a log with an error about the webhook in it, make a new webhook
 - **Fixed damaged settings and stats being replaced by empty ones.** If a file can't be read, for example after a power cut, it's now kept under another name and the Status page tells you
 - **Fixed the logs folder growing without end.** The macro now keeps the newest 200 screenshots of problems and the newest 20 recordings of lost fish. **The first start of this version deletes the older ones.** You can change both numbers on the General page afterwards, and to keep a single file, move it to another folder first
+- **Fixed fish being left over after a sale.** **Sell All** only sells one kind of fish. The macro clicked it 15 times at most, and there are 56 kinds. It now clicks it up to 56 times per visit and stops when nothing is left. You can change the number on the Fishing page
+  - Removed the **Use Sell All** checkbox, which never did anything. The macro always uses Sell All
 - Fixed a biome that's already on when you press Start or Resume being ignored. The macro now uses its items, posts rare ones and leaves Limbo, once per biome
 - Fixed the click positions being wrong on a new install when Roblox's window was still small. The macro now waits until the window is maximized. If your positions are already affected, the Status page says so and has a button to fix them
 - Fixed clips of rare rolls being saved too late while fishing or walking, and the first of two rare rolls getting no clip
@@ -55,7 +57,6 @@ This version fixes the problems found in a check of the whole macro. They were t
 - Fixed the macro staying blind on Wayland after the desktop ended the screen sharing. It now asks for the screen again by itself. Tried on sway without the game
 - Fixed the GNOME extension not starting on GNOME versions that came out after the macro
 - Fixed the macOS version depending on a screen capture function that Apple is removing
-- Removed **Use Sell All** from the Fishing page, because it never did anything. The macro always sells everything
 
 ## v1.4.0
 - **Added Wayland support on Linux.** The macro no longer needs an X11 session. It works on KDE Plasma, GNOME, Hyprland and sway. On smaller desktops like labwc, Wayfire, river and niri, Roblox has to be in fullscreen (F11). Nothing changes on Windows, macOS and X11

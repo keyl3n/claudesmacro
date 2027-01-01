@@ -5,7 +5,7 @@ use sols_core::config::{
 };
 use sols_core::data::biomes;
 use sols_core::data::daily_quests::{self, DailyAction};
-use sols_core::data::fishing_shop;
+use sols_core::data::fishing_shop::{self, KINDS_OF_FISH};
 use sols_core::data::quests::{self, QuestAction};
 use sols_core::data::recipes::STELLA_CRAFTABLES;
 use sols_core::data::workshop;
@@ -453,10 +453,20 @@ pub fn fishing(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.label("Sell after");
         ui.add(egui::DragValue::new(&mut c.casts_before_sell).range(1..=500));
-        ui.label("catches; up to");
-        ui.add(egui::DragValue::new(&mut c.sells_per_visit).range(1..=100));
-        ui.label("sells per visit");
+        ui.label("catches");
     });
+    ui.horizontal(|ui| {
+        ui.label("Select the first fish and click Sell All up to");
+        ui.add(egui::DragValue::new(&mut c.sell_all_rounds).range(1..=500));
+        ui.label("times per visit");
+    });
+    help(
+        ui,
+        &format!(
+            "Sell All sells every fish of one kind, and there are {KINDS_OF_FISH} kinds. The macro stops earlier when \
+             your Fish Points don't go up anymore."
+        ),
+    );
     egui::Grid::new("fishing_timing").num_columns(2).show(ui, |ui| {
         ui.label("Time between reel clicks (ms)")
             .on_hover_text("Shortest gap between two clicks. The macro also waits until the screen shows a click lifting the tip before it clicks again.");

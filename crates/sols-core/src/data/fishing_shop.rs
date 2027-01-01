@@ -4,6 +4,11 @@
 use super::game_text::digit;
 use super::merchants::first_number;
 
+/// How many kinds of fish there are, which is also the most Sell All has to be clicked to sell everything: it
+/// sells all fish of one kind. Common 15, uncommon 17, rare 12, legendary 12 (wiki "Fishing", January 2027).
+/// Trash isn't a fish to sell: the game pays Coins for it right away.
+pub const KINDS_OF_FISH: u32 = 56;
+
 /// Most units one purchase can buy. Larger amounts take several.
 pub const MAX_PER_PURCHASE: u32 = 1_000;
 

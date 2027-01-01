@@ -51,6 +51,7 @@ const LABELS: &[(&str, &str)] = &[
     ("record_stop", "Stop path recording"),
     ("reel_click_gap_ms", "Time between reel clicks (ms)"),
     ("reel_max_s", "Stop reeling after (s)"),
+    ("sell_all_rounds", "Times to click Sell All per visit"),
     ("auto_buy", "Automatic purchasing"),
     ("jester_exchange", "Jester's Item Exchanger"),
     ("repeat_after_s", "Ignore repeats of the same merchant for (s)"),

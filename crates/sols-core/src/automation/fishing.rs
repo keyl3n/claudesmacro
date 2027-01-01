@@ -748,7 +748,8 @@ impl SaleWatch {
     }
 }
 
-/// Sell every fish in Captain Flarg's shop, which has to be open. Needs the [`SELL_REQUIRED`] entries.
+/// Sell every fish in Captain Flarg's shop, which has to be open: Sell All sells one kind of fish, so it's
+/// clicked for the first fish again and again. Needs the [`SELL_REQUIRED`] entries.
 pub(super) fn sell_fish(ctx: &mut Ctx) -> Step {
     let before = fishing_shop::points_shown(ctx)?;
     let mut watch = SaleWatch { last: before, ..SaleWatch::default() };
@@ -756,7 +757,7 @@ pub(super) fn sell_fish(ctx: &mut Ctx) -> Step {
         ctx.click_key("fishing_shop_sell_tab")?;
         ctx.sleep_ms(500)?;
     }
-    for _ in 0..ctx.cfg.fishing.sells_per_visit.max(1) {
+    for _ in 0..ctx.cfg.fishing.sell_all_rounds.max(1) {
         ctx.click_key("fishing_shop_first_fish")?;
         ctx.sleep_ms(250)?;
         ctx.click_key("fishing_shop_sell_all_button")?;
