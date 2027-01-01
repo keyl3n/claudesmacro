@@ -64,6 +64,7 @@ pub enum Spot {
     Workshop,
     Schedule,
     PathTable,
+    SavedPaths,
     Relaunch,
     Logs,
 }
