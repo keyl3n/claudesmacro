@@ -118,7 +118,7 @@ fn is_open(ctx: &mut Ctx) -> Step<bool> {
 }
 
 fn is_title(text: &str) -> bool {
-    fuzzy::contains_fuzzy(&plain(text), "joke's workshop", 0.7)
+    fuzzy::contains_fuzzy(&plain(text), "joke's workshop", 0.7) && !super::crafting::is_title(text)
 }
 
 fn wait_open(ctx: &mut Ctx, ms: u64) -> Step<bool> {
@@ -332,7 +332,8 @@ mod tests {
     fn title() {
         assert!(is_title("Joke's Workshop"));
         assert!(is_title("Jake's Workshop"));
-        assert!(!is_title("Stella's Cauldron"));
+        assert!(is_title("Jol<e's Workshop"));
+        assert!(!is_title("Stella's Workshop"));
         assert!(!is_title(""));
     }
 }

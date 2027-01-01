@@ -105,6 +105,7 @@ pub const KEYS: &[CalKey] = &[
     p!("quest_board_right_arrow", "Next quest arrow", "Quest Board"),
     p!("quest_board_close_button", "Close button (required)", "Quest Board"),
     // Stella's cauldron
+    r!("cauldron_title_region", "Workshop title, top right (OCR, open check)", "Crafting"),
     p!("potion_items_tab", "Potions tab", "Crafting"),
     p!("potion_search_bar", "Potion search box", "Crafting"),
     p!("potion_first_potion_slot_pos", "First potion slot", "Crafting"),
@@ -286,6 +287,7 @@ pub const PRESET_WINDOWED_1080: Preset = Preset {
         ("daily_rewards_title_region", &[800, 373, 320, 32]),
         ("daily_rewards_claim_button", &[960, 660]),
         ("daily_rewards_close_button", &[1417, 387]),
+        ("cauldron_title_region", &[1500, 177, 292, 34]),
         ("potion_items_tab", &[1527, 233]),
         ("potion_search_bar", &[1487, 273]),
         ("potion_first_potion_slot_pos", &[1622, 359]),
@@ -390,6 +392,8 @@ pub const PRESET_FULLSCREEN_1080: Preset = Preset {
         ("quest2_button", &[1104, 595]),
         ("quest3_button", &[1101, 677]),
         ("claim_quest_button", &[618, 770]),
+        // Calculated from the windowed place above, like Jake's.
+        ("cauldron_title_region", &[1474, 164, 310, 36]),
         ("potion_items_tab", &[1507, 227]),
         ("potion_search_bar", &[1448, 264]),
         ("potion_first_potion_slot_pos", &[1624, 353]),

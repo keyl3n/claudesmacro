@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 
 use crate::config::{AutoAddState, CraftJob};
+use crate::platform::fuzzy;
+use crate::platform::ocr::OcrOptions;
 use crate::tracking::stats::Stat;
 
 use super::ctx::{Abort, Ctx, Step, fail};
@@ -72,21 +74,57 @@ fn ensure_auto(ctx: &mut Ctx, target: AutoAddState) -> Step {
     Ok(())
 }
 
-/// Press F at the cauldron to open it ("Craft Potion"; E would talk to Stella instead). When the
-/// Auto button region is calibrated, its color tells whether the cauldron UI is up, so F is
-/// retried (once more) only if it did not open; pressing F on an open cauldron could close it.
+/// "Stella's Workshop", at the top right of the open cauldron.
+const TITLE: &str = "cauldron_title_region";
+const READ: OcrOptions = OcrOptions { scale: 2, color_mask: None };
+
+pub fn is_title(text: &str) -> bool {
+    // Jake has a workshop too.
+    let score = |name: &str| fuzzy::best_line_score(text, &format!("{name}'s workshop"), 1);
+    score("stella") >= 0.6 && score("stella") > score("joke").max(score("jake"))
+}
+
+/// Is the cauldron open? `None` if nothing is calibrated that could tell. Without the title's place only the colour of
+/// the Auto button is left, which grass, snow and the night often have too.
+fn is_open(ctx: &mut Ctx) -> Step<Option<bool>> {
+    if ctx.has_key(TITLE) {
+        return Ok(Some(is_title(&ctx.ocr_key(TITLE, READ)?)));
+    }
+    Ok(ctx.has_key("potion_auto_state_region").then(|| auto_state(ctx).is_some()))
+}
+
+/// Press F at the cauldron to open it ("Craft Potion"; E would talk to Stella instead). F is pressed again only if it
+/// did not open: on an open cauldron it could close it.
 fn open_cauldron(ctx: &mut Ctx) -> Step {
     ctx.status("Opening Stella's cauldron");
-    let can_check = ctx.has_key("potion_auto_state_region");
     for attempt in 1..=2 {
         ctx.tap("f", 80)?;
-        ctx.sleep_ms(1500)?;
-        if !can_check || auto_state(ctx).is_some() {
-            return Ok(());
+        // The first check can come before the window has finished opening.
+        for _ in 0..3 {
+            ctx.sleep_ms(1200)?;
+            if is_open(ctx)? != Some(false) {
+                return Ok(());
+            }
         }
         ctx.warn(format!("Stella's cauldron did not open after pressing F ({attempt}/2)"));
     }
-    fail("Stella's cauldron did not open; check that the 'stella_cauldron' path ends next to the cauldron")
+    let shot = ctx.save_shot("crafting", "not-open");
+    fail(format!(
+        "Stella's cauldron did not open. Check that the 'stella_cauldron' path ends next to the cauldron, and the \
+         workshop title under Crafting on the Calibration page.{shot}"
+    ))
+}
+
+/// Something may have closed the cauldron since (the game does it, for example, when the character is moved away).
+fn still_open(ctx: &mut Ctx) -> Step {
+    for _ in 0..3 {
+        if is_open(ctx)? != Some(false) {
+            return Ok(());
+        }
+        ctx.sleep_ms(1000)?;
+    }
+    let shot = ctx.save_shot("crafting", "closed");
+    fail(format!("Stella's cauldron isn't open anymore.{shot}"))
 }
 
 const CRAFT_BUTTON: &str = "potion_craft_button";
@@ -230,6 +268,20 @@ fn craft_left(ctx: &mut Ctx, mut work: Vec<Work>) -> Step {
     if !paths::exists(ctx.cfg.paths.slots.get("stella_cauldron").map(String::as_str).unwrap_or("stella_cauldron")) {
         return fail("record the 'stella_cauldron' path first (Paths tab)");
     }
+    // A walk that ended in the wrong place mostly works the second time.
+    if let Err(Abort::Failed(why)) = trip(ctx, &work) {
+        ctx.warn(format!("{why} Walking to the cauldron once more."));
+        let st = ctx.shared.state.read();
+        work.retain(|w| done_before(st.craft_progress.get(&w.key), w.cycles()) < w.cycles());
+        drop(st);
+        trip(ctx, &work)?;
+    }
+    ctx.stat(Stat::CraftSession);
+    Ok(())
+}
+
+/// Walk to the cauldron, craft and close it.
+fn trip(ctx: &mut Ctx, work: &[Work]) -> Step {
     ctx.require_in_game()?;
     ui::prelude(ctx)?;
     paths::play_named(ctx, "stella_cauldron")?;
@@ -240,9 +292,7 @@ fn craft_left(ctx: &mut Ctx, mut work: Vec<Work>) -> Step {
     // can't click.)
     let closed = ctx.critical(|ctx| close_cauldron(ctx, crafted.is_ok()));
     crafted?;
-    closed?;
-    ctx.stat(Stat::CraftSession);
-    Ok(())
+    closed
 }
 
 /// Close the cauldron. Unless the jobs are `finished`, the Add Ingredients panel may be open on top of it, or
@@ -270,13 +320,16 @@ fn craft_job(ctx: &mut Ctx, work: &Work) -> Step {
     if now > 0 {
         ctx.stat(Stat::Crafted(potion, now as u64));
     }
+    // Whether the game had the materials isn't checked, so this says what was clicked.
     match (&result, done < cycles) {
-        (Ok(()), _) | (_, false) if before == 0 => ctx.log(format!("Crafted {potion} ({cycles} cycles)")),
+        (Ok(()), _) | (_, false) if before == 0 => ctx.log(format!("{potion}: clicked Craft ({cycles} cycles)")),
         (Ok(()), _) | (_, false) => {
-            ctx.log(format!("Crafted {potion} ({now} more cycles, {cycles} with those from before)"));
+            ctx.log(format!("{potion}: clicked Craft ({now} more cycles, {cycles} with those from before)"));
         }
         (Err(_), true) if now == 0 => {}
-        (Err(_), true) => ctx.log(format!("Crafted {potion} ({done} of {cycles} cycles) before it was interrupted")),
+        (Err(_), true) => {
+            ctx.log(format!("{potion}: clicked Craft ({done} of {cycles} cycles) before it was interrupted"))
+        }
     }
     result
 }
@@ -288,6 +341,7 @@ fn craft_cycles(ctx: &mut Ctx, work: &Work, done: &mut u32) -> Step {
     );
     let (potion, cycles) = (&work.job.potion, work.cycles());
     ctx.status(format!("Crafting {potion}"));
+    still_open(ctx)?;
     if ctx.has_key("potion_items_tab") {
         ctx.click_key("potion_items_tab")?;
         ctx.sleep_ms(300)?;
@@ -314,6 +368,10 @@ fn craft_cycles(ctx: &mut Ctx, work: &Work, done: &mut u32) -> Step {
     let mut first = true;
     while *done < cycles {
         ctx.status(format!("Crafting {potion} ({} of {cycles})", *done + 1));
+        // Without the X calibrated, the Add Ingredients panel may be in front.
+        if can_close && !first {
+            still_open(ctx)?;
+        }
         for (key, wait_ms) in cycle_clicks(first, can_close, add_wait, craft_wait) {
             if key == CRAFT_BUTTON {
                 // It counts as soon as it's clicked: most interruptions come in the wait after it.
@@ -334,6 +392,62 @@ fn craft_cycles(ctx: &mut Ctx, work: &Work, done: &mut u32) -> Step {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::calibration::{PRESET_WINDOWED_1080, Rect};
+    use crate::platform::capture;
+    use crate::platform::ocr::OcrService;
+
+    #[test]
+    fn the_cauldrons_title() {
+        for text in ["Stella's Workshop", "Stello's Workshop", "Stella•s Workshop\n"] {
+            assert!(is_title(text), "{text}");
+        }
+        for text in [
+            "",
+            "Jake's Workshop",
+            "Joke's Workshop",
+            "Jol<e's Workshop",
+            "dolce's Workshop",
+            "Workshop",
+            "Stella",
+            "Start Memory Match",
+        ] {
+            assert!(!is_title(text), "{text}");
+        }
+    }
+
+    fn reads_title(ocr: &OcrService, shot: &[u8], origin: (i32, i32)) -> Option<(bool, String)> {
+        let v = PRESET_WINDOWED_1080.values.iter().find(|(k, _)| *k == TITLE).unwrap().1;
+        let title = capture::frame_from_png(shot, origin)?.crop(Rect::new(v[0], v[1], v[2], v[3]))?;
+        let text = ocr.read(&title, READ).unwrap_or_default();
+        Some((is_title(&text), text))
+    }
+
+    /// Needs the system's OCR, so it isn't part of the normal test run.
+    #[test]
+    #[ignore]
+    fn reads_the_cauldrons_title() {
+        let ocr = OcrService::start();
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let open = include_bytes!("../../tests/fixtures/crafting/cauldron_title.png");
+        let grass = include_bytes!("../../tests/fixtures/crafting/no_cauldron.png");
+        assert!(reads_title(&ocr, open, (1480, 163)).unwrap().0);
+        assert!(!reads_title(&ocr, grass, (1480, 163)).unwrap().0);
+    }
+
+    /// Which screenshots in a folder (Roblox in a 1920x1017 window) show an open cauldron:
+    /// `CAULDRON_SHOTS=folder cargo test -- --ignored cauldron_folder --nocapture`.
+    #[test]
+    #[ignore]
+    fn cauldron_folder() {
+        let Ok(dir) = std::env::var("CAULDRON_SHOTS") else { return };
+        let ocr = OcrService::start();
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        for path in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+            if let Some(read) = reads_title(&ocr, &std::fs::read(&path).unwrap(), (0, 23)) {
+                println!("{read:?} {}", path.display());
+            }
+        }
+    }
 
     #[test]
     fn auto_colors() {
