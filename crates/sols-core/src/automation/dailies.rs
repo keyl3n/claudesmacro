@@ -55,7 +55,7 @@ struct DayState {
     no_free_rerolls: bool,
     /// Quests (text without progress numbers) whose work is finished today.
     done: Vec<String>,
-    /// Quest -> fish caught / obby runs done so far for it.
+    /// Quest -> potions used / fish caught / obby runs done so far for it.
     progress: BTreeMap<String, u32>,
     /// Quest -> unix time of the last failed attempt.
     failed_at: BTreeMap<String, i64>,
@@ -72,7 +72,11 @@ fn state_path() -> std::path::PathBuf {
 fn load() -> DayState {
     let st: DayState =
         std::fs::read_to_string(state_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    if st.day == today() { st } else { DayState { day: today(), ..DayState::default() } }
+    if st.day != today() {
+        return DayState { day: today(), ..DayState::default() };
+    }
+    // An older version may have saved a title as OCR misread it.
+    DayState { done: st.done.iter().map(|t| daily_quests::title(t)).collect(), ..st }
 }
 
 fn save(st: &DayState) {
@@ -409,6 +413,12 @@ fn plan(ctx: &mut Ctx, rows: &[Option<Row>], st: &mut DayState) {
         if row.complete && !st.done.contains(&key) {
             st.done.push(key.clone());
         }
+        // What the game counts is right, also for what the user did by hand.
+        if let DailyWork::UseItem { amount: n, .. } | DailyWork::Fish { count: n } | DailyWork::Obby { count: n } = work
+            && row.progress.is_some_and(|(_, total)| total == n)
+        {
+            st.progress.insert(key.clone(), n - daily_quests::left(n, row.progress));
+        }
         let plan = match ctx.cfg.dailies.action_for(t.id) {
             DailyAction::Skip => "skipped".to_string(),
             _ if st.done.contains(&key) => "done".to_string(),
@@ -450,7 +460,8 @@ pub fn work(ctx: &mut Ctx, quest: &str) -> Step {
         DailyWork::Passive | DailyWork::Impossible => return Ok(()),
         DailyWork::UseItem { item, amount } => {
             ctx.require_in_game()?;
-            match ui::use_item(ctx, item, *amount) {
+            let used = st.progress.get(quest).copied().unwrap_or(0);
+            match ui::use_item(ctx, item, amount.saturating_sub(used).max(1)) {
                 Ok(true) => Ok(()),
                 Ok(false) => fail(format!("{item} was not found in the inventory")),
                 Err(e) => Err(e),

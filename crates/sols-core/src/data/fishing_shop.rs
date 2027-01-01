@@ -1,6 +1,7 @@
 //! What Captain Flarg's Fishing Shop sells on its Buy tab, read off the shop itself (December 2026;
 //! the wiki lists the same items and prices), and how its numbers are read.
 
+use super::game_text::digit;
 use super::merchants::first_number;
 
 /// Most units one purchase can buy. Larger amounts take several.
@@ -92,16 +93,9 @@ pub fn parse_points(text: &str) -> Option<u64> {
         .map(|g| {
             g.chars()
                 .map(|c| match c {
-                    '0'..='9' => Some(c.to_string()),
-                    'o' | 'O' => Some("0".into()),
-                    'l' | 'I' | 'i' | 'T' => Some("1".into()),
-                    'a' => Some("3".into()),
-                    's' | 'S' => Some("5".into()),
-                    'B' | 'ø' | 'Ø' => Some("8".into()),
-                    'g' => Some("9".into()),
                     'u' => Some("11".into()),
                     'n' => Some("71".into()),
-                    _ => None,
+                    c => digit(c).map(String::from),
                 })
                 .collect::<Option<String>>()
         })
