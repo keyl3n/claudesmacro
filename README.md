@@ -393,7 +393,8 @@ Setup (**Discord bot** page):
 
 ## Troubleshooting
 
-- **Logs page**: everything the macro does. Daily log files are also kept in `data\logs`.
+- **Logs page**: everything the macro does. Daily log files are also kept in `data\logs`, with screenshots of problems
+  and recordings of lost fish. The newest 200 and 20 of those stay (General page); to keep one, move it elsewhere.
 - **Replay** (Logs page): runs any Roblox log through the detectors without sending webhooks.
 - **Status page warnings**: hotkeys already used by another program, and FFlags that break automation (an FPS
   cap below 30, a render-resolution override, UI-scale overrides). Fishstrap's low-resource FFlag profile is one

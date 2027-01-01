@@ -109,6 +109,19 @@ pub fn general(app: &mut App, ui: &mut Ui) {
             sols_core::platform::open_folder(&dir);
         }
     });
+    let g = &mut app.draft.general;
+    ui.horizontal(|ui| {
+        ui.label("Keep the newest");
+        ui.add(egui::DragValue::new(&mut g.keep_screenshots).range(0..=10_000));
+        ui.label("screenshots of problems and");
+        ui.add(egui::DragValue::new(&mut g.keep_reels).range(0..=1_000));
+        ui.label("recordings of lost fish");
+    });
+    help(
+        ui,
+        "They're in the logs folder, and older ones are deleted once a day. 0 keeps all of them. To keep a single one, \
+         move it to another folder.",
+    );
 }
 
 pub fn items(app: &mut App, ui: &mut Ui) {
