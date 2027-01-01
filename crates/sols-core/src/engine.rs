@@ -29,7 +29,7 @@ use crate::automation::{
     Abort, Control, Ctx, RunState, auto_roll, chat, crafting, eden, fishing_shop, memory_match, merchant, merchant_ocr,
     roll_question, schedule, ui,
 };
-use crate::config::calibration::{self, CalKind, Rect};
+use crate::config::calibration::{self, CalKind, Fit, Rect};
 use crate::config::{Config, IdleActivity, MerchantSource as CfgMerchantSource, Ping, settings};
 use crate::data::{auras, biomes};
 use crate::discord::messages::{self, STATUS_GREEN, STATUS_GREY, STATUS_RED, STATUS_YELLOW};
@@ -106,6 +106,8 @@ pub struct SharedState {
     pub relaunching: bool,
     pub recording: Option<String>,
     pub pick: Option<PickState>,
+    /// Why the preset isn't filled in yet on a new install: what the user has to do first.
+    pub preset_waits: Option<&'static str>,
     pub active_quests: Vec<ActiveQuest>,
     /// The 3 daily quests as last read, with what the macro does about each.
     pub daily_quests: Vec<crate::automation::dailies::DailyQuestView>,
@@ -618,12 +620,25 @@ impl Engine {
         let w = window::find_roblox_window().ok_or("Open Roblox first (the preset is applied to its window).")?;
         let client = w.client_rect().ok_or("Could not read the Roblox window size.")?;
         let mon = w.monitor_rect().ok_or("Could not read the monitor.")?;
+        let fit = preset.fit(client, mon, maximized(&w));
+        if let Fit::No(why) = fit {
+            return Err(why.to_string());
+        }
         let mut n = 0;
         self.shared
-            .modify_config(|c| n = c.calibration.apply_preset(preset, (mon.x, mon.y), client))
+            .modify_config(|c| {
+                n = c.calibration.apply_preset(preset, (mon.x, mon.y), client);
+                c.calibration.unchecked = fit == Fit::Roughly;
+            })
             .map_err(|e| e.to_string())?;
+        self.shared.state.write().preset_waits = None;
         self.shared.info(format!("Applied calibration preset '{name}' ({n} points/regions)"));
         Ok(n)
+    }
+
+    /// The user has checked the places of a preset that only roughly suits their window.
+    pub fn places_checked(&self) -> Result<()> {
+        self.shared.modify_config(|c| c.calibration.unchecked = false)
     }
 
     pub fn stop_recording(&self) {
@@ -1315,6 +1330,13 @@ fn supervisor_thread(shared: Arc<Shared>) {
     let mut last_stats_hook = Instant::now();
     let mut last_slow = Instant::now() - Duration::from_secs(120);
     let mut watchdog = Watchdog::default();
+    let mut first_preset = FirstPreset::default();
+    if shared.config.load().calibration.filled_in_small() {
+        shared.warn(
+            "Many places in the calibration are at the very edge of the Roblox window: the preset was probably filled in \
+             while the window was small. The Status page has a button to fill it in again.",
+        );
+    }
     let mut arrivals = merchant_ocr::ArrivalTracker::default();
     let mut last_eden = Instant::now();
     let mut eden_arrivals = merchant_ocr::ArrivalTracker::default();
@@ -1335,21 +1357,9 @@ fn supervisor_thread(shared: Arc<Shared>) {
         let cfg = shared.config.load_full();
         let running = shared.control.state() == RunState::Running;
 
-        // First-run preset: apply as soon as a Roblox window exists.
-        if let Some(name) = cfg.calibration.pending_preset.clone()
-            && let (Some(w), Some(preset)) = (window::find_roblox_window(), calibration::preset(&name))
-            && let (Some(client), Some(mon)) = (w.client_rect(), w.monitor_rect())
-        {
-            let mut n = 0;
-            if shared.modify_config(|c| n = c.calibration.apply_preset(preset, (mon.x, mon.y), client)).is_ok() {
-                shared.info(format!(
-                    "Applied default calibration preset '{name}' ({n} entries). Verify with the Test buttons."
-                ));
-            }
-        }
-
         if last_watchdog.elapsed() >= Duration::from_secs(1) {
             last_watchdog = Instant::now();
+            first_preset.check(&shared, &cfg);
             top_up_calibration(&shared, &cfg);
             watchdog.check(&shared, &cfg);
         }
@@ -1495,6 +1505,63 @@ fn roll_question_shown(shared: &Shared, cfg: &Config) -> Option<bool> {
     (shown || (idle && w.is_foreground())).then_some(shown)
 }
 
+/// Is this window maximized, as far as the system can tell? Tiling compositors on Linux don't call a window that, and
+/// macOS doesn't say.
+fn maximized(w: &window::RobloxWindow) -> bool {
+    w.is_maximized() || !cfg!(windows)
+}
+
+/// Fills in the preset on a new install, once the Roblox window is the size it was made for.
+#[derive(Default)]
+struct FirstPreset {
+    /// The window's place and size, and since when it has been that: Roblox changes it while it starts.
+    steady: Option<(Rect, Instant)>,
+}
+
+impl FirstPreset {
+    fn check(&mut self, shared: &Arc<Shared>, cfg: &Config) {
+        let waits = self.fill_in(shared, cfg);
+        if shared.state.read().preset_waits != waits {
+            shared.state.write().preset_waits = waits;
+            if let Some(why) = waits {
+                shared.warn(format!("The built-in places aren't filled in yet. {why}"));
+            }
+            shared.repaint();
+        }
+    }
+
+    /// Returns what the user has to do first, if anything.
+    fn fill_in(&mut self, shared: &Arc<Shared>, cfg: &Config) -> Option<&'static str> {
+        let preset = calibration::preset(cfg.calibration.pending_preset.as_ref()?)?;
+        let w = window::find_roblox_window()?;
+        let (client, mon) = (w.client_rect()?, w.monitor_rect()?);
+        let since = match self.steady {
+            Some((r, since)) if r == client => since,
+            _ => Instant::now(),
+        };
+        self.steady = Some((client, since));
+        if since.elapsed() < Duration::from_secs(2) {
+            return shared.state.read().preset_waits;
+        }
+        let fit = preset.fit(client, mon, maximized(&w));
+        if let Fit::No(why) = fit {
+            return Some(why);
+        }
+        let mut n = 0;
+        let filled = shared.modify_config(|c| {
+            n = c.calibration.apply_preset(preset, (mon.x, mon.y), client);
+            c.calibration.unchecked = fit == Fit::Roughly;
+        });
+        if filled.is_ok() {
+            let name = preset.name;
+            shared.info(format!(
+                "Applied default calibration preset '{name}' ({n} entries). Verify with the Test buttons."
+            ));
+        }
+        None
+    }
+}
+
 /// Fill in calibration keys that a newer version added to the preset the user applied (e.g. the
 /// v0.4.0 daily quest and NPC dialogue entries). Without this, everyone who calibrated before an
 /// update silently lacks the new keys and the features that need them never run. Keys that are
@@ -1504,7 +1571,7 @@ fn top_up_calibration(shared: &Arc<Shared>, cfg: &Config) {
     let Some(w) = window::find_roblox_window() else { return };
     let (Some(client), Some(mon)) = (w.client_rect(), w.monitor_rect()) else { return };
     // In fullscreen, or in the small window Roblox starts with, the preset's places would be off.
-    if !cfg.calibration.fits(client, mon) {
+    if !cfg.calibration.fits(client, mon) || matches!(preset.fit(client, mon, maximized(&w)), Fit::No(_)) {
         return;
     }
     let mut added = Vec::new();

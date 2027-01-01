@@ -145,12 +145,14 @@ pub fn bot(app: &App, st: &SharedState) -> Vec<Check> {
     ]
 }
 
-pub fn preset(app: &App, _: &SharedState) -> Vec<Check> {
+pub fn preset(app: &App, st: &SharedState) -> Vec<Check> {
     let cal = &app.engine.config().calibration;
     vec![Check {
         ok: !cal.preset.is_empty(),
         text: if !cal.preset.is_empty() {
             format!("Filled in with: {}", cal.preset)
+        } else if let Some(why) = st.preset_waits {
+            why.into()
         } else if cal.pending_preset.is_some() {
             "Waiting for the Roblox window to fill in the places".into()
         } else {
