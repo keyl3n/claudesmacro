@@ -1,5 +1,5 @@
 ## v2.0.0
-This version fixes the problems found in a check of the whole macro. They were tested with saved screenshots and logs from the game, but almost nothing was tried in the running game yet. Watch the macro for a while before you leave it alone
+This version fixes the problems found in a check of the whole macro, and adds the Christmas event, Fischl and the ??? potions. Most of it was tried in the running game, but one thing at a time and not for hours. Watch the macro for a while before you leave it alone
 
 - **Fixed the macro deleting or equipping auras when the Aura Storage is full.** The game then asks **Equip** or **Delete** for an aura you roll, and the macro took that for a conversation and clicked one of the buttons. It now never touches that question. It posts a screenshot of it to the webhook and carries on with its tasks
   - The game rolls nothing more until you answer, so the macro also warns you in the log and on the webhook when the storage is 95% full, and again when it's full
