@@ -330,6 +330,7 @@ fn wait_bite(ctx: &mut Ctx, st: &mut FishingState, cfg: &FishingConfig, at: &Spo
     let mut icon_without_bar: Option<Instant> = None;
     loop {
         ctx.checkpoint()?;
+        ctx.shared.press_due_clip();
         if let Some(f) = capture::grab(rect)
             && vision::reel_icon(&f, at.icon).is_some()
         {
@@ -497,6 +498,8 @@ fn reel(ctx: &mut Ctx, cfg: &FishingConfig, at: &Spots, record: bool) -> Step<Re
     let mut next_keep = start;
     while Instant::now() < deadline {
         ctx.checkpoint()?;
+        // Step by step: the tip can't wait.
+        ctx.shared.clip_step();
         let Some(f) = capture::grab(rect) else {
             std::thread::sleep(Duration::from_millis(5));
             continue;
@@ -546,6 +549,7 @@ fn reel(ctx: &mut Ctx, cfg: &FishingConfig, at: &Spots, record: bool) -> Step<Re
         }
         std::thread::sleep(Duration::from_millis(2));
     }
+    ctx.shared.press_due_clip();
     out.lifted = control.lifted;
     out.unseen = control.unseen;
     Ok(out)

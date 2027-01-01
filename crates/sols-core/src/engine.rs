@@ -23,6 +23,7 @@ use chrono::{DateTime, Local, NaiveDate, Utc};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use parking_lot::{Mutex, RwLock};
 
+use crate::automation::clip::{Clips, Next};
 use crate::automation::fishing::{self, FishingState};
 use crate::automation::tasks::{self, QueuedTask, TaskKind, TaskUpdate};
 use crate::automation::{
@@ -38,7 +39,7 @@ use crate::events::{DisconnectStrength, GameEvent, LogFact, MerchantSource, Sess
 use crate::platform::listener::{self, Listener, ListenerEvent};
 use crate::platform::ocr::OcrService;
 use crate::platform::setup::{self, SetupAction, SetupStep};
-use crate::platform::{capture, input, keys, window};
+use crate::platform::{capture, input, window};
 use crate::roblox::interpreter::{LogInterpreter, Lost};
 use crate::roblox::logs::{self, LogTailer, logs_dir};
 use crate::roblox::parser::{line_timestamp, parse_line};
@@ -223,7 +224,7 @@ pub struct Shared {
     repaint: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     merchant_seen: Mutex<HashMap<String, Instant>>,
     /// When to press the recorder's hotkey (see [`Shared::press_due_clip`]).
-    clip_at: Mutex<Option<Instant>>,
+    clips: Mutex<Clips>,
 }
 
 const LOG_MAX: usize = 2000;
@@ -321,29 +322,46 @@ impl Shared {
         capture::grab(r).map(|f| f.to_png())
     }
 
-    /// Press the recorder's hotkey once its time has come (after a rare roll). The actor thread calls this
-    /// while it waits, so the keys never mix with a walk's or with typed text.
+    /// Press the recorder's hotkey once its time has come (after a rare roll). The actor thread calls this while it
+    /// waits, so the keys never mix with a walk's or with typed text. Takes [`PRESS`](crate::automation::clip::PRESS).
     pub fn press_due_clip(&self) {
-        {
-            let mut at = self.clip_at.lock();
-            if at.is_none_or(|t| Instant::now() < t) {
-                return;
-            }
-            *at = None;
+        while let Some(wait) = self.clip_step() {
+            std::thread::sleep(wait);
+        }
+    }
+
+    /// Is it time to press the recorder's hotkey?
+    pub fn clip_due(&self) -> bool {
+        self.clips.lock().is_due(Instant::now())
+    }
+
+    /// The next step of pressing the recorder's hotkey, for loops that can't wait for it. Returns how long until the
+    /// one after it, while it's being pressed.
+    pub fn clip_step(&self) -> Option<Duration> {
+        let mut clips = self.clips.lock();
+        if !clips.is_due(Instant::now()) {
+            return None;
         }
         let hotkey = self.config.load().auras.clip.hotkey.clone();
-        let Some(combo) = keys::KeyCombo::parse(&hotkey) else {
-            self.warn(format!("Clip: '{hotkey}' is not a key"));
-            return;
-        };
-        let held = |down| combo.modifiers.iter().map(move |vk| (*vk, down)).collect::<Vec<_>>();
-        input::key_events(&held(true));
-        std::thread::sleep(Duration::from_millis(40));
-        input::tap(combo.key, Duration::from_millis(80));
-        std::thread::sleep(Duration::from_millis(40));
-        input::key_events(&held(false));
-        self.stats.lock().record(Stat::Clip);
-        self.info(format!("Clip: pressed {hotkey}"));
+        let next = clips.next(Instant::now(), &hotkey);
+        drop(clips);
+        match next {
+            Next::Nothing => None,
+            Next::Wait(d) => Some(d),
+            Next::Send { keys, done } => {
+                input::key_events(&keys);
+                if !done {
+                    return Some(Duration::ZERO);
+                }
+                self.stats.lock().record(Stat::Clip);
+                self.info(format!("Clip: pressed {hotkey}"));
+                None
+            }
+            Next::NotAKey => {
+                self.warn(format!("Clip: '{hotkey}' is not a key"));
+                None
+            }
+        }
     }
 
     pub(crate) fn modify_config(&self, f: impl FnOnce(&mut Config)) -> Result<()> {
@@ -402,7 +420,7 @@ impl Engine {
             event_tx: event_tx.clone(),
             repaint: Mutex::new(None),
             merchant_seen: Mutex::new(HashMap::new()),
-            clip_at: Mutex::new(None),
+            clips: Mutex::default(),
         });
         shared.info(format!(
             "{} {} started. Data folder: {}",
@@ -491,7 +509,7 @@ impl Engine {
 
     /// Press the recorder's hotkey in a moment, to see whether it saves a clip.
     pub fn test_clip(&self) {
-        *self.shared.clip_at.lock() = Some(Instant::now() + Duration::from_millis(500));
+        self.shared.clips.lock().add(Instant::now() + Duration::from_millis(500));
         self.shared.control.notify();
     }
 
@@ -1158,7 +1176,7 @@ fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
             let rarity = info.and_then(|i| db.effective_rarity(i, biome.as_deref()));
             if clip.enabled && rarity.is_some_and(|r| r >= clip.min_rarity) {
                 shared.info(format!("Clip: {display} was rolled; pressing {} in {} s", clip.hotkey, clip.delay_s));
-                *shared.clip_at.lock() = Some(Instant::now() + Duration::from_secs(u64::from(clip.delay_s)));
+                shared.clips.lock().add(Instant::now() + Duration::from_secs(u64::from(clip.delay_s)));
             }
             if !cfg.auras.enabled {
                 return;

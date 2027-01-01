@@ -520,7 +520,7 @@ fn clips(app: &mut App, ui: &mut Ui) {
         ui,
         "For recorders that keep the last seconds and save them when you press a hotkey. The recorder has to be running, \
          and its clip has to be longer than the wait. The key is pressed between the macro's own steps, so it can come a \
-         little later while it's walking or reeling in a fish.",
+         moment later.",
     );
 }
 
