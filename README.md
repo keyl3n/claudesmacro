@@ -35,6 +35,8 @@ It runs on **Windows** (the Roblox client), **Linux** (the [Sober](https://sober
   also walk there and pick the contract.
 - **Item rules**: per biome, a list of items and amounts to use (in an order you drag into place) when it
   starts; or items every N minutes (with optional biome limits).
+- **Buying from Fischl**: walks to her once a day and buys the items you ticked, for Coins or Points, whichever is the
+  better deal to you.
 - **??? potions**: uses the blue (1st Anniversary) and gold (3rd Anniversary) ones, one after the other, and never the
   white one, which doesn't work anymore.
 - **Aura unequip** before every walk.
@@ -174,8 +176,8 @@ The tutorial walks you through all of this inside the macro (menu in the top lef
      uses before every walk). When the status shows **RECORDING**, walk the route and press **F8** to finish.
      Only `fishing_return` (Captain Flarg to the fishing spot) starts where you stand: play `fishing_sell` first. And
      `eden` starts where you arrive in Limbo, so the macro enters Limbo for it.
-   - The paths for fishing, `memory_match`, `christmas_roulette` and `eden` ship with defaults made at VIP speed, which may not fit your
-     server. Re-record the fishing ones if the log says the Fishing dialog isn't on screen after the walk.
+   - The paths for fishing, `memory_match`, `christmas_roulette`, `fischl` and `eden` ship with defaults made at VIP speed,
+     which may not fit your server. Re-record the fishing ones if the log says the Fishing dialog isn't on screen after the walk.
 
 ## Hotkeys
 
@@ -197,7 +199,7 @@ You can change these on the General page.
 - **Task order**: one thread owns the mouse and keyboard and runs tasks by priority: relaunch > Limbo >
   Eden > biome items > the Grail > merchants > aura unequip > daily login reward > interval items > Auto Roll >
   codes > crafting / quest board / dailies / season pass / Memory Match / the Christmas Roulette / Jake's Workshop /
-  buying from Captain Flarg / storage upgrades. When nothing is due, it runs the idle activity.
+  buying from Captain Flarg / buying from Fischl / storage upgrades. When nothing is due, it runs the idle activity.
 - **Waiting for you**: before clicking anything, the macro waits until you've stopped using the mouse and
   keyboard for a few seconds. You can turn this off on the General page.
 - **Disconnects**: disconnect lines caused by teleports (reason 285) are ignored. For real drops, the client
@@ -283,6 +285,39 @@ page.
 
 The walk is the `fishing_sell` path. The shop's places are in the **Fishing** calibration group, and only the 1920x1080
 windowed preset includes them.
+
+## Buying from Fischl
+
+Fischl sits at her campfire all the time. Her Daily Shop gets new items every day at 00:00 UTC: six of them, one more with
+VIP and two more with VIP+. On the Merchants page, turn on **Go to Fischl every day and buy the items ticked below** and
+tick what you want. The list holds everything she can have, with the wiki's prices.
+
+Each item can be paid for with Coins or with Points. You choose that per item:
+
+| Pay with | What it does |
+|----------|--------------|
+| The better deal | Compares the two prices with **A Point is worth**: Points when the item's Coins per Point is higher than that, Coins when it's lower. If there isn't enough for the better one, it takes the other |
+| Only Coins / Only Points | Never spends the other one |
+| Coins, or else Points | Points only when there aren't enough Coins |
+| Points, or else Coins | Coins only when there aren't enough Points |
+
+For example, a Potion of Bound costs 75,000 Coins or 350 Points, so paying with Points saves you 214 Coins for each one. A
+Mixed Potion is 750 Coins or a single Point. With **Always keep**, the macro never goes below the Coins and Points you set.
+
+The macro goes there about 5 minutes after you start it and after the daily reset. At her campfire, it:
+
+1. talks to her and picks **[Shop]**,
+2. turns over the cards on every page and reads each item's name, amount and both prices. An item where they don't match
+   the list is skipped, and the log says what it read,
+3. goes through the ticked items she has in your order (drag the dots to change it), decides what to pay with, reads the
+   card once more and clicks the price. She always sells the whole stack, without asking,
+4. waits until the card says **Sold Out**. Only then does it count as bought and get posted to the webhook.
+
+If there wasn't enough for something, the macro comes back after 6 hours, at most four times a day. What she had today is
+kept in `data/fischl.json`. **Run now** (Merchants or Status page, `/run` in Discord) goes there right away.
+
+The walk is the `fischl` path. It jumps up a few ledges on the way, so it needs VIP speed and no aura. The places are in the
+**Fischl** calibration group, which the 1920x1080 presets include.
 
 ## Storage upgrades
 
