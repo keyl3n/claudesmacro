@@ -48,7 +48,7 @@ use crate::tracking::cleanup;
 use crate::tracking::stats::{Stat, Stats};
 use crate::tracking::summary;
 use crate::update;
-use crate::util::fmt_duration;
+use crate::util::{fmt_duration, take_broken_files};
 use crate::watchdog::{self, Action};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +110,8 @@ pub struct SharedState {
     pub pick: Option<PickState>,
     /// Why the preset isn't filled in yet on a new install: what the user has to do first.
     pub preset_waits: Option<&'static str>,
+    /// Saved files that couldn't be read since the macro was opened, and where they're kept.
+    pub broken_files: Vec<String>,
     pub active_quests: Vec<ActiveQuest>,
     /// The 3 daily quests as last read, with what the macro does about each.
     pub daily_quests: Vec<crate::automation::dailies::DailyQuestView>,
@@ -385,11 +387,7 @@ pub struct Engine {
 impl Engine {
     /// Load config + stats and start every thread.
     pub fn start() -> Result<Engine> {
-        let config = Config::load().unwrap_or_else(|e| {
-            tracing::error!("config could not be loaded ({e}); using defaults");
-            // Not a new install, so don't ask about the tutorial.
-            Config { offer_tutorial: false, ..Config::first_run() }
-        });
+        let config = Config::load();
         let (task_tx, task_rx) = unbounded();
         let (event_tx, event_rx) = unbounded();
         let listener = Listener::start(config.hotkeys.clone());
@@ -1379,6 +1377,10 @@ fn supervisor_thread(shared: Arc<Shared>) {
 
         if last_watchdog.elapsed() >= Duration::from_secs(1) {
             last_watchdog = Instant::now();
+            for message in take_broken_files() {
+                shared.warn(message.as_str());
+                shared.state.write().broken_files.push(message);
+            }
             first_preset.check(&shared, &cfg);
             top_up_calibration(&shared, &cfg);
             watchdog.check(&shared, &cfg);

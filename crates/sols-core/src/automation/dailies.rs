@@ -23,7 +23,7 @@ use crate::discord::messages::{STATUS_GREY, STATUS_RED};
 use crate::platform::capture::{Frame, rgb_close};
 use crate::platform::ocr::OcrOptions;
 use crate::tracking::stats::Stat;
-use crate::util::{atomic_write, data_dir, unix_now};
+use crate::util::{atomic_write, data_dir, load_saved, unix_now};
 
 use super::ctx::{Abort, Ctx, Step, fail};
 use super::tasks::TaskKind;
@@ -70,8 +70,7 @@ fn state_path() -> std::path::PathBuf {
 }
 
 fn load() -> DayState {
-    let st: DayState =
-        std::fs::read_to_string(state_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let st: DayState = load_saved(&state_path()).or_default();
     if st.day != today() {
         return DayState { day: today(), ..DayState::default() };
     }

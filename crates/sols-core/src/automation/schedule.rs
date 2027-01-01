@@ -4,7 +4,7 @@ use chrono::{DateTime, Datelike, Days, Local, NaiveDate, NaiveDateTime, NaiveTim
 use serde::{Deserialize, Serialize};
 
 use crate::config::{ScheduleConfig, ScheduledAction, ScheduledWhat};
-use crate::util::{atomic_write, data_dir};
+use crate::util::{atomic_write, data_dir, load_saved};
 
 use super::TaskKind;
 use super::actions::{action_name, run_action};
@@ -103,7 +103,7 @@ impl Progress {
     }
 
     pub fn load() -> Progress {
-        std::fs::read_to_string(Self::path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        load_saved(&Self::path()).or_default()
     }
 
     fn save(&self) {

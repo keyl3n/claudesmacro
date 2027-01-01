@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::PathStart;
 use crate::platform::{input, keys, timing};
+use crate::util::{Saved, load_saved};
 
 use super::ctx::{Abort, Ctx, Step, fail};
 use super::{clip, ui};
@@ -91,9 +92,7 @@ fn file_for(name: &str) -> PathBuf {
 
 /// User path from `data/paths`, else the bundled default.
 pub fn load(name: &str) -> Option<PathFile> {
-    if let Ok(text) = std::fs::read_to_string(file_for(name))
-        && let Ok(p) = serde_json::from_str::<PathFile>(&text)
-    {
+    if let Saved::Read(p) = load_saved::<PathFile>(&file_for(name)) {
         return Some(p);
     }
     BUNDLED.iter().find(|(n, _)| *n == name).and_then(|(_, json)| serde_json::from_str(json).ok())

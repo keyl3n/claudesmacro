@@ -126,10 +126,10 @@ pub fn ui(app: &mut App, ui: &mut Ui, st: &SharedState) {
     calibration_notice(app, ui, st);
 
     let hk_errors = app.engine.hotkey_errors();
-    if !hk_errors.is_empty() || !st.fflag_warnings.is_empty() {
+    if !hk_errors.is_empty() || !st.fflag_warnings.is_empty() || !st.broken_files.is_empty() {
         section_title(ui, "Warnings");
-        for e in hk_errors.iter().chain(st.fflag_warnings.iter()) {
-            ui.label(e);
+        for e in st.broken_files.iter().chain(hk_errors.iter()).chain(st.fflag_warnings.iter()) {
+            ui.add(egui::Label::new(e).wrap());
         }
     }
 

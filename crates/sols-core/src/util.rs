@@ -3,7 +3,10 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use parking_lot::Mutex;
+use serde::de::DeserializeOwned;
 
 /// The running executable. Looked up once: an update moves this file away while the app still runs,
 /// and Linux would then answer with the new place.
@@ -53,8 +56,84 @@ pub fn data_subdir(name: &str) -> PathBuf {
     dir
 }
 
+/// A file the macro saved earlier.
+pub enum Saved<T> {
+    Read(T),
+    /// There's none yet.
+    Missing,
+    /// It's there but can't be read. It was put aside (see [`take_broken_files`]), so saving doesn't destroy it.
+    Broken,
+}
+
+impl<T: Default> Saved<T> {
+    pub fn or_default(self) -> T {
+        match self {
+            Saved::Read(v) => v,
+            _ => T::default(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Broken {
+    /// What to tell the user.
+    messages: Vec<String>,
+    /// Files that couldn't be put aside either. They're never written to.
+    keep: Vec<PathBuf>,
+}
+
+static BROKEN: Mutex<Broken> = Mutex::new(Broken { messages: Vec::new(), keep: Vec::new() });
+
+/// Messages about files that couldn't be read since the last call.
+pub fn take_broken_files() -> Vec<String> {
+    std::mem::take(&mut BROKEN.lock().messages)
+}
+
+/// Read a JSON file. One that's damaged is renamed to `<name>.broken-<time>`.
+pub fn load_saved<T: DeserializeOwned>(path: &Path) -> Saved<T> {
+    let mut tries = 0;
+    let why = loop {
+        match std::fs::read_to_string(path) {
+            // Some editors put a byte order mark in front.
+            Ok(text) => match serde_json::from_str(text.trim_start_matches('\u{feff}')) {
+                Ok(v) => return Saved::Read(v),
+                Err(e) => break e.to_string(),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Saved::Missing,
+            // Another program, such as a backup, may have it open for a moment.
+            Err(_) if tries < 3 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => break e.to_string(),
+        }
+    };
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut broken = BROKEN.lock();
+    if broken.keep.iter().any(|p| p == path) {
+        return Saved::Broken;
+    }
+    let aside = path.with_file_name(format!("{name}.broken-{}", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+    let message = if std::fs::rename(path, &aside).is_ok() {
+        let aside = aside.display();
+        format!("{name} couldn't be read ({why}), so the macro starts without it. The damaged file is kept as {aside}.")
+    } else {
+        broken.keep.push(path.to_path_buf());
+        format!(
+            "{} couldn't be read ({why}), so the macro goes on without it, and doesn't save to it until it's started \
+             again.",
+            path.display()
+        )
+    };
+    broken.messages.push(message);
+    Saved::Broken
+}
+
 /// Write a file atomically: write to `<path>.tmp`, flush, then rename over the target.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if BROKEN.lock().keep.iter().any(|p| p == path) {
+        return Err(std::io::Error::other("the file there couldn't be read, so it isn't overwritten"));
+    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -116,6 +195,29 @@ pub fn group_thousands(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_damaged_file_is_put_aside() {
+        let dir = std::env::temp_dir().join(format!("claudesmacro-saved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("config.json");
+        assert!(matches!(load_saved::<Vec<u32>>(&path), Saved::Missing));
+        atomic_write(&path, "\u{feff}[1, 2]".as_bytes()).unwrap();
+        assert_eq!(load_saved::<Vec<u32>>(&path).or_default(), [1, 2]);
+        atomic_write(&path, b"[1, 2").unwrap();
+        assert!(matches!(load_saved::<Vec<u32>>(&path), Saved::Broken));
+        // What the macro saves from now on doesn't touch the old one.
+        atomic_write(&path, b"[3]").unwrap();
+        assert_eq!(load_saved::<Vec<u32>>(&path).or_default(), [3]);
+        let kept: Vec<PathBuf> =
+            std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| *p != path).collect();
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].file_name().unwrap().to_string_lossy().starts_with("config.json.broken-"));
+        assert_eq!(std::fs::read(&kept[0]).unwrap(), b"[1, 2");
+        let told = take_broken_files();
+        assert!(told.iter().any(|m| m.contains("config.json.broken-")), "{told:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn durations() {
