@@ -48,7 +48,7 @@ use crate::tracking::cleanup;
 use crate::tracking::stats::{Stat, Stats};
 use crate::tracking::summary;
 use crate::update;
-use crate::util::{fmt_duration, take_broken_files};
+use crate::util::{crash_pause, fmt_duration, keep_running, take_broken_files};
 use crate::watchdog::{self, Action};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -423,13 +423,13 @@ impl Engine {
         ));
 
         let s = shared.clone();
-        spawn("log", move || log_thread(s, event_tx));
+        shared.keep_running("log", "reads the Roblox log", move || log_thread(&s, &event_tx));
         let s = shared.clone();
-        spawn("dispatcher", move || dispatcher_thread(s, event_rx));
+        shared.keep_running("dispatcher", "reacts to the game", move || dispatcher_thread(&s, &event_rx));
         let s = shared.clone();
-        spawn("supervisor", move || supervisor_thread(s));
+        shared.keep_running("supervisor", "watches the game", move || supervisor_thread(&s));
         let s = shared.clone();
-        spawn("actor", move || actor_thread(s, task_rx));
+        shared.keep_running(ACTOR, "plays the game", move || actor_thread(&s, &task_rx));
         let s = shared.clone();
         spawn("startup-checks", move || {
             biomes::verify_icons(&s.http);
@@ -442,7 +442,7 @@ impl Engine {
         }
         let engine = Engine { shared };
         let e = engine.clone();
-        spawn("discord-bot", move || crate::discord::bot::run(e));
+        engine.shared.keep_running("discord-bot", "runs the Discord bot", move || crate::discord::bot::run(e.clone()));
         Ok(engine)
     }
 
@@ -849,6 +849,35 @@ impl Engine {
 /// How long quitting waits for the Discord bot to close its connection.
 const BOT_CLOSE_WAIT: Duration = Duration::from_secs(3);
 
+/// The thread that plays the game.
+const ACTOR: &str = "actor";
+
+impl Shared {
+    /// Start a thread the macro can't do without. If it crashes, that's reported and it starts again. `part` says what
+    /// it does.
+    fn keep_running(self: &Arc<Self>, name: &'static str, part: &'static str, f: impl Fn() + Send + 'static) {
+        let s = self.clone();
+        let crashed = move |times: usize, wait: Duration| {
+            if name == ACTOR {
+                input::release_all();
+                let mut st = s.state.write();
+                st.current_task = None;
+                st.current_kind = None;
+                st.relaunching = false;
+            }
+            let text = format!(
+                "The part of the macro that {part} crashed. It starts again in {}. The log file has the details.",
+                fmt_duration(wait.as_secs())
+            );
+            s.error(&text);
+            if times <= 3 && s.config.load().webhook.status_messages {
+                s.send_status("Internal error", &text, STATUS_RED, None);
+            }
+        };
+        spawn(name, move || keep_running(crash_pause, crashed, f));
+    }
+}
+
 fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
     let n = name.to_string();
     let _ = std::thread::Builder::new().name(n.clone()).spawn(move || {
@@ -996,7 +1025,7 @@ fn count_starts(shared: &Shared, fact: &LogFact) {
     }
 }
 
-fn log_thread(shared: Arc<Shared>, tx: Sender<(GameEvent, Option<Vec<u8>>)>) {
+fn log_thread(shared: &Arc<Shared>, tx: &Sender<(GameEvent, Option<Vec<u8>>)>) {
     let mut tailer = LogTailer::new(logs_dir());
     let mut interp = LogInterpreter::new(shared.config.load().auras.seed_window_s);
     // Check the process on the first iteration so the GUI does not show "not running" at startup.
@@ -1017,12 +1046,12 @@ fn log_thread(shared: Arc<Shared>, tx: Sender<(GameEvent, Option<Vec<u8>>)>) {
             for line in &batch.backlog {
                 if let Some(fact) = parse_line(line, ids) {
                     // The first log on this PC can be of a client that a relaunch just started.
-                    count_starts(&shared, &fact);
+                    count_starts(shared, &fact);
                     let at = line_timestamp(line).unwrap_or_else(Utc::now);
                     let _ = interp.feed(fact, at);
                 }
             }
-            sync_state(&shared, &interp);
+            sync_state(shared, &interp);
             shared.repaint();
         }
         if batch.new_file.is_some() && !shared.state.read().log_known {
@@ -1039,9 +1068,9 @@ fn log_thread(shared: Arc<Shared>, tx: Sender<(GameEvent, Option<Vec<u8>>)>) {
             let Some(fact) = parse_line(line, ids) else { continue };
             let at = line_timestamp(line).unwrap_or_else(Utc::now);
             let events = interp.feed(fact.clone(), at);
-            sync_state(&shared, &interp);
+            sync_state(shared, &interp);
             // Last: a task that a join ends must find the session as it is now.
-            count_starts(&shared, &fact);
+            count_starts(shared, &fact);
             changed |= !events.is_empty();
             for ev in events {
                 let _ = tx.send((ev, None));
@@ -1055,7 +1084,7 @@ fn log_thread(shared: Arc<Shared>, tx: Sender<(GameEvent, Option<Vec<u8>>)>) {
                 for ev in interp.reset(Utc::now()) {
                     let _ = tx.send((ev, None));
                 }
-                sync_state(&shared, &interp);
+                sync_state(shared, &interp);
                 changed = true;
             }
         }
@@ -1069,9 +1098,9 @@ fn log_thread(shared: Arc<Shared>, tx: Sender<(GameEvent, Option<Vec<u8>>)>) {
 // ---------------------------------------------------------------------------------------------
 // Dispatcher thread
 
-fn dispatcher_thread(shared: Arc<Shared>, rx: Receiver<(GameEvent, Option<Vec<u8>>)>) {
+fn dispatcher_thread(shared: &Arc<Shared>, rx: &Receiver<(GameEvent, Option<Vec<u8>>)>) {
     while let Ok((ev, png)) = rx.recv() {
-        dispatch(&shared, ev, png);
+        dispatch(shared, ev, png);
     }
 }
 
@@ -1406,7 +1435,7 @@ fn check_sight(shared: &Shared, cfg: &Config, sight: &mut watchdog::Sight) {
     }
 }
 
-fn supervisor_thread(shared: Arc<Shared>) {
+fn supervisor_thread(shared: &Arc<Shared>) {
     let mut last_watchdog = Instant::now();
     let mut last_ocr = Instant::now();
     let mut last_save = Instant::now();
@@ -1432,10 +1461,10 @@ fn supervisor_thread(shared: Arc<Shared>) {
     loop {
         while let Ok(ev) = shared.listener.events.try_recv() {
             match ev {
-                ListenerEvent::Start => start_macro(&shared),
-                ListenerEvent::Pause => toggle_pause(&shared),
-                ListenerEvent::Stop => stop_macro(&shared),
-                ListenerEvent::Pick { x, y } => handle_pick(&shared, x, y),
+                ListenerEvent::Start => start_macro(shared),
+                ListenerEvent::Pause => toggle_pause(shared),
+                ListenerEvent::Stop => stop_macro(shared),
+                ListenerEvent::Pick { x, y } => handle_pick(shared, x, y),
                 ListenerEvent::RecordStop => shared.record_stop.store(true, Ordering::SeqCst),
             }
         }
@@ -1448,10 +1477,10 @@ fn supervisor_thread(shared: Arc<Shared>) {
                 shared.warn(message.as_str());
                 shared.state.write().broken_files.push(message);
             }
-            first_preset.check(&shared, &cfg);
-            top_up_calibration(&shared, &cfg);
-            watchdog.check(&shared, &cfg);
-            check_sight(&shared, &cfg, &mut sight);
+            first_preset.check(shared, &cfg);
+            top_up_calibration(shared, &cfg);
+            watchdog.check(shared, &cfg);
+            check_sight(shared, &cfg, &mut sight);
         }
 
         // The chat changes completely with a new server, and lines already in it when the macro
@@ -1518,7 +1547,7 @@ fn supervisor_thread(shared: Arc<Shared>) {
 
         if running && last_question.elapsed() >= ROLL_QUESTION_CHECK {
             last_question = Instant::now();
-            if question.update(roll_question_shown(&shared, &cfg), Instant::now()) {
+            if question.update(roll_question_shown(shared, &cfg), Instant::now()) {
                 shared.warn(format!("{ROLL_QUESTION} The macro leaves that to you."));
                 shared.notice(ROLL_QUESTION);
                 shared.send_status("Equip or Delete?", ROLL_QUESTION, STATUS_YELLOW, shared.client_screenshot());
@@ -2096,6 +2125,8 @@ fn execute(shared: &Arc<Shared>, task: &QueuedTask, fishing_state: &mut FishingS
             Some(e)
         }
         Err(_) => {
+            // Or the macro would think that it's still relaunching.
+            shared.state.write().relaunching = false;
             shared.error(format!("{label}: internal error (panic)"));
             Some(Abort::Failed("panic".into()))
         }
@@ -2134,7 +2165,7 @@ fn stays_after_stop(task: &QueuedTask, epoch: u64) -> bool {
 /// Tasks waited this long for Roblox to be in the game.
 const TASKS_WAIT_WARNING: Duration = Duration::from_secs(5 * 60);
 
-fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
+fn actor_thread(shared: &Arc<Shared>, rx: &Receiver<QueuedTask>) {
     let mut queue: Vec<QueuedTask> = Vec::new();
     let mut sched = Scheduler::new();
     let mut fishing_state = FishingState::default();
@@ -2151,7 +2182,7 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
                 queue.push(t);
             }
         }
-        recompute_pending(&shared, &queue);
+        recompute_pending(shared, &queue);
         shared.press_due_clip();
         let cfg = shared.config.load_full();
         match shared.control.state() {
@@ -2165,7 +2196,7 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
                 idle_dirty = true;
                 queue.retain(|t| stays_after_stop(t, shared.control.epoch()));
                 if let Some(mut t) = pop_task(&mut queue, |t| t.manual) {
-                    let (_, abort) = execute(&shared, &t, &mut fishing_state);
+                    let (_, abort) = execute(shared, &t, &mut fishing_state);
                     if abort == Some(Abort::Preempted) {
                         t.paused_in = Some(shared.control.epoch());
                         queue.push(t);
@@ -2220,8 +2251,8 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
             }
         }
         if let Some(mut t) = pop_task(&mut queue, |t| t.can_run(playing)) {
-            recompute_pending(&shared, &queue);
-            let (moved, abort) = execute(&shared, &t, &mut fishing_state);
+            recompute_pending(shared, &queue);
+            let (moved, abort) = execute(shared, &t, &mut fishing_state);
             if moved {
                 idle_dirty = true;
             }
@@ -2251,7 +2282,7 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
             }
             continue;
         }
-        idle_step(&shared, &cfg, &mut fishing_state, &mut idle_dirty, &mut fish_fail_streak);
+        idle_step(shared, &cfg, &mut fishing_state, &mut idle_dirty, &mut fish_fail_streak);
     }
 }
 
@@ -2284,7 +2315,7 @@ fn idle_step(
         IdleActivity::Fishing => {
             shared.state.write().current_task = Some("Fishing".into());
             let mut ctx = Ctx::new(shared.clone(), 10, true, false);
-            let result = (|| {
+            let mut fish = || {
                 ui::close_left_menu(&mut ctx)?;
                 chat::restore(&mut ctx)?;
                 if *idle_dirty || !fishing_state.ready {
@@ -2296,7 +2327,9 @@ fn idle_step(
                     fishing::sell_trip(&mut ctx, fishing_state)?;
                 }
                 Ok(())
-            })();
+            };
+            let result = std::panic::catch_unwind(AssertUnwindSafe(&mut fish))
+                .unwrap_or_else(|_| Err(Abort::Failed("internal error. The log file has the details".into())));
             input::release_all();
             shared.state.write().current_task = None;
             match result {
