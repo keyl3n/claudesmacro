@@ -85,6 +85,10 @@ pub enum TaskKind {
         quest: String,
     },
     AutoRollCheck,
+    /// A biome started in which Auto Roll has to be off. The same as the check, but it can't wait.
+    AutoRollOff {
+        biome: String,
+    },
     AntiAfk,
     UseItem {
         item: String,
@@ -142,7 +146,7 @@ impl TaskKind {
             // The window covers the middle of the screen, so it goes before other UI work.
             TaskKind::DailyReward => 65,
             TaskKind::IntervalItem { .. } => 60,
-            TaskKind::AutoRollCheck => 55,
+            TaskKind::AutoRollCheck | TaskKind::AutoRollOff { .. } => 55,
             TaskKind::RecordPath { .. }
             | TaskKind::PlayPath { .. }
             | TaskKind::TestCamera { .. }
@@ -172,10 +176,13 @@ impl TaskKind {
 
     /// What this task counts as while it waits for a running one: a preemptible task yields when this is
     /// above its own priority. The storage screenshots are first in line once the running task is done, but
-    /// only fishing and anti-AFK stop for them: crafting cut off for a picture would start over.
+    /// only fishing and anti-AFK stop for them: crafting cut off for a picture would walk back to the cauldron.
+    /// The same goes for the regular look at Auto Roll.
     pub fn cut_in_priority(&self) -> u8 {
         match self {
-            TaskKind::AuraStorageShot { .. } | TaskKind::InventoryShot { .. } => TaskKind::Crafting.priority(),
+            TaskKind::AuraStorageShot { .. } | TaskKind::InventoryShot { .. } | TaskKind::AutoRollCheck => {
+                TaskKind::Crafting.priority()
+            }
             _ => self.priority(),
         }
     }
@@ -239,6 +246,7 @@ impl TaskKind {
             }
             TaskKind::DailyQuest { quest } => format!("Daily quest: {quest}"),
             TaskKind::AutoRollCheck => "Auto Roll check".into(),
+            TaskKind::AutoRollOff { biome } => format!("Auto Roll off ({biome})"),
             TaskKind::AntiAfk => "Anti-AFK".into(),
             TaskKind::UseItem { item, amount } => format!("Use {amount}x {item}"),
             TaskKind::AuraStorageShot { special, search, exact } => {
@@ -453,7 +461,7 @@ fn run_kind(ctx: &mut Ctx, kind: &TaskKind) -> Step {
         TaskKind::Eden { appeared_at } => eden::visit(ctx, *appeared_at),
         TaskKind::RedeemCodes { codes } => redeem::run(ctx, codes),
         TaskKind::DailyQuest { quest } => dailies::work(ctx, quest),
-        TaskKind::AutoRollCheck => auto_roll::check(ctx),
+        TaskKind::AutoRollCheck | TaskKind::AutoRollOff { .. } => auto_roll::check(ctx),
         TaskKind::AntiAfk => ui::anti_afk(ctx),
         TaskKind::UseItem { item, amount } => {
             ctx.require_in_game()?;
