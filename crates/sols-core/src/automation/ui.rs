@@ -139,6 +139,9 @@ pub fn close_chat(ctx: &mut Ctx) -> Step<bool> {
 /// once more only if the chat still looks closed (never twice into a closed state).
 pub fn reopen_chat(ctx: &mut Ctx) -> Step {
     for _ in 0..2 {
+        if !chat::wait_for_button(ctx)? {
+            break;
+        }
         ctx.click_key("chat_close_button")?;
         ctx.sleep_ms(400)?;
         if chat_is_open(ctx)? != Some(false) {

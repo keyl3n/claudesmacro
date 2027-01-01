@@ -49,6 +49,7 @@ This version fixes the problems found in a check of the whole macro. They were t
 - Fixed 12 Halloween 2026 auras having no rarity
 - Fixed the macro staying dead after a crash in one of its parts. That part now starts again, and the log and the webhook say so
 - Fixed the Stop, Pause and Start hotkeys reacting late while the macro reads the chat
+- Fixed the macro clicking Roblox's microphone button when the cutscene of a rare roll started while it had the chat closed for a moment. That could switch your microphone on
 - Fixed recorded paths and lifetime stats being deleted without a question
 - Fixed nothing pointing out that the macro doesn't use your unsaved settings yet, when you start it with the hotkey or Discord
 - Fixed a warning about the equipped aura at every visit to the Quest Board. If a path works without an aura, press **Works without an aura** on the Paths page
