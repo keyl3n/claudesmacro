@@ -126,6 +126,31 @@ impl KeyCombo {
         }
         Some(KeyCombo { modifiers, key })
     }
+
+    /// What this key does in Roblox or in the game, if it's one of theirs.
+    pub fn in_roblox(&self) -> Option<&'static str> {
+        if !self.modifiers.is_empty() {
+            return None;
+        }
+        const F9: u16 = 0x78;
+        const F11: u16 = 0x7A;
+        const F12: u16 = 0x7B;
+        const SLASH: u16 = 0xBF;
+        const LEFT_TO_DOWN: std::ops::RangeInclusive<u16> = 0x25..=0x28;
+        Some(match self.key {
+            F9 => "opens Roblox's developer console in front of the game",
+            F11 => "switches Roblox between fullscreen and a window",
+            F12 => "takes a screenshot in Roblox",
+            VK_ESCAPE => "opens Roblox's menu",
+            VK_TAB => "opens Roblox's player list",
+            VK_OEM_5 => "starts Roblox's menu navigation",
+            SLASH => "opens Roblox's chat",
+            VK_SPACE | VK_RETURN => "is used by the game",
+            k if LEFT_TO_DOWN.contains(&k) || (b'A' as u16..=b'Z' as u16).contains(&k) => "is used by the game",
+            k if (b'0' as u16..=b'9' as u16).contains(&k) => "is used by the game",
+            _ => return None,
+        })
+    }
 }
 
 /// Keys other than letters, digits and F-keys: (virtual key, X11 keysym, macOS key code).
@@ -274,6 +299,12 @@ mod tests {
         assert_eq!(KeyCombo::parse(" alt + f10 "), combo(&[VK_LMENU], 0x79));
         assert_eq!(KeyCombo::parse("Win+Alt+G"), combo(&[VK_LWIN, VK_LMENU], 0x47));
         assert_eq!(KeyCombo::parse("Ctrl+Shift+S"), combo(&[VK_LCONTROL, VK_LSHIFT], 0x53));
+        for free in ["F8", "F10", "Alt+F10", "Alt+F9", "Ctrl+Shift+S", "PageUp"] {
+            assert_eq!(KeyCombo::parse(free).unwrap().in_roblox(), None, "{free}");
+        }
+        for taken in ["F9", "F11", "f12", "Esc", "Tab", "/", "W", "e", "Space", "3", "Up"] {
+            assert!(KeyCombo::parse(taken).unwrap().in_roblox().is_some(), "{taken}");
+        }
         for bad in ["", "+", "Alt+", "Alt", "F8+Alt", "Alt+Fancy", "F99"] {
             assert_eq!(KeyCombo::parse(bad), None, "{bad:?}");
         }

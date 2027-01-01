@@ -504,11 +504,16 @@ fn clips(app: &mut App, ui: &mut Ui) {
             }
         }
     });
-    let taken = KeyCombo::parse(&c.hotkey).is_some_and(|k| app.draft.hotkeys.uses(&k));
-    if taken {
+    let combo = KeyCombo::parse(&c.hotkey);
+    if combo.as_ref().is_some_and(|k| app.draft.hotkeys.uses(k)) {
         ui.colored_label(
             ui.visuals().warn_fg_color,
             "The macro uses this key itself. Choose another one here and in the recorder, or change it on the General page.",
+        );
+    } else if let Some(what) = combo.and_then(|k| k.in_roblox()) {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            format!("This key also {what}. Choose another one here and in the recorder, for example Alt+F10."),
         );
     }
     help(
