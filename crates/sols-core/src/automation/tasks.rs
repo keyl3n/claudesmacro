@@ -7,8 +7,8 @@ use crate::events::SessionState;
 
 use super::ctx::{Abort, Ctx, Step, fail};
 use super::{
-    auto_roll, chat, crafting, dailies, dialogue, eden, fishing, fishing_shop, items, limbo, memory_match, merchant,
-    paths, quest_board, redeem, relaunch, roulette, storage_upgrade, storage_view, ui, workshop,
+    auto_roll, chat, crafting, dailies, dialogue, eden, fischl, fishing, fishing_shop, items, limbo, memory_match,
+    merchant, paths, quest_board, redeem, relaunch, roulette, storage_upgrade, storage_view, ui, workshop,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -44,6 +44,8 @@ pub enum TaskKind {
     QuestBoard,
     /// Walk to Captain Flarg and buy what's on today's list (see `automation::fishing_shop`).
     FishingShop,
+    /// Walk to Fischl and buy what's on the list (see `automation::fischl`).
+    Fischl,
     /// Buy Aura Storage upgrades with Coins (see `automation::storage_upgrade`).
     StorageUpgrade,
     Resonance {
@@ -162,6 +164,7 @@ impl TaskKind {
             | TaskKind::SeasonPass
             | TaskKind::QuestBoard
             | TaskKind::FishingShop
+            | TaskKind::Fischl
             | TaskKind::StorageUpgrade
             | TaskKind::Delivery { .. }
             | TaskKind::DailyQuest { .. }
@@ -201,6 +204,7 @@ impl TaskKind {
                 | TaskKind::SeasonPass
                 | TaskKind::QuestBoard
                 | TaskKind::FishingShop
+                | TaskKind::Fischl
                 | TaskKind::StorageUpgrade
                 | TaskKind::Delivery { .. }
                 | TaskKind::DailyQuest { .. }
@@ -231,6 +235,7 @@ impl TaskKind {
             TaskKind::DailyReward => "Claim daily login reward".into(),
             TaskKind::QuestBoard => "Quest board".into(),
             TaskKind::FishingShop => "Buy from Captain Flarg".into(),
+            TaskKind::Fischl => "Buy from Fischl".into(),
             TaskKind::StorageUpgrade => "Buy storage upgrades".into(),
             TaskKind::Resonance { biome } if biome.is_empty() => "Offer at the Grail".into(),
             TaskKind::Resonance { biome } => format!("Offer at the Grail ({biome})"),
@@ -310,6 +315,7 @@ impl TaskKind {
             TaskKind::MerchantVisit { .. }
                 | TaskKind::QuestBoard
                 | TaskKind::FishingShop
+                | TaskKind::Fischl
                 | TaskKind::Resonance { .. }
                 | TaskKind::Delivery { .. }
                 | TaskKind::DailyQuest { .. }
@@ -333,6 +339,7 @@ impl TaskKind {
                 | TaskKind::LimboEnter
                 | TaskKind::QuestBoard
                 | TaskKind::FishingShop
+                | TaskKind::Fischl
                 | TaskKind::Resonance { .. }
                 | TaskKind::Delivery { .. }
                 | TaskKind::DailyQuest { .. }
@@ -424,6 +431,7 @@ pub fn run(ctx: &mut Ctx, kind: &TaskKind) -> Step {
         allow_failure(fishing::clear_screen(ctx))?;
         allow_failure(ui::close_left_menu(ctx))?;
         allow_failure(roulette::close_leftover(ctx))?;
+        allow_failure(fischl::close_leftover(ctx))?;
         allow_failure(chat::restore(ctx))?;
     }
     let result = run_kind(ctx, kind);
@@ -456,6 +464,7 @@ fn run_kind(ctx: &mut Ctx, kind: &TaskKind) -> Step {
         TaskKind::DailyReward => dailies::claim_daily_reward(ctx),
         TaskKind::QuestBoard => quest_board::run(ctx),
         TaskKind::FishingShop => fishing_shop::visit(ctx),
+        TaskKind::Fischl => fischl::visit(ctx),
         TaskKind::StorageUpgrade => storage_upgrade::visit(ctx),
         TaskKind::CloseQuestBoard => {
             ctx.require_in_game()?;
@@ -533,6 +542,7 @@ mod tests {
                     TaskKind::QuestBoard,
                     TaskKind::MemoryMatch,
                     TaskKind::Roulette,
+                    TaskKind::Fischl,
                     TaskKind::StorageUpgrade,
                 ],
             ),

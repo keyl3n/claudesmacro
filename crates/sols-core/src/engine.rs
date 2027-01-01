@@ -28,8 +28,8 @@ use crate::automation::clip::{Clips, Next};
 use crate::automation::fishing::{self, FishingState};
 use crate::automation::tasks::{self, QueuedTask, TaskKind, TaskUpdate};
 use crate::automation::{
-    Abort, Control, Ctx, RunState, auto_roll, chat, crafting, eden, fishing_shop, memory_match, merchant, merchant_ocr,
-    quest_board, roll_question, schedule, ui,
+    Abort, Control, Ctx, RunState, auto_roll, chat, crafting, eden, fischl, fishing_shop, memory_match, merchant,
+    merchant_ocr, quest_board, roll_question, schedule, ui,
 };
 use crate::config::calibration::{self, CalKind, Fit, Rect};
 use crate::config::{Config, IdleActivity, MerchantSource as CfgMerchantSource, Ping, settings};
@@ -136,6 +136,8 @@ pub struct SharedState {
     pub fishing_shop_open: bool,
     /// The same for the Christmas Roulette's window.
     pub roulette_open: bool,
+    /// And for Fischl's shop.
+    pub fischl_shop_open: bool,
     /// The biome before the one that's about to start.
     pub ended_biome: Option<String>,
     /// The last biome that the macro did something for, and when it started (see `missed_biome`).
@@ -195,6 +197,7 @@ impl SharedState {
         self.merchant_window_open = false;
         self.fishing_shop_open = false;
         self.roulette_open = false;
+        self.fischl_shop_open = false;
         self.fishing_shop_stuck = false;
         self.storage_upgrade_stuck = false;
     }
@@ -1841,6 +1844,8 @@ const DAILY_REWARD_AFTER_JOIN: Duration = Duration::from_secs(20);
 /// When a trip to the Fishing Shop didn't get everything on today's list, the next one is this long
 /// after it.
 const FISHING_SHOP_RETRY: Duration = Duration::from_secs(60 * 60);
+/// The same for Fischl, in case a visit ends without her knowing (something stopped it).
+const FISCHL_RETRY: Duration = Duration::from_secs(20 * 60);
 /// The same for the Memory Match, when a walk to it didn't end in a game.
 const MEMORY_MATCH_RETRY: Duration = Duration::from_secs(30 * 60);
 /// When it ended in the middle of one.
@@ -1870,6 +1875,7 @@ impl Scheduler {
         self.due.insert("quest_board".into(), now + Duration::from_secs(180));
         self.due.insert("auto_roll".into(), now + Duration::from_secs(10));
         self.due.insert("fishing_shop".into(), now + Duration::from_secs(300));
+        self.due.insert("fischl".into(), now + Duration::from_secs(315));
         self.due.insert("roulette".into(), now + Duration::from_secs(330));
         self.daily_reward_checks.push(now + DAILY_REWARD_AFTER_JOIN);
         for i in 0..cfg.items.interval_rules.len() {
@@ -1966,6 +1972,15 @@ impl Scheduler {
                 out.push(TaskKind::FishingShop);
             }
         }
+        // She keeps the time of the next visit herself.
+        let fischl_due = self.due.entry("fischl".into()).or_insert(now + Duration::from_secs(5));
+        if now >= *fischl_due {
+            let go = fischl::due_now(&cfg.fischl);
+            *fischl_due = now + if go { FISCHL_RETRY } else { Duration::from_secs(60) };
+            if go {
+                out.push(TaskKind::Fischl);
+            }
+        }
         // Twice a day, by a time that's kept across restarts.
         let match_due = self.due.entry("memory_match".into()).or_insert(now + Duration::from_secs(5));
         if now >= *match_due {
@@ -2028,6 +2043,7 @@ impl Scheduler {
             }
             TaskKind::QuestBoard => "quest_board".into(),
             TaskKind::FishingShop => "fishing_shop".into(),
+            TaskKind::Fischl => "fischl".into(),
             TaskKind::StorageUpgrade => "storage_upgrade".into(),
             TaskKind::MemoryMatch => "memory_match".into(),
             TaskKind::Roulette => "roulette".into(),
@@ -2477,13 +2493,15 @@ mod tests {
             merchant_window_open: true,
             fishing_shop_open: true,
             roulette_open: true,
+            fischl_shop_open: true,
             fishing_shop_stuck: true,
             storage_upgrade_stuck: true,
             ..Default::default()
         };
         st.left_server();
         assert!(!st.in_limbo && !st.quest_board_open && !st.merchant_window_open && !st.fishing_shop_open);
-        assert!(!st.roulette_open && !st.fishing_shop_stuck && !st.storage_upgrade_stuck);
+        assert!(!st.roulette_open && !st.fischl_shop_open);
+        assert!(!st.fishing_shop_stuck && !st.storage_upgrade_stuck);
         let mut fishing = FishingState::default();
         (fishing.casts_since_sell, fishing.ready) = (7, true);
         fishing.moved_away();
@@ -2530,6 +2548,7 @@ mod tests {
             TaskKind::Dailies,
             TaskKind::QuestBoard,
             TaskKind::FishingShop,
+            TaskKind::Fischl,
             TaskKind::MemoryMatch,
             TaskKind::Roulette,
             TaskKind::CraftDue { jobs: vec![("Rage Potion".into(), 0)] },

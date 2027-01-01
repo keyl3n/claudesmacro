@@ -135,6 +135,13 @@ pub const KEYS: &[CalKey] = &[
     p!("memory_match_cancel_button", "Start window: close button (X)", "Memory Match"),
     r!("memory_match_board_region", "The board (its whole frame, with the 20 cards)", "Memory Match"),
     p!("memory_match_close_button", "Close button under the finished board", "Memory Match"),
+    // Fischl
+    r!("fischl_title_region", "Window title \"Daily Shop\" (OCR)", "Fischl"),
+    r!("fischl_cards_region", "The three cards (all of them together)", "Fischl"),
+    r!("fischl_next_region", "Arrow on the right, to the next page", "Fischl"),
+    r!("fischl_previous_region", "Arrow on the left, to the page before", "Fischl"),
+    p!("fischl_close_button", "Close button (X)", "Fischl"),
+    r!("points_region", "Your Points, bottom left corner (only the number)", "Fischl"),
     // Christmas Roulette
     r!("roulette_title_region", "Window title \"Christmas Roulette\" (OCR)", "Christmas"),
     r!("roulette_roll_button", "Roll button", "Christmas"),
@@ -355,7 +362,13 @@ pub const PRESET_WINDOWED_1080: Preset = Preset {
         ("memory_match_cancel_button", &[1233, 448]),
         ("memory_match_board_region", &[604, 277, 712, 508]),
         ("memory_match_close_button", &[960, 814]),
-        // Measured in the game, version 5.148 (January 2027).
+        // Measured in the game, versions 5.148 and 5.149 (January 2027).
+        ("fischl_title_region", &[850, 331, 220, 30]),
+        ("fischl_cards_region", &[593, 365, 733, 365]),
+        ("fischl_next_region", &[1375, 530, 32, 36]),
+        ("fischl_previous_region", &[513, 530, 32, 36]),
+        ("fischl_close_button", &[1315, 344]),
+        ("points_region", &[42, 967, 150, 26]),
         ("roulette_title_region", &[840, 687, 240, 30]),
         ("roulette_roll_button", &[851, 777, 218, 43]),
         ("roulette_close_button", &[1163, 700]),
@@ -446,7 +459,13 @@ pub const PRESET_FULLSCREEN_1080: Preset = Preset {
         // Measured in the game, version 5.149 (January 2027).
         ("npc_dialogue_box", &[960, 783]),
         ("npc_dialogue_options_region", &[514, 910, 892, 51]),
+        ("fischl_title_region", &[846, 333, 228, 31]),
+        ("fischl_cards_region", &[580, 367, 758, 379]),
+        ("fischl_next_region", &[1391, 537, 33, 38]),
+        ("fischl_previous_region", &[496, 537, 33, 38]),
+        ("fischl_close_button", &[1327, 346]),
         ("coins_region", &[42, 1041, 150, 26]),
+        ("points_region", &[42, 1004, 150, 26]),
         ("roulette_title_region", &[840, 714, 240, 30]),
         ("roulette_roll_button", &[851, 804, 218, 43]),
         ("roulette_close_button", &[1163, 728]),

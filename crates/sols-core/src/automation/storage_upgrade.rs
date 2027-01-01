@@ -163,8 +163,8 @@ fn buy_one(ctx: &mut Ctx, cfg: &StorageUpgradeConfig, report: &mut Report) -> St
     let mut seen = Proof::Nothing;
     while seen != Proof::Bought && Instant::now() < end {
         ctx.sleep_ms(300)?;
-        let left = look(ctx, COINS)?;
-        seen = proof(price, have, look(ctx, BUTTON)?, left);
+        let left = look(ctx, COINS, Ink::Gold)?;
+        seen = proof(price, have, look(ctx, BUTTON, Ink::Gold)?, left);
         if seen != Proof::Nothing {
             report.left = left;
         }
@@ -218,18 +218,23 @@ pub(super) fn your_coins(ctx: &mut Ctx) -> Step<Option<u64>> {
 }
 
 /// The number in a calibrated area right now.
-fn look(ctx: &mut Ctx, key: &str) -> Step<Option<u64>> {
+fn look(ctx: &mut Ctx, key: &str, color: Ink) -> Step<Option<u64>> {
     let r = ctx.region(key)?;
     let Some(f) = ctx.grab(r) else { return fail("screen capture failed") };
-    Ok(game_digits::read_number(&f, Ink::Gold))
+    Ok(game_digits::read_number(&f, color))
+}
+
+/// A number of Coins in a calibrated area.
+fn read(ctx: &mut Ctx, key: &str) -> Step<Option<u64>> {
+    read_number(ctx, key, Ink::Gold)
 }
 
 /// The number in a calibrated area, once two looks in a row agree on it: it may still be changing, or the
 /// window fading in.
-fn read(ctx: &mut Ctx, key: &str) -> Step<Option<u64>> {
+pub(super) fn read_number(ctx: &mut Ctx, key: &str, color: Ink) -> Step<Option<u64>> {
     let mut last = None;
     for _ in 0..10 {
-        let now = look(ctx, key)?;
+        let now = look(ctx, key, color)?;
         if now.is_some() && now == last {
             return Ok(now);
         }

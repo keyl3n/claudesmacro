@@ -13,6 +13,7 @@ pub mod ctx;
 pub mod dailies;
 pub mod dialogue;
 pub mod eden;
+pub mod fischl;
 pub mod fishing;
 pub mod fishing_shop;
 pub mod fishing_vision;

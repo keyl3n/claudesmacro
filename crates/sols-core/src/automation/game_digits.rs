@@ -10,8 +10,8 @@ use crate::platform::capture::Frame;
 
 /// The digits as the game draws them, from the top row to the bottom one. Strokes that digits share are in
 /// the same place in all of them, so two digits only differ where it matters. The 5 of the coin counter
-/// has its middle bar a little lower than the one in the shop.
-const DIGITS: [(char, &str); 11] = [
+/// has its middle bar a little lower than the one in the shop, and so does the 3 on Fischl's price buttons.
+const DIGITS: [(char, &str); 12] = [
     (
         '0',
         ".###########. ####.....#### ####.....#### ####.....#### ####.....#### ####.....#### \
@@ -33,6 +33,12 @@ const DIGITS: [(char, &str); 11] = [
         '3',
         ".###########. ####.....#### ####.....#### ####.....#### .........#### .........#### \
          .....#######. .........#### .........#### ####.....#### ####.....#### ####.....#### \
+         ####.....#### .###########.",
+    ),
+    (
+        '3',
+        ".###########. ####.....#### ####.....#### ####.....#### .........#### .........#### \
+         .........#### .....######## .........#### .........#### ####.....#### ####.....#### \
          ####.....#### .###########.",
     ),
     (
@@ -265,6 +271,8 @@ const MIN_INK: i32 = 60;
 pub enum Ink {
     /// Fish Points
     Blue,
+    /// Points
+    Purple,
     /// Coins
     Gold,
     /// The names of tabs: white, or pale violet on the open one.
@@ -274,9 +282,11 @@ pub enum Ink {
 impl Ink {
     /// How much more of this color a pixel has than the background.
     fn of(self, pixel: [u8; 3], background: [u8; 3]) -> i32 {
-        let ([r, _, b], [back_r, _, back_b]) = (pixel.map(i32::from), background.map(i32::from));
+        let ([r, g, b], [back_r, back_g, back_b]) = (pixel.map(i32::from), background.map(i32::from));
         match self {
             Ink::Blue => (b - r) - (back_b - back_r).max(0),
+            // Between violet and purple. Only the green stays away from the blue in both.
+            Ink::Purple => (b - g) - (back_b - back_g).max(0),
             // From pale yellow at the top to orange at the bottom, and paler in some biomes: only the red
             // stays the same. Having less blue tells it from something white.
             Ink::Gold => (r - back_r).min(4 * (r - b)),
@@ -364,6 +374,33 @@ pub fn read_number(frame: &Frame, color: Ink) -> Option<u64> {
     let alone = groups.iter().enumerate().all(|(j, g)| j == i || !g.iter().any(near));
     // One digit alone could be anything, such as the edge of a box taken for a 1.
     (alone && n >= 10).then_some(n)
+}
+
+/// The number in front of a word, such as "18750 Coins" on a button. The word has to be there: without it, the
+/// rest of the number could be missing too.
+pub fn read_price(frame: &Frame, color: Ink) -> Option<u64> {
+    let (w, h) = (frame.width(), frame.height());
+    let background = frame.median_rgb();
+    let ink = |x: i32, y: i32| frame.local(x, y).map_or(0, |p| color.of(p, background));
+    let full = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| ink(x, y)).max()?;
+    if full < MIN_INK {
+        return None;
+    }
+    let coverage = |x: i32, y: i32| (ink(x, y) as f32 / full as f32 * 2.0 - 0.5).clamp(0.0, 1.0);
+    // The digits and the word's capital. Everything else is lower: small letters and the corners of the button.
+    let mut tall = shapes(w, h, |x, y| ink(x, y) * 2 >= full);
+    let height = tall.iter().map(|s| s.h).max()?;
+    tall.retain(|s| s.h * 20 >= height * 17 && !s.is_wide());
+    tall.sort_by_key(|s| s.x);
+    let templates = templates();
+    let digits: Vec<(Shape, char)> = tall.iter().map_while(|s| Some((*s, digit(&templates, s, &coverage)?))).collect();
+    let (first, last, word) = (digits.first()?.0, digits.last()?.0, tall.get(digits.len())?);
+    let apart = digits.windows(2).all(|d| {
+        let gap = d[1].0.x - (d[0].0.x + d[0].0.w);
+        (0..word.x - (last.x + last.w)).contains(&gap)
+    });
+    let number: String = digits.iter().map(|d| d.1).collect();
+    (first.x > 0 && apart && !number.starts_with('0')).then(|| number.parse().ok())?
 }
 
 /// The two numbers in small text such as "Regular [ 531 / 537 ]", which may have other text around it.

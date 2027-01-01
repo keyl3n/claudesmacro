@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 pub use calibration::Calibration;
 
 use crate::automation::schedule;
-use crate::data::{biomes, daily_quests, fishing_shop, merchants, quests};
+use crate::data::{biomes, daily_quests, fischl, fishing_shop, merchants, quests};
 use crate::platform::keys::{self, KeyCombo};
 use crate::util::{Saved, load_saved};
 
@@ -797,6 +797,114 @@ impl Default for ScheduleConfig {
     }
 }
 
+/// What to pay with at Fischl's, who takes Coins as well as Points.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PayWith {
+    /// The better deal, by [`FischlConfig::coins_per_point`]. The other one if there isn't enough for that.
+    #[default]
+    Cheaper,
+    Coins,
+    Points,
+    /// Points only if there aren't enough Coins.
+    CoinsFirst,
+    /// Coins only if there aren't enough Points.
+    PointsFirst,
+}
+
+impl PayWith {
+    pub const ALL: [Self; 5] = [Self::Cheaper, Self::Coins, Self::Points, Self::CoinsFirst, Self::PointsFirst];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cheaper => "The better deal",
+            Self::Coins => "Only Coins",
+            Self::Points => "Only Points",
+            Self::CoinsFirst => "Coins, or else Points",
+            Self::PointsFirst => "Points, or else Coins",
+        }
+    }
+}
+
+/// Whether to buy one of Fischl's items.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct FischlRule {
+    pub buy: bool,
+    pub pay_with: PayWith,
+}
+
+/// Buying from Fischl once a day (see `automation::fischl`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct FischlConfig {
+    pub enabled: bool,
+    /// How many Coins a Point is worth to you, for [`PayWith::Cheaper`].
+    pub coins_per_point: u64,
+    /// Never go below these.
+    pub keep_coins: u64,
+    pub keep_points: u64,
+    /// Post what was bought to the webhook.
+    pub webhook_summary: bool,
+    /// Attach a screenshot of the shop to that message.
+    pub screenshot: bool,
+    /// Item -> rule (everything she can have).
+    pub items: BTreeMap<String, FischlRule>,
+    /// Everything she can have, the most important first: what to buy first.
+    pub order: Vec<String>,
+}
+
+impl Default for FischlConfig {
+    fn default() -> Self {
+        let mut c = Self {
+            enabled: false,
+            coins_per_point: 250,
+            keep_coins: 0,
+            keep_points: 0,
+            webhook_summary: true,
+            screenshot: false,
+            items: BTreeMap::new(),
+            order: Vec::new(),
+        };
+        c.normalize();
+        c
+    }
+}
+
+impl FischlConfig {
+    /// One rule and one place in the order per item she can have (and nothing else).
+    fn normalize(&mut self) {
+        self.items.retain(|name, _| fischl::lookup(name).is_some());
+        for i in fischl::ITEMS {
+            self.items.entry(i.name.to_string()).or_default();
+        }
+        // Like the merchants': until the user changes it, the most expensive ones come first.
+        let mut by_price: Vec<&fischl::FischlItem> = fischl::ITEMS.iter().collect();
+        by_price.sort_by_key(|i| std::cmp::Reverse(i.coins));
+        let chosen = self.order.iter().filter_map(|n| fischl::lookup(n.trim()));
+        let mut names: Vec<&str> = Vec::new();
+        for i in chosen.chain(by_price) {
+            if !names.contains(&i.name) {
+                names.push(i.name);
+            }
+        }
+        self.order = names.into_iter().map(String::from).collect();
+    }
+
+    /// The rule for an item that's ticked.
+    pub fn rule(&self, item: &str) -> Option<FischlRule> {
+        self.items.get(item).copied().filter(|r| r.buy)
+    }
+
+    /// The ticked items, the most important first.
+    pub fn wanted(&self) -> Vec<&str> {
+        self.order.iter().map(String::as_str).filter(|i| self.rule(i).is_some()).collect()
+    }
+
+    pub fn wants_to_buy(&self) -> bool {
+        self.items.values().any(|r| r.buy)
+    }
+}
+
 /// What to buy of one item at Captain Flarg's Fishing Shop.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
@@ -1204,6 +1312,7 @@ pub const PATH_SLOTS: &[(&str, &str)] = &[
     ("obby", "Spawn -> through the obby to the finish (daily quest)"),
     ("memory_match", "Spawn -> Memory Match stand"),
     ("christmas_roulette", "Spawn -> Christmas Roulette"),
+    ("fischl", "Spawn -> Fischl"),
     ("eden", "Limbo: where you arrive -> Eden"),
 ];
 
@@ -1276,6 +1385,7 @@ pub struct Config {
     pub grail: GrailConfig,
     pub memory_match: MemoryMatchConfig,
     pub roulette: RouletteConfig,
+    pub fischl: FischlConfig,
     pub crafting: CraftingConfig,
     pub workshop: WorkshopConfig,
     pub schedule: ScheduleConfig,
@@ -1357,6 +1467,7 @@ impl Config {
             self.merchants.repeat_after_s = s;
         }
         self.merchants.auto_buy.normalize();
+        self.fischl.normalize();
         if let Some(n) = self.fishing.legacy_sells_per_visit.take().filter(|n| *n != 15) {
             self.fishing.sell_all_rounds = n;
         }
@@ -1570,6 +1681,23 @@ mod tests {
         assert!(!ab.order.contains_key("Nobody"));
         assert_eq!(ab.wanted("Mari"), ["Gear B", "Lucky Potion", "Void Coin"]);
         assert!(ab.wanted("Rin").is_empty() && ab.wanted("Nobody").is_empty());
+    }
+
+    #[test]
+    fn fischl_has_one_rule_and_place_per_item() {
+        let json = r#"{"fischl":{"order":["Rage Potion","Gone Potion","Rage Potion"],"items":{
+            "Rage Potion":{"buy":true,"pay_with":"Points"},"Mixed Potion":{"buy":true},"Gone Potion":{"buy":true}}}}"#;
+        let mut cfg: Config = serde_json::from_str(json).unwrap();
+        cfg.normalize();
+        let f = &cfg.fischl;
+        assert_eq!((f.items.len(), f.order.len()), (fischl::ITEMS.len(), fischl::ITEMS.len()));
+        // The user's own order first, then the most expensive ones.
+        assert_eq!(f.order[..3], ["Rage Potion", "Pump King's Blood", "Oblivion Potion"]);
+        assert_eq!(f.wanted(), ["Rage Potion", "Mixed Potion"]);
+        assert_eq!(f.rule("Rage Potion").map(|r| r.pay_with), Some(PayWith::Points));
+        assert_eq!(f.rule("Mixed Potion").map(|r| r.pay_with), Some(PayWith::Cheaper));
+        assert!(f.rule("Lucky Potion").is_none() && f.rule("Gone Potion").is_none());
+        assert!(f.wants_to_buy() && !FischlConfig::default().wants_to_buy());
     }
 
     #[test]
