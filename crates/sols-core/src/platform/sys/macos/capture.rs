@@ -1,15 +1,22 @@
-//! Screen capture with `CGWindowListCreateImage` (global display points).
+//! Screen capture, in global display points: one pixel per point, so a capture lines up with the window and
+//! cursor coordinates on Retina displays too. Needs the Screen Recording permission.
 //!
-//! The image is asked for at nominal resolution, one pixel per point, so a capture lines up with
-//! the window and cursor coordinates on Retina displays too. Needs the Screen Recording
-//! permission; without it macOS returns the desktop picture with no windows on it.
+//! `CGWindowListCreateImage` is fast and there on every macOS so far, but Apple deprecated it in macOS 14 and took it
+//! out of the SDK for macOS 15. It's looked up while the program runs, so a macOS without it can still start the macro.
+//! ScreenCaptureKit takes its place then.
 
+use std::ffi::c_void;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use block2::RcBlock;
 use core_graphics::display::{
-    CGDisplay, CGPoint, CGRect, CGSize, kCGNullWindowID, kCGWindowImageNominalResolution,
-    kCGWindowListOptionOnScreenOnly,
+    CGPoint, CGRect, CGSize, kCGNullWindowID, kCGWindowImageNominalResolution, kCGWindowListOptionOnScreenOnly,
 };
-use core_graphics::image::CGImage;
-use foreign_types::ForeignType;
+use core_graphics::image::{CGImage, CGImageRef};
+use foreign_types::{ForeignType, ForeignTypeRef};
+use objc2::runtime::{AnyClass, AnyObject};
+use objc2::{msg_send, sel};
 
 use crate::config::calibration::Rect;
 use crate::platform::capture::Frame;
@@ -61,7 +68,7 @@ pub(super) fn to_bgra(
     Some(bgra)
 }
 
-fn image_to_frame(image: &CGImage, r: Rect) -> Option<Frame> {
+fn image_to_frame(image: &CGImageRef, r: Rect) -> Option<Frame> {
     if image.bits_per_pixel() != 32 {
         return None;
     }
@@ -72,21 +79,81 @@ fn image_to_frame(image: &CGImage, r: Rect) -> Option<Frame> {
     Some(Frame { rect: r, bgra })
 }
 
+type WindowListCreateImage = unsafe extern "C" fn(CGRect, u32, u32, u32) -> core_graphics::sys::CGImageRef;
+
+fn grab_window_list(r: Rect) -> Option<Frame> {
+    static CREATE: OnceLock<Option<WindowListCreateImage>> = OnceLock::new();
+    let create = (*CREATE.get_or_init(|| unsafe {
+        let function = libc::dlsym(libc::RTLD_DEFAULT, c"CGWindowListCreateImage".as_ptr());
+        (!function.is_null()).then(|| std::mem::transmute::<*mut c_void, WindowListCreateImage>(function))
+    }))?;
+    let bounds = CGRect::new(&CGPoint::new(r.x as f64, r.y as f64), &CGSize::new(r.w as f64, r.h as f64));
+    let image = unsafe {
+        let image = create(bounds, kCGWindowListOptionOnScreenOnly, kCGNullWindowID, kCGWindowImageNominalResolution);
+        (!image.is_null()).then(|| CGImage::from_ptr(image))?
+    };
+    image_to_frame(&image, r)
+}
+
+/// ScreenCaptureKit's class for single pictures, if it can take one of a rectangle (from macOS 15.2 on).
+fn screenshot_manager() -> Option<&'static AnyClass> {
+    static LOADED: OnceLock<Option<&'static AnyClass>> = OnceLock::new();
+    *LOADED.get_or_init(|| {
+        // Not linked, because a macOS older than 12.3 doesn't have it.
+        let framework = c"/System/Library/Frameworks/ScreenCaptureKit.framework/ScreenCaptureKit";
+        unsafe { libc::dlopen(framework.as_ptr(), libc::RTLD_LAZY) };
+        AnyClass::get(c"SCScreenshotManager")
+            .filter(|c| c.class_method(sel!(captureImageInRect:completionHandler:)).is_some())
+    })
+}
+
+fn grab_screen_capture_kit(r: Rect) -> Option<Frame> {
+    use objc2_core_foundation as cf;
+    let manager = screenshot_manager()?;
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    // Called on another thread. The image is only lent to it.
+    let done = RcBlock::new(move |image: *mut c_void, _error: *mut AnyObject| {
+        let frame = (!image.is_null()).then(|| image_to_frame(unsafe { CGImageRef::from_ptr(image.cast()) }, r));
+        let _ = tx.send(frame.flatten());
+    });
+    let bounds = cf::CGRect::new(cf::CGPoint::new(r.x as f64, r.y as f64), cf::CGSize::new(r.w as f64, r.h as f64));
+    objc2::rc::autoreleasepool(|_| {
+        let _: () = unsafe { msg_send![manager, captureImageInRect: bounds, completionHandler: &*done] };
+    });
+    rx.recv_timeout(Duration::from_secs(2)).ok().flatten()
+}
+
 /// Grab a screen rectangle.
 pub fn grab(r: Rect) -> Option<Frame> {
-    let bounds = CGRect::new(&CGPoint::new(r.x as f64, r.y as f64), &CGSize::new(r.w as f64, r.h as f64));
-    let image = CGDisplay::screenshot(
-        bounds,
-        kCGWindowListOptionOnScreenOnly,
-        kCGNullWindowID,
-        kCGWindowImageNominalResolution,
-    )?;
-    image_to_frame(&image, r)
+    if r.w <= 0 || r.h <= 0 {
+        return None;
+    }
+    grab_window_list(r).or_else(|| grab_screen_capture_kit(r))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Both ways have to show the same part of the screen.
+    #[test]
+    #[ignore = "needs macOS 15.2 or newer, a screen and the Screen Recording permission"]
+    fn both_ways_show_the_same() {
+        let r = Rect::new(0, 0, 400, 300);
+        let timed = |f: fn(Rect) -> Option<Frame>| {
+            f(r).expect("a picture");
+            let start = std::time::Instant::now();
+            let frame = (0..10).map(|_| f(r)).next_back().flatten().expect("a picture");
+            (frame, start.elapsed() / 10)
+        };
+        let ((old, old_time), (new, new_time)) = (timed(grab_window_list), timed(grab_screen_capture_kit));
+        let differences = old.bgra.iter().zip(&new.bgra).map(|(a, b)| u64::from(a.abs_diff(*b)));
+        let average = differences.sum::<u64>() as f64 / old.bgra.len() as f64;
+        let colors = new.bgra.chunks_exact(4).collect::<std::collections::HashSet<_>>().len();
+        eprintln!("old {old_time:?}, new {new_time:?}, average difference {average:.2}, {colors} colors");
+        assert_eq!(old.bgra.len(), new.bgra.len());
+        assert!(average < 5.0 && colors > 1);
+    }
 
     #[test]
     fn converts_pixel_layouts() {
