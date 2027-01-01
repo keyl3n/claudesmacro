@@ -98,6 +98,8 @@ The compiler points out `priority()`, `label()` and `run_kind()`. It doesn't poi
 - `enters_game` and `again_when_cut_off` in `tasks.rs`: `matches!` lists as well
 - Interval tasks: `Scheduler::start`, `due_tasks` and `retry_soon` in `engine.rs`
 - The task order in `README.md`, which a test compares with `priority()`
+- The tutorial: the places the task needs in `FEATURES` and its walk in `walks_in_use` (`tutorial/checks.rs`). A test checks
+  that the windowed preset has all of those places
 - Run now: `run_now_actions` (`tabs/status.rs`), and `RUN_ACTIONS` with `run_action` (`discord/bot/commands.rs`)
 
 ### Settings (`config/`)
