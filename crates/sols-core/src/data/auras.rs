@@ -4,7 +4,7 @@
 //! `Category:Auras`, `{{Aura Infobox}}` fields; December 2026). `data/auras.json` overrides it. That
 //! file is written by [`apply_changes`]: on the first startup with a [`fetch_from_wiki`] download
 //! (only [safe changes](AuraChange::is_safe)), and after the user reviewed a later download. Auras
-//! it doesn't have are taken from the bundled copy, so it doesn't hide the ones an update adds.
+//! and rarities it doesn't have are taken from the bundled copy, so it doesn't hide what an update adds.
 //!
 //! The game's RPC uses internal ids such as `AbyssalHunter`, `Virtual_Ultimate`, `veylune` or
 //! `:Flushed:_Pumpkinity`; lookups compare lowercase alphanumerics only, so these all match their
@@ -63,10 +63,13 @@ impl AuraDb {
         Ok(Self { by_key })
     }
 
-    /// Add the auras of `other` that this one doesn't have.
+    /// Add the auras of `other` that this one doesn't have, and the rarities of those it has without any.
     fn add_missing(&mut self, other: AuraDb) {
         for (key, info) in other.by_key {
-            self.by_key.entry(key).or_insert(info);
+            let known = self.by_key.entry(key).or_insert_with(|| info.clone());
+            if !known.entry.has_rarity() {
+                known.entry = info.entry;
+            }
         }
     }
 
@@ -364,10 +367,14 @@ mod tests {
 
     #[test]
     fn saved_data_gets_new_bundled_auras() {
-        let mut db = AuraDb::from_json(r#"{"abyssal hunter": {"rarity": 5}}"#).unwrap();
+        // Older versions saved auras of past events without their rarity.
+        let saved = r#"{"abyssal hunter": {"rarity": 5}, "Gaze": {"rarity": null}, "Unheard Of": {"rarity": null}}"#;
+        let mut db = AuraDb::from_json(saved).unwrap();
         db.add_missing(AuraDb::from_json(BUNDLED).unwrap());
-        assert_eq!(db.len(), AuraDb::from_json(BUNDLED).unwrap().len());
+        assert_eq!(db.len(), AuraDb::from_json(BUNDLED).unwrap().len() + 1);
         assert_eq!(db.lookup("AbyssalHunter").unwrap().entry.rarity, Some(5));
+        assert_eq!(db.lookup("Gaze").unwrap().entry.native_rarity, Some(977_000_000));
+        assert!(!db.lookup("Unheard Of").unwrap().entry.has_rarity());
         assert!(db.lookup("Entropy").is_some());
     }
 
