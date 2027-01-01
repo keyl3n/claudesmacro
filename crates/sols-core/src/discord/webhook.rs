@@ -145,12 +145,44 @@ fn deliver(client: &Client, msg: &OutgoingMessage) -> Result<(), String> {
                     std::thread::sleep(backoff(attempt));
                     continue;
                 }
-                return Err(format!("network error: {e}"));
+                return Err(format!("network error: {}", network_error(e)));
             }
         }
     }
 }
 
+/// Why a request failed, without its address: a webhook's is a secret, and this ends up in the log.
+pub fn network_error(e: reqwest::Error) -> String {
+    let e = e.without_url();
+    let mut text = e.to_string();
+    let mut source = std::error::Error::source(&e);
+    while let Some(s) = source {
+        let s_text = s.to_string();
+        if !text.contains(&s_text) {
+            text = format!("{text}: {s_text}");
+        }
+        source = s.source();
+    }
+    text
+}
+
 fn backoff(attempt: u32) -> Duration {
     Duration::from_secs_f64((0.5 * 2f64.powi(attempt as i32)).min(8.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_dont_show_the_webhooks_address() {
+        // Nothing listens there.
+        let e = http_client().post("http://127.0.0.1:1/api/webhooks/123/SECRET?wait=true").send().unwrap_err();
+        assert!(e.to_string().contains("SECRET"));
+        let text = network_error(e);
+        assert!(!text.contains("SECRET") && !text.contains("webhooks"), "{text}");
+        // It still says why.
+        assert!(text.contains(": "), "{text}");
+        println!("{text}");
+    }
 }
