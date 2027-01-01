@@ -10,7 +10,7 @@
 //! - **discord-bot**: optional slash-command remote control (see [`crate::discord::bot`]).
 //! - plus the webhook, OCR and listener threads.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -168,6 +168,8 @@ pub struct SharedState {
     pub lost: Option<Lost>,
     pub relaunch_failed: Option<watchdog::Failed>,
     pub macro_unequip_at: Option<Instant>,
+    /// What was already said about walks with another aura than they were recorded with.
+    pub aura_mismatches: HashSet<String>,
     /// Bumped whenever the engine itself changes the config (calibration picks, presets).
     pub config_rev: u64,
     pub ocr_ok: Option<Result<(), String>>,

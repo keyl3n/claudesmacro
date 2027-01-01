@@ -101,7 +101,9 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
     let mut delete = None;
     for name in &saved {
         ui.horizontal(|ui| {
-            let info = paths::load(name).map(|p| {
+            let path = paths::load(name);
+            let with_aura = path.as_ref().is_some_and(|p| p.recorded_aura.as_deref().is_some_and(|a| a != paths::NO_AURA));
+            let info = path.map(|p| {
                 let aura = match p.recorded_aura.as_deref() {
                     Some(paths::NO_AURA) => ", no aura".to_string(),
                     Some(a) => format!(", aura \"{a}\""),
@@ -110,6 +112,18 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
                 format!("{} events, {:.1}s, {}{aura}", p.events.len(), p.duration_s(), p.created)
             });
             ui.label(format!("{name}  ({})", info.unwrap_or_default()));
+            if with_aura
+                && ui
+                    .small_button("Works without an aura")
+                    .on_hover_text(
+                        "The macro unequips your aura before a walk. Press this if the walk arrives anyway, and the log \
+                         stops mentioning the aura it was recorded with.",
+                    )
+                    .clicked()
+                && let Err(e) = paths::works_without_aura(name)
+            {
+                app.warnings = vec![format!("{e:#}")];
+            }
             let question = "It can't be brought back.";
             if ask_first(ui, &mut app.asking, &format!("path {name}"), "Delete", question) {
                 delete = Some(name.clone());
