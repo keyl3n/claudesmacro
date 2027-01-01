@@ -1,5 +1,5 @@
 use egui::Ui;
-use sols_core::automation::{TaskKind, redeem};
+use sols_core::automation::{TaskKind, quest_board, redeem};
 use sols_core::config::{
     AutoAddState, BiomeItems, CraftJob, IdleActivity, IntervalItemRule, ItemUse, WorkshopJob, WorkshopTab,
 };
@@ -622,6 +622,7 @@ pub fn quests(app: &mut App, ui: &mut Ui, st: &SharedState) {
     let top = tutorial::top(ui);
     section_title(ui, "Quest board");
     {
+        let no_jester = quest_board::jester_blocker(&app.draft.merchants, &app.engine.config().calibration);
         let q = &mut app.draft.quest_board;
         ui.horizontal(|ui| {
             ui.checkbox(&mut q.enabled, "Visit the quest board every");
@@ -643,7 +644,8 @@ pub fn quests(app: &mut App, ui: &mut Ui, st: &SharedState) {
             "Needs the 'quest_board' path and the Quest Board calibration, including its Close button (the board is \
              closed after every visit, and before the next reset if a visit was stopped halfway). Accepted quests are completed by normal play \
              (hunts, breakthroughs, meditation), by fishing, or by the Grail/NPC helpers when their paths exist. \
-             Only quest types set to Dismiss are dismissed. The game allows 3 quests at once, so once 3 are accepted \
+             \"Finding a person\" is finished by the next visit to Jester, and dismissed if the macro doesn't visit him. \
+             Of the others, only quest types set to Dismiss are dismissed. The game allows 3 quests at once, so once 3 are accepted \
              the rest stay on the board until a slot frees up. Quests that cannot be completed with your setup yet (or \
              whose tier is not allowed) are also left on the board for a later visit. Accepted quests that are still \
              not completed after 24 hours are dismissed.",
@@ -669,6 +671,11 @@ pub fn quests(app: &mut App, ui: &mut Ui, st: &SharedState) {
                 ui.end_row();
             }
         });
+        if let Some(why) = no_jester
+            && q.actions.get("find_jester") == Some(&QuestAction::Accept)
+        {
+            ui.weak(format!("\"Finding a person\" is dismissed for now: {why}."));
+        }
         if !st.active_quests.is_empty() {
             ui.label(format!(
                 "Accepted ({}/3): {}",

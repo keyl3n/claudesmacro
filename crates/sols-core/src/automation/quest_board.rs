@@ -7,7 +7,9 @@
 //! quest when it shows a Claim button, and after a visit that read every slot, tracked quests the
 //! board no longer shows as accepted (claimed or dismissed by hand) stop being tracked.
 
-use crate::config::calibration::Rect;
+use crate::config::MerchantConfig;
+use crate::config::calibration::{Calibration, Rect};
+use crate::data::game_text::fix_k;
 use crate::data::quests::{self, QuestAction, QuestHandler};
 use crate::engine::ActiveQuest;
 use crate::platform::fuzzy;
@@ -37,8 +39,10 @@ pub fn load_active() -> Vec<ActiveQuest> {
             q.accepted_at = now;
         }
         // Older versions saved the raw OCR text ("Hell Breol<through").
-        if let Some(c) = quests::canonical_name(&q.name) {
-            q.name = c.to_string();
+        q.name = resolve_name(&q.name);
+        let qt = quests::classify(&q.name);
+        if qt.id != quests::UNKNOWN.id {
+            q.type_id = qt.id.to_string();
         }
         if q.biome.is_none() {
             q.biome = quests::quest_biome(&q.name);
@@ -50,8 +54,45 @@ pub fn load_active() -> Vec<ActiveQuest> {
 /// The quest name from an OCR read: whitespace collapsed and snapped to the real quest name
 /// when the read is clearly one ("Hell Breol<through" -> "Hell Breakthrough").
 fn resolve_name(raw: &str) -> String {
-    let raw = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let raw = fix_k(raw).split_whitespace().collect::<Vec<_>>().join(" ");
     quests::canonical_name(&raw).map(str::to_string).unwrap_or(raw)
+}
+
+fn is_known(name: &str) -> bool {
+    quests::classify(name).id != quests::UNKNOWN.id
+}
+
+/// What a board slot shows.
+struct Slot {
+    name: String,
+    /// The OCR text the name was made from.
+    raw: String,
+    claim: ClaimState,
+    /// An unknown name that read the same twice. Otherwise something may lie over the title.
+    sure: bool,
+}
+
+/// Read the current slot. A name that isn't known is read again a moment later: the "Potion Auto Added" message
+/// can be in front of it.
+fn read_slot(ctx: &mut Ctx) -> Step<Slot> {
+    let (mut name, mut raw) = read_name(ctx)?;
+    let mut sure = is_known(&name);
+    if !sure {
+        ctx.sleep_ms(1200)?;
+        let before = name;
+        (name, raw) = read_name(ctx)?;
+        sure = !name.is_empty() && (is_known(&name) || name == before);
+    }
+    Ok(Slot { claim: claim_state(ctx), name, raw, sure })
+}
+
+/// Could a tracked quest be in this slot without being recognized? Not if there's no Claim button: then the quest
+/// in it isn't accepted.
+fn may_hide_a_quest(slot: &Slot, unmatched: &[ActiveQuest]) -> bool {
+    slot.name.is_empty()
+        || (slot.claim != ClaimState::Absent
+            && !is_known(&slot.name)
+            && !unmatched.iter().any(|q| same_quest(q, &slot.name)))
 }
 
 /// OCR the quest name in the current board slot. Returns (resolved name, raw OCR text).
@@ -59,13 +100,13 @@ fn resolve_name(raw: &str) -> String {
 fn read_name(ctx: &mut Ctx) -> Step<(String, String)> {
     let raw = ctx.ocr_key("quest_board_ocr_region", OcrOptions::default())?;
     let name = resolve_name(&raw);
-    if quests::canonical_name(&name).is_some() || quests::classify(&name).id != quests::UNKNOWN.id {
+    if quests::canonical_name(&name).is_some() || is_known(&name) {
         return Ok((name, raw));
     }
     let masked = OcrOptions { scale: 3, color_mask: Some(([255, 255, 255], 60)) };
     let raw2 = ctx.ocr_key("quest_board_ocr_region", masked).unwrap_or_default();
     let name2 = resolve_name(&raw2);
-    if quests::canonical_name(&name2).is_some() || quests::classify(&name2).id != quests::UNKNOWN.id {
+    if quests::canonical_name(&name2).is_some() || is_known(&name2) {
         return Ok((name2, raw2));
     }
     Ok((name, raw))
@@ -181,7 +222,22 @@ fn handler_ready(ctx: &Ctx, h: QuestHandler, name: &str) -> bool {
         QuestHandler::Fishing => ctx.has_key("fishing_click_position") && ctx.has_key("fishing_bar_region"),
         QuestHandler::Resonance => path_ready(ctx, "grail"),
         QuestHandler::Delivery => delivery_blocker(ctx, name).is_none(),
+        QuestHandler::Jester => jester_blocker(&ctx.cfg.merchants, &ctx.cfg.calibration).is_none(),
         QuestHandler::Never => false,
+    }
+}
+
+/// Why no Jester visit will finish "Finding a person", if none will.
+pub fn jester_blocker(merchants: &MerchantConfig, calibration: &Calibration) -> Option<&'static str> {
+    let ab = &merchants.auto_buy;
+    if !ab.enabled {
+        Some("merchant visits are off (Merchants page)")
+    } else if !ab.wants_visit("Jester") {
+        Some("nothing is ticked to buy from Jester or to exchange with him (Merchants page)")
+    } else if !super::merchant::REQUIRED.iter().all(|k| calibration.is_set(k)) {
+        Some("merchant visits aren't calibrated (Calibration page)")
+    } else {
+        None
     }
 }
 
@@ -203,7 +259,8 @@ fn delivery_npc(name: &str) -> Option<&'static str> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Decision {
     Accept,
-    /// Only for quest types the user set to Dismiss (or Player Hunt, which is always dismissed).
+    /// Only for quest types the user set to Dismiss, Player Hunt, and "Finding a person" when the macro doesn't
+    /// visit Jester: it would hold its place on the board for good.
     Dismiss,
     /// Leave it on the board untouched; a later visit picks it up once it can be done.
     Leave,
@@ -225,6 +282,11 @@ fn decide(ctx: &Ctx, name: &str) -> (Decision, &'static quests::QuestType, Strin
         if !allowed.iter().any(|a| a.eq_ignore_ascii_case(&t)) {
             return (Decision::Leave, qt, format!("{} tier '{t}' not allowed -> leaving it on the board", qt.label));
         }
+    }
+    if qt.handler == QuestHandler::Jester
+        && let Some(why) = jester_blocker(&ctx.cfg.merchants, &ctx.cfg.calibration)
+    {
+        return (Decision::Dismiss, qt, format!("{}: {why} -> Dismiss", qt.label));
     }
     if !handler_ready(ctx, qt.handler, name) {
         let why = format!("{}: needs paths/calibration that are not set up -> leaving it for later", qt.label);
@@ -306,23 +368,24 @@ fn work_board(ctx: &mut Ctx, summary: &mut Vec<String>) -> Step {
     let mut held = 0usize;
     // Names of the accepted quests counted on this visit (to spot the board wrapping around).
     let mut seen_accepted: Vec<String> = Vec::new();
-    // Every slot's quest name was read and recognized (so a tracked quest can't hide in a slot).
+    // No tracked quest can be in a slot without being recognized (see `may_hide_a_quest`).
     let mut all_read = true;
     for slot in 1..=5 {
         ctx.status(format!("Quest board: slot {slot}/5"));
-        let (name, raw) = read_name(ctx)?;
-        if name.is_empty() {
+        let read = read_slot(ctx)?;
+        if may_hide_a_quest(&read, &unmatched) {
             all_read = false;
+        }
+        let Slot { name, raw, mut claim, sure } = read;
+        if name.is_empty() {
             ctx.log(format!("Quest board slot {slot}: OCR read nothing (check the OCR region)"));
+        } else if !sure {
+            ctx.log(format!("Quest board slot {slot}: something lies over the name ('{name}') -> skipping it"));
         } else {
-            if quests::classify(&name).id == quests::UNKNOWN.id {
-                all_read = false;
-            }
             let raw = raw.split_whitespace().collect::<Vec<_>>().join(" ");
             if raw != name {
                 ctx.log(format!("Quest board slot {slot}: OCR read '{raw}' -> '{name}'"));
             }
-            let mut claim = claim_state(ctx);
             // A tracked quest's name without a Claim button: read the button once more before
             // treating the slot as a new quest (greyed Claim text is faint).
             if claim == ClaimState::Absent && unmatched.iter().any(|q| same_quest(q, &name)) {
@@ -680,6 +743,40 @@ mod tests {
         assert!(!wrapped_around(&["Delivery III".into()], &[], 1, "Basic Hunt"));
         assert!(wrapped_around(&[], &[], MAX_ACTIVE, "Basic Hunt"));
         assert!(!wrapped_around(&[], &[quest("Basic Hunt", 1)], MAX_ACTIVE, "Basic Hunt"));
+    }
+
+    #[test]
+    fn only_an_accepted_unknown_quest_can_hide_a_tracked_one() {
+        let tracked = [quest("Basic Hunt", 1), quest("Strange Name", 2)];
+        let hides = |name: &str, claim| {
+            may_hide_a_quest(&Slot { name: name.into(), raw: String::new(), claim, sure: true }, &tracked)
+        };
+        assert!(hides("", ClaimState::Absent));
+        assert!(!hides("Some new quest", ClaimState::Absent));
+        assert!(hides("Some new quest", ClaimState::Greyed));
+        assert!(!hides("Strange Name", ClaimState::Greyed));
+        assert!(!hides("Mythic Hunt", ClaimState::Ready));
+    }
+
+    #[test]
+    fn finding_a_person_needs_jester_visits() {
+        let mut merchants = MerchantConfig::default();
+        let mut calibration = Calibration::default();
+        merchants.auto_buy.enabled = false;
+        assert!(jester_blocker(&merchants, &calibration).is_some_and(|why| why.contains("off")));
+        merchants.auto_buy.enabled = true;
+        for rule in merchants.auto_buy.items.get_mut("Jester").unwrap().values_mut() {
+            rule.buy = false;
+        }
+        for rule in merchants.auto_buy.jester_exchange.values_mut() {
+            rule.exchange = false;
+        }
+        assert!(jester_blocker(&merchants, &calibration).is_some_and(|why| why.contains("ticked")));
+        merchants.auto_buy.items.get_mut("Jester").unwrap().values_mut().next().unwrap().buy = true;
+        assert!(jester_blocker(&merchants, &calibration).is_some_and(|why| why.contains("calibrated")));
+        let client = Rect::new(0, 23, 1920, 1017);
+        calibration.apply_preset(crate::config::calibration::PRESETS[0], (0, 0), client);
+        assert_eq!(jester_blocker(&merchants, &calibration), None);
     }
 
     #[test]
