@@ -229,11 +229,7 @@ pub fn sweep_if_opens(ctx: &mut Ctx, ms: u64) -> Step<bool> {
 /// Click the dialogue box ("Click to skip") until the option buttons show. Returns them (see
 /// [`option_buttons`]), or `None` when none showed up within `max_clicks` clicks (~250 ms apart).
 pub fn wait_options(ctx: &mut Ctx, max_clicks: u32) -> Step<Option<Vec<(i32, i32)>>> {
-    for k in ["npc_dialogue_box", "npc_dialogue_options_region"] {
-        if !ctx.has_key(k) {
-            return fail(format!("NPC dialogue needs '{k}' calibrated (Calibration tab, Quest Helpers)"));
-        }
-    }
+    ctx.require_places(&["npc_dialogue_box", "npc_dialogue_options_region"])?;
     let row = ctx.region("npc_dialogue_options_region")?;
     let mut without_box = 0;
     let mut question = false;

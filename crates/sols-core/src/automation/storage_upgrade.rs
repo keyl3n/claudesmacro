@@ -10,7 +10,7 @@
 use std::time::{Duration, Instant};
 
 use crate::config::StorageUpgradeConfig;
-use crate::config::calibration::key_info;
+use crate::config::calibration::label;
 use crate::discord::messages::STATUS_RED;
 use crate::platform::input;
 use crate::tracking::stats::Stat;
@@ -90,9 +90,7 @@ struct Report {
 /// Open the Aura Storage and buy what the settings allow.
 pub fn visit(ctx: &mut Ctx) -> Step {
     let cfg = ctx.cfg.storage_upgrade.clone();
-    if let Some(k) = REQUIRED.iter().find(|k| !ctx.has_key(k)) {
-        return fail(format!("'{}' isn't calibrated (Calibration page, Auras group)", label(k)));
-    }
+    ctx.require_places(REQUIRED)?;
     if !ctx.manual && ctx.shared.state.read().storage_upgrade_stuck {
         ctx.log("Not trying a storage upgrade: the last click on it bought nothing. Run now tries it anyway");
         return Ok(());
@@ -113,10 +111,6 @@ pub fn visit(ctx: &mut Ctx) -> Step {
         Err(Abort::Preempted | Abort::Rejoined) if !report.prices.is_empty() => Ok(()),
         other => other,
     }
-}
-
-fn label(key: &str) -> &str {
-    key_info(key).map_or(key, |i| i.label)
 }
 
 fn buy(ctx: &mut Ctx, cfg: &StorageUpgradeConfig, report: &mut Report) -> Step {

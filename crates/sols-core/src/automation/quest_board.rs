@@ -334,7 +334,7 @@ fn board_visible(ctx: &mut Ctx) -> bool {
 /// Click the Quest Board's close button until the board is gone (up to 3 tries).
 pub fn close_board(ctx: &mut Ctx) -> Step {
     if !ctx.has_key("quest_board_close_button") {
-        return fail("calibrate the Quest Board 'Close button' (Calibration tab) so the macro can close the board");
+        return fail("calibrate the Quest Board 'Close button' (Calibration page) so the macro can close the board");
     }
     for attempt in 1..=3 {
         ctx.status("Closing the Quest Board");
@@ -359,13 +359,9 @@ pub const REQUIRED: &[&str] = &[
 ];
 
 pub fn run(ctx: &mut Ctx) -> Step {
-    for k in REQUIRED {
-        if !ctx.has_key(k) {
-            return fail(format!("quest board needs '{k}' calibrated"));
-        }
-    }
+    ctx.require_places(REQUIRED)?;
     if !path_ready(ctx, "quest_board") {
-        return fail("record the 'quest_board' path first (Paths tab)");
+        return fail("record the 'quest_board' path first (Paths page)");
     }
     ctx.require_in_game()?;
     ui::prelude(ctx)?;
@@ -581,11 +577,11 @@ fn delivery_blocker(ctx: &Ctx, quest: &str) -> Option<String> {
         return Some("its NPC is a merchant the macro can't walk to".into());
     };
     if !path_ready(ctx, npc) {
-        return Some(format!("record the '{npc}' path first (Paths tab)"));
+        return Some(format!("record the '{npc}' path first (Paths page)"));
     }
     if !dialogue_ready(ctx) {
         return Some(
-            "calibrate 'NPC dialogue box' and 'NPC dialogue option buttons' (Calibration tab, Quest Helpers)".into(),
+            "calibrate 'NPC dialogue box' and 'NPC dialogue option buttons' (Calibration page, Quest Helpers)".into(),
         );
     }
     None

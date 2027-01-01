@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::calibration::{Rect, key_info};
+use crate::config::calibration::Rect;
 use crate::config::{FischlConfig, PayWith};
 use crate::data::fischl::{self as shop, Offer};
 use crate::data::merchants::Currency;
@@ -142,10 +142,7 @@ pub fn visit(ctx: &mut Ctx) -> Step {
     if !cfg.wants_to_buy() {
         return fail("no item is ticked to buy from Fischl (Merchants page)");
     }
-    if let Some(k) = REQUIRED.iter().find(|k| !ctx.has_key(k)) {
-        let label = key_info(k).map_or(*k, |i| i.label);
-        return fail(format!("'{label}' isn't calibrated (Calibration page)"));
-    }
+    ctx.require_places(REQUIRED)?;
     if let Err(e) = ctx.shared.ocr.status() {
         return fail(format!("her items are read with OCR, which isn't working ({e})"));
     }

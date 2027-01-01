@@ -682,11 +682,7 @@ pub(super) fn pick_shop_option(ctx: &mut Ctx) -> Step {
 
 /// Reset, walk to Captain Flarg, sell, buy what's on today's list, walk back.
 pub fn sell_trip(ctx: &mut Ctx, st: &mut FishingState) -> Step {
-    for k in SELL_REQUIRED {
-        if !ctx.has_key(k) {
-            return fail(format!("selling needs '{k}' calibrated"));
-        }
-    }
+    ctx.require_places(SELL_REQUIRED)?;
     ctx.status("Fishing: selling at Captain Flarg");
     if ctx.cfg.webhook.status_messages {
         ctx.webhook_status(

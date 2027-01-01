@@ -182,7 +182,7 @@ pub fn play_named(ctx: &mut Ctx, slot: &str) -> Step {
 pub fn play_named_unless(ctx: &mut Ctx, slot: &str, lost: &dyn Fn() -> bool) -> Step<bool> {
     let file = ctx.cfg.paths.slots.get(slot).cloned().unwrap_or_else(|| slot.to_string());
     let Some(path) = load(&file) else {
-        return fail(format!("no path recorded for '{slot}' (Paths tab)"));
+        return fail(format!("no path recorded for '{slot}' (Paths page)"));
     };
     play(ctx, &path, lost)
 }

@@ -342,9 +342,7 @@ fn list(won: &[Option<(String, u64)>]) -> String {
 
 /// Walk to the wheel and spin it as often as the settings and the Snowflakes allow.
 pub fn visit(ctx: &mut Ctx) -> Step {
-    if let Some(key) = REQUIRED.iter().find(|k| !ctx.has_key(k)) {
-        return fail(format!("the Christmas Roulette needs '{key}' calibrated (Calibration page)"));
-    }
+    ctx.require_places(REQUIRED)?;
     ctx.require_in_game()?;
     ui::prelude(ctx)?;
     paths::play_named(ctx, "christmas_roulette")?;

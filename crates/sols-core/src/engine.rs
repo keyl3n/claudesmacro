@@ -624,9 +624,10 @@ impl Engine {
         let Some(info) = calibration::key_info(key) else { return };
         let hk = self.config().hotkeys.pick.clone();
         self.shared.state.write().pick = Some(PickState { key: key.to_string(), kind: info.kind, first: None });
+        let label = info.label;
         self.shared.notice(match info.kind {
-            CalKind::Point => format!("Picking '{key}': hover over it in Roblox and press {hk}."),
-            CalKind::Region => format!("Picking '{key}': hover the TOP-LEFT corner in Roblox and press {hk}."),
+            CalKind::Point => format!("Picking '{label}': point at it in Roblox and press {hk}."),
+            CalKind::Region => format!("Picking '{label}': point at its TOP LEFT corner in Roblox and press {hk}."),
         });
     }
 
@@ -1400,22 +1401,23 @@ fn handle_pick(shared: &Arc<Shared>, x: i32, y: i32) {
         return;
     }
     let key = pick.key.clone();
+    let label = calibration::label(&key);
     match pick.kind {
         CalKind::Point => {
             let _ = shared.modify_config(|c| c.calibration.set_point_screen(&key, x, y, client));
-            shared.notice(format!("Saved '{key}'."));
+            shared.notice(format!("Saved '{label}'."));
         }
         CalKind::Region => match pick.first {
             None => {
                 pick.first = Some((x, y));
                 let hk = shared.config.load().hotkeys.pick.clone();
                 shared.state.write().pick = Some(pick);
-                shared.notice(format!("Now hover the BOTTOM-RIGHT corner and press {hk}."));
+                shared.notice(format!("Now point at its BOTTOM RIGHT corner and press {hk}."));
             }
             Some((x0, y0)) => {
                 let r = Rect::new(x0.min(x), y0.min(y), (x - x0).abs().max(1), (y - y0).abs().max(1));
                 let _ = shared.modify_config(|c| c.calibration.set_region_screen(&key, r, client));
-                shared.notice(format!("Saved region '{key}' ({}x{}).", r.w, r.h));
+                shared.notice(format!("Saved '{label}' ({}x{}).", r.w, r.h));
             }
         },
     }
@@ -1740,7 +1742,7 @@ fn top_up_calibration(shared: &Arc<Shared>, cfg: &Config) {
     {
         return;
     }
-    let names: Vec<&str> = added.iter().map(|k| calibration::key_info(k).map_or(*k, |i| i.label)).collect();
+    let names: Vec<&str> = added.iter().map(|k| calibration::label(k)).collect();
     shared.info(format!(
         "Added {} calibration entries that are new in preset '{}': {}. Verify them with the Test buttons.",
         added.len(),

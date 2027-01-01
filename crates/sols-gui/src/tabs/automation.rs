@@ -655,7 +655,7 @@ pub fn quests(app: &mut App, ui: &mut Ui, st: &SharedState) {
                 app.engine.run_now(TaskKind::SeasonPass);
             }
         });
-        help(ui, "Calibrate the Season Pass button, Claim All and close button first.");
+        help(ui, "Uses the Season Pass entries on the Calibration page.");
     }
     tutorial::mark(ui, Spot::SeasonPass, top);
     let top = tutorial::top(ui);
@@ -768,7 +768,8 @@ pub fn crafting(app: &mut App, ui: &mut Ui) {
     section_title(ui, "Stella's cauldron");
     help(
         ui,
-        "Needs the 'stella_cauldron' path and the Crafting calibration (search box, first slot, Add Everything, Craft).",
+        "Record the walk to Stella's cauldron on the Paths page first. The places are in the Crafting group on the \
+         Calibration page.",
     );
     ui.horizontal(|ui| {
         ui.checkbox(&mut c.enabled, "Craft on a schedule");

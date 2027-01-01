@@ -141,11 +141,7 @@ pub fn inventory(ctx: &mut Ctx, search: &str, exact: bool) -> Step {
 }
 
 fn shoot(ctx: &mut Ctx, w: &Window, search: &str) -> Step {
-    for key in [w.menu, w.tab, w.home_tab, w.search, w.list, w.close] {
-        if !ctx.has_key(key) {
-            return fail(format!("the {} screenshot needs '{key}' calibrated", w.name));
-        }
-    }
+    ctx.require_places(&[w.menu, w.tab, w.home_tab, w.search, w.list, w.close])?;
     ctx.require_in_game()?;
     ctx.focus()?;
     ctx.status(format!("Taking a screenshot of the {}", w.name));

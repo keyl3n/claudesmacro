@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use crate::config::Config;
-use crate::config::calibration::Rect;
+use crate::config::calibration::{self, Rect};
 use crate::engine::Shared;
 use crate::events::SessionState;
 use crate::platform::capture::{self, Frame};
@@ -263,12 +263,17 @@ impl Ctx {
         self.cfg.calibration.is_set(key)
     }
 
+    /// Fail if one of these places isn't set, and say which.
+    pub fn require_places(&self, keys: &[&str]) -> Step {
+        match keys.iter().find(|k| !self.has_key(k)) {
+            Some(key) => fail(calibration::not_set(key)),
+            None => Ok(()),
+        }
+    }
+
     pub fn point(&mut self, key: &str) -> Step<(i32, i32)> {
         let client = self.client()?;
-        self.cfg
-            .calibration
-            .point(key, client)
-            .ok_or_else(|| Abort::Failed(format!("'{key}' is not calibrated (Calibration tab)")))
+        self.cfg.calibration.point(key, client).ok_or_else(|| Abort::Failed(calibration::not_set(key)))
     }
 
     pub fn point_opt(&mut self, key: &str) -> Option<(i32, i32)> {
@@ -278,10 +283,7 @@ impl Ctx {
 
     pub fn region(&mut self, key: &str) -> Step<Rect> {
         let client = self.client()?;
-        self.cfg
-            .calibration
-            .region(key, client)
-            .ok_or_else(|| Abort::Failed(format!("'{key}' is not calibrated (Calibration tab)")))
+        self.cfg.calibration.region(key, client).ok_or_else(|| Abort::Failed(calibration::not_set(key)))
     }
 
     fn after_input(&self) {
