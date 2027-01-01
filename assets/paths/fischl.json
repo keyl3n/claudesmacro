@@ -1,0 +1,40 @@
+{
+ "version": 1,
+ "name": "fischl",
+ "vip": true,
+ "created": "ClaudesMacro v2.0.0 default",
+ "note": "Spawn -> Fischl, up the steps to her campfire (after reset + camera/zoom normalization, VIP speed, no aura). Measured in the game on 2027-01-01.",
+ "recorded_aura": "_None_",
+ "events": [
+  {
+   "t": 0.0,
+   "type": "key_down",
+   "key": "s"
+  },
+  {
+   "t": 1.7,
+   "type": "key_down",
+   "key": "space"
+  },
+  {
+   "t": 6.2,
+   "type": "key_down",
+   "key": "d"
+  },
+  {
+   "t": 7.2,
+   "type": "key_up",
+   "key": "d"
+  },
+  {
+   "t": 11.5,
+   "type": "key_up",
+   "key": "space"
+  },
+  {
+   "t": 11.7,
+   "type": "key_up",
+   "key": "s"
+  }
+ ]
+}

@@ -59,10 +59,11 @@ mod tests {
     /// Whatever the macro can buy or exchange can be picked as an item to use.
     #[test]
     fn has_everything_the_shops_sell() {
-        use crate::data::{fishing_shop, merchants};
+        use crate::data::{fischl, fishing_shop, merchants};
         let shops = merchants::MERCHANTS.iter().flat_map(|m| m.shop).map(|i| i.name);
         let exchange = merchants::JESTER_EXCHANGE.iter().map(|i| i.name);
-        for name in shops.chain(exchange).chain(fishing_shop::ITEMS.iter().map(|i| i.name)) {
+        let fischl = fischl::ITEMS.iter().map(|i| i.name);
+        for name in shops.chain(exchange).chain(fischl).chain(fishing_shop::ITEMS.iter().map(|i| i.name)) {
             assert!(super::all().iter().any(|n| n == name), "missing {name}");
         }
     }

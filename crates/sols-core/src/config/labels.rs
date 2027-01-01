@@ -12,6 +12,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("bot", "Discord bot"),
     ("biomes", "Biome notifications"),
     ("merchants", "Merchants"),
+    ("fischl", "Merchants: Fischl"),
     ("auras", "Aura notifications"),
     ("storage_upgrade", "Auras: Storage upgrades"),
     ("items", "Items"),

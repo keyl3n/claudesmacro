@@ -83,7 +83,7 @@ pub fn topics(day: &Counters) -> Vec<(&'static str, String)> {
         ("Biomes", list(&day.biomes)),
         ("Rolls", rolls(&day.auras_by_name)),
         ("Merchants", list(&day.merchants)),
-        ("Bought", list(&merged(&[&day.merchant_bought, &day.fishing_shop_bought]))),
+        ("Bought", list(&merged(&[&day.merchant_bought, &day.fischl_bought, &day.fishing_shop_bought]))),
         ("Exchanged at the Jester", list(&day.merchant_exchanged)),
         ("Used", list(&day.items_used)),
         ("Crafting cycles", list(&day.crafted)),
