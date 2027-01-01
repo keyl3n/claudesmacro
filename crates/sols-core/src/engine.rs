@@ -109,6 +109,8 @@ pub struct SharedState {
     pub limbo_not_before: Option<Instant>,
     pub limbo_fails: u32,
     pub relaunching: bool,
+    /// The desktop doesn't share the screen with the macro (only on Wayland), so nothing can be done in the game.
+    pub blind: bool,
     pub recording: Option<String>,
     pub pick: Option<PickState>,
     /// Why the preset isn't filled in yet on a new install: what the user has to do first.
@@ -171,11 +173,11 @@ pub struct SharedState {
 }
 
 impl SharedState {
-    /// Tasks can be done: Roblox is in the game and connected. The session alone isn't enough for that, because it
+    /// Tasks can be done: Roblox is in the game and connected, and the macro sees it. The session alone isn't enough for that, because it
     /// stays "in game" when the connection is lost.
     pub fn playing(&self) -> bool {
         let lost = self.lost.as_ref().is_some_and(|l| l.strength == DisconnectStrength::Strong);
-        self.session == SessionState::InGame && !self.relaunching && !lost
+        self.session == SessionState::InGame && !self.relaunching && !lost && !self.blind
     }
 
     /// The character starts over on another server: outside Limbo, with no window open.
@@ -1373,6 +1375,37 @@ fn handle_pick(shared: &Arc<Shared>, x: i32, y: i32) {
     }
 }
 
+/// Notice when the desktop stops sharing the screen with the macro, and when it's there again.
+fn check_sight(shared: &Shared, cfg: &Config, sight: &mut watchdog::Sight) {
+    let running = shared.control.state() == RunState::Running;
+    let blind = setup::is_blind(running);
+    if shared.state.read().blind != blind {
+        shared.state.write().blind = blind;
+    }
+    let (title, text, color) = match sight.update(blind && running, Instant::now()) {
+        None => return,
+        Some(watchdog::SightNews::Lost) => (
+            "The macro can't see the screen",
+            "The desktop doesn't share the screen with the macro anymore, so tasks have to wait. The macro asks for it \
+             again by itself if the desktop remembers the permission. Otherwise use the button on the Status page.",
+            STATUS_YELLOW,
+        ),
+        // Or it was stopped.
+        Some(watchdog::SightNews::Back) if blind => return,
+        Some(watchdog::SightNews::Back) => {
+            ("The macro sees the screen again", "The tasks that had to wait go on.", STATUS_GREEN)
+        }
+    };
+    if blind {
+        shared.warn(format!("{title}. {text}"));
+    } else {
+        shared.info(title);
+    }
+    if cfg.webhook.status_messages {
+        shared.send_status(title, text, color, None);
+    }
+}
+
 fn supervisor_thread(shared: Arc<Shared>) {
     let mut last_watchdog = Instant::now();
     let mut last_ocr = Instant::now();
@@ -1382,6 +1415,7 @@ fn supervisor_thread(shared: Arc<Shared>) {
     let mut last_cleanup: Option<Instant> = None;
     let mut watchdog = Watchdog::default();
     let mut first_preset = FirstPreset::default();
+    let mut sight = watchdog::Sight::default();
     if shared.config.load().calibration.filled_in_small() {
         shared.warn(
             "Many places in the calibration are at the very edge of the Roblox window: the preset was probably filled in \
@@ -1417,6 +1451,7 @@ fn supervisor_thread(shared: Arc<Shared>) {
             first_preset.check(&shared, &cfg);
             top_up_calibration(&shared, &cfg);
             watchdog.check(&shared, &cfg);
+            check_sight(&shared, &cfg, &mut sight);
         }
 
         // The chat changes completely with a new server, and lines already in it when the macro
@@ -2159,9 +2194,9 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
         for kind in sched.due_tasks(&cfg, shop_stuck) {
             queue_scheduled(&mut queue, kind);
         }
-        let (playing, joins) = {
+        let (playing, blind, joins) = {
             let st = shared.state.read();
-            (st.playing(), st.joins)
+            (st.playing(), st.blind, st.joins)
         };
         // In the game after a join, whether the macro's or the game's own.
         if playing && seen_join != Some(joins) {
@@ -2170,7 +2205,8 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
             idle_dirty = true;
             fishing_state.moved_away();
         }
-        if playing || queue.is_empty() {
+        // A screen that isn't shared has its own message.
+        if playing || blind || queue.is_empty() {
             waiting_since = None;
         } else if waiting_since.get_or_insert_with(|| (Instant::now(), false)).0.elapsed() >= TASKS_WAIT_WARNING
             && let Some((_, told)) = waiting_since.as_mut()

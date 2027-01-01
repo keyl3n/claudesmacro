@@ -4,6 +4,8 @@
 //! [`decide`] only looks at what it's given, so every situation can be tested without Roblox. All times are the
 //! Roblox log's.
 
+use std::time::Instant;
+
 use chrono::{DateTime, Duration, Utc};
 
 use crate::config::RelaunchConfig;
@@ -134,9 +136,56 @@ fn needed(v: &View, cfg: &RelaunchConfig) -> Action {
     Action::Wait
 }
 
+/// Keeps track of whether the macro can see the screen. On Wayland the desktop can end the sharing at any time.
+#[derive(Debug, Default)]
+pub struct Sight {
+    lost: Option<Instant>,
+    told: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum SightNews {
+    Lost,
+    Back,
+}
+
+/// The first try to get the screen back comes after 5 seconds. This leaves time for that one and the next.
+const TELL_BLIND: std::time::Duration = std::time::Duration::from_secs(30);
+
+impl Sight {
+    /// Returns what the user should hear about.
+    pub fn update(&mut self, blind: bool, now: Instant) -> Option<SightNews> {
+        if !blind {
+            self.lost = None;
+            return std::mem::take(&mut self.told).then_some(SightNews::Back);
+        }
+        let long = now - *self.lost.get_or_insert(now) >= TELL_BLIND;
+        (long && !std::mem::replace(&mut self.told, true)).then_some(SightNews::Lost)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lost_screen_is_reported_once() {
+        let start = Instant::now();
+        let at = |s: u64| start + std::time::Duration::from_secs(s);
+        let mut sight = Sight::default();
+        assert_eq!(sight.update(false, at(0)), None);
+        // Back after the first try: nobody has to know.
+        assert_eq!(sight.update(true, at(1)), None);
+        assert_eq!(sight.update(true, at(20)), None);
+        assert_eq!(sight.update(false, at(21)), None);
+        // Gone for longer.
+        assert_eq!(sight.update(true, at(100)), None);
+        assert_eq!(sight.update(true, at(129)), None);
+        assert_eq!(sight.update(true, at(130)), Some(SightNews::Lost));
+        assert_eq!(sight.update(true, at(131)), None);
+        assert_eq!(sight.update(false, at(500)), Some(SightNews::Back));
+        assert_eq!(sight.update(false, at(501)), None);
+    }
 
     fn t(s: i64) -> DateTime<Utc> {
         DateTime::from_timestamp(1_700_000_000 + s, 0).unwrap()

@@ -25,8 +25,8 @@ mod tests;
 pub mod window;
 mod xkb;
 
-use std::sync::{Arc, Once, OnceLock};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 use parking_lot::Mutex;
@@ -39,16 +39,45 @@ use compositor::gnome::{self, Extension};
 
 static STEPS: Mutex<Vec<SetupStep>> = Mutex::new(Vec::new());
 
-/// The session bus, connected on first use.
+/// A connection that's opened when it's first needed. If that fails it's tried again later: a macro that starts
+/// with the session can be faster than what it connects to.
+struct Lazy<T: 'static> {
+    conn: Mutex<(Option<&'static T>, Option<Instant>)>,
+}
+
+impl<T> Lazy<T> {
+    const fn new() -> Self {
+        Self { conn: Mutex::new((None, None)) }
+    }
+
+    fn get(&self, what: &str, open: impl FnOnce() -> Result<T, String>) -> Option<&'static T> {
+        let mut conn = self.conn.lock();
+        let (open_already, failed) = &mut *conn;
+        if open_already.is_some() || failed.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
+            return *open_already;
+        }
+        match open() {
+            Ok(c) => *open_already = Some(Box::leak(Box::new(c))),
+            Err(e) => {
+                if failed.is_none() {
+                    tracing::warn!("{what}: {e}");
+                }
+                *failed = Some(Instant::now());
+            }
+        }
+        *open_already
+    }
+}
+
+/// The session bus.
 fn bus() -> Option<&'static Connection> {
-    static BUS: OnceLock<Option<Connection>> = OnceLock::new();
-    BUS.get_or_init(|| {
-        let conn = zbus::blocking::connection::Builder::session()
+    static BUS: Lazy<Connection> = Lazy::new();
+    BUS.get("the session bus", || {
+        zbus::blocking::connection::Builder::session()
             .map(|b| b.method_timeout(Duration::from_secs(10)))
-            .and_then(|b| b.build());
-        conn.inspect_err(|e| tracing::warn!("the session bus: {e}")).ok()
+            .and_then(|b| b.build())
+            .map_err(|e| e.to_string())
     })
-    .as_ref()
 }
 
 fn has_bus_name(name: &str) -> bool {
@@ -74,7 +103,7 @@ fn pointer() -> Option<(i32, i32)> {
 
 /// Start the listener, ask for the screen, and keep an eye on what is missing.
 pub fn start(hotkeys: Arc<Mutex<HotkeyConfig>>, ev_tx: Sender<ListenerEvent>) {
-    static ONCE: Once = Once::new();
+    static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
             std::thread::Builder::new().name(name.into()).spawn(f).expect("spawn a Wayland thread");
@@ -85,7 +114,10 @@ pub fn start(hotkeys: Arc<Mutex<HotkeyConfig>>, ev_tx: Sender<ListenerEvent>) {
             "wayland-setup",
             Box::new(|| {
                 loop {
-                    capture::check_lost();
+                    if capture::check_lost() {
+                        // On its own thread, because it can take minutes.
+                        let _ = std::thread::Builder::new().name("screen-share".into()).spawn(capture::get_back);
+                    }
                     let steps = missing();
                     let changed = *STEPS.lock() != steps;
                     if changed {

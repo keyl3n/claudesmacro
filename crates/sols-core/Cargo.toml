@@ -35,7 +35,9 @@ libc.workspace = true
 # Sober (the Roblox client on Linux) is an X11 window in an X11 session (x11rb) and a Wayland window
 # in a Wayland session (the others).
 [target.'cfg(target_os = "linux")'.dependencies]
+async-io.workspace = true
 evdev.workspace = true
+futures-lite.workspace = true
 libloading.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
