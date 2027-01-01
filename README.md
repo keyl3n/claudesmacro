@@ -343,8 +343,9 @@ and what it picked.
 ## Grail of Resonance
 
 On the Items page, tick the items the macro may offer. When one of their biomes starts, it walks to the Grail with the
-`grail` path and offers one item. If it can't read the Grail's prompt there, it says so in the log with a screenshot. **Offer
-now** does it for the biome that is active. The path is long, so check with **Play** now and then that it still ends there.
+`grail` path and offers one item. If it can't read the Grail's prompt there, it says so in the log with a screenshot. After two
+such walks in a row it stops going there by itself until you record the path again or an offer by hand works. **Offer now**
+does it for the biome that is active. The path is long, so check with **Play** now and then that it still ends there.
 
 ## Schedule
 
