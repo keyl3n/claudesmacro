@@ -63,6 +63,7 @@ This version fixes the problems found in a check of the whole macro, and adds th
 - Fixed the macro clicking Roblox's microphone button when the cutscene of a rare roll started while it had the chat closed for a moment. That could switch your microphone on
 - Fixed recorded paths and lifetime stats being deleted without a question
 - Fixed nothing pointing out that the macro doesn't use your unsaved settings yet, when you start it with the hotkey or Discord
+- Fixed event auras, like Gifted from the Christmas event, staying equipped during walks. They're only in the Special tab of the Aura Storage, and the macro didn't look there
 - Fixed a warning about the equipped aura at every visit to the Quest Board. If a path works without an aura, press **Works without an aura** on the Paths page
 - Fixed path names like `a:b` being accepted, although the recording couldn't be found again
 - Fixed removing the hosts block deleting other programs' entries when the file was edited by hand
