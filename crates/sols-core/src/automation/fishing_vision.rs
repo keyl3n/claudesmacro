@@ -376,7 +376,11 @@ pub fn result_close(f: &Frame, close: (i32, i32)) -> Option<(i32, i32)> {
 /// White fill of the progress bar below, relative to its red line.
 fn read_progress(f: &Frame, g: &BarGeom) -> Option<f32> {
     let (x0, x1) = (g.left + 30, g.right - 30);
-    let top = (g.bottom + 12..=g.bottom + 40).find(|&y| frame_row(f, y, x0, x1, -2))?;
+    // The line covers two rows, a faint one and the real one below it. On a bright background enough of the faint one
+    // stands out to pass for the line, but it has gaps.
+    let hits = |y: i32| (x0..=x1).step_by(3).filter(|&x| frame_px(f, x, y, -2)).count();
+    let first = (g.bottom + 12..=g.bottom + 40).find(|&y| frame_row(f, y, x0, x1, -2))?;
+    let top = if hits(first + 1) > hits(first) { first + 1 } else { first };
     let bottom = (top + 6..=top + 20).find(|&y| frame_row(f, y, x0, x1, 2))?;
     let y = (top + bottom) / 2;
     let (left, right) = line_ends(f, top, (x0 + x1) / 2, -2);
@@ -639,5 +643,20 @@ mod tests {
         assert_eq!(longest_run(&[1, 2, 3, 10, 11, 12, 13, 14, 30], 2), Some((10, 14)));
         assert_eq!(longest_run(&[1, 2, 4, 5, 7], 1), Some((1, 7)));
         assert_eq!(longest_run(&[], 3), None);
+    }
+
+    /// Reels in front of sunny grass and snow, from the client of another monitor.
+    #[test]
+    fn progress_in_front_of_a_bright_background() {
+        let bar = BarGeom { left: 2677, right: 3082, top: 734, bottom: 755 };
+        for (png, expected) in [
+            (&include_bytes!("../../tests/fixtures/fishing/reel_grass_full.png")[..], 1.0),
+            (&include_bytes!("../../tests/fixtures/fishing/reel_snow_empty.png")[..], 0.0),
+            (&include_bytes!("../../tests/fixtures/fishing/reel_snow_full.png")[..], 1.0),
+        ] {
+            let f = crate::platform::capture::frame_from_png(png, (2655, 677)).unwrap();
+            let p = read_progress(&f, &bar).unwrap();
+            assert!((p - expected).abs() < 0.03, "{p} instead of {expected}");
+        }
     }
 }
