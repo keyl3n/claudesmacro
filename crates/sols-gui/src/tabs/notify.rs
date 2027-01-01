@@ -1,7 +1,7 @@
 use egui::Ui;
 use sols_core::automation::TaskKind;
-use sols_core::config::MerchantSource;
-use sols_core::data::{auras, biomes, merchants};
+use sols_core::config::{MerchantSource, PayWith};
+use sols_core::data::{auras, biomes, fischl as fischl_shop, merchants};
 use sols_core::engine::SharedState;
 use sols_core::platform::keys::KeyCombo;
 use sols_core::util::fmt_rarity;
@@ -255,6 +255,10 @@ pub fn merchants(app: &mut App, ui: &mut Ui, st: &SharedState) {
     let top = tutorial::top(ui);
     auto_buy(app, ui);
     tutorial::mark(ui, Spot::AutoBuy, top);
+
+    let top = tutorial::top(ui);
+    fischl(app, ui);
+    tutorial::mark(ui, Spot::Fischl, top);
     let c = &mut app.draft.merchants;
 
     let top = tutorial::top(ui);
@@ -429,6 +433,108 @@ fn auto_buy(app: &mut App, ui: &mut Ui) {
                 });
         }
     }
+}
+
+/// The columns of Fischl's item list: width and title.
+const FISCHL_COLUMNS: [(f32, &str); 6] = [
+    (190.0, "Buy"),
+    (170.0, "Pay with"),
+    (115.0, "Price each"),
+    (110.0, "or"),
+    (110.0, "Coins per Point"),
+    (90.0, "Most at once"),
+];
+
+/// Merchants page: buying from Fischl, who is always there and has new items every day.
+fn fischl(app: &mut App, ui: &mut Ui) {
+    let c = &mut app.draft.fischl;
+    section_title(ui, "Buying from Fischl");
+    ui.checkbox(&mut c.enabled, "Go to Fischl every day and buy the items ticked below");
+    help(
+        ui,
+        "Fischl always sits at her campfire, so this needs no teleporter. Every day at 00:00 UTC she gets six new items, \
+         one more if you own VIP and two more for VIP+. The macro walks there, turns over the cards on all her pages and \
+         buys what you ticked, always the whole stack. An item whose name and price don't match this list is skipped. \
+         If there isn't enough for something, it comes back a few hours later, up to four times a day.",
+    );
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut c.webhook_summary, "Post what was bought to the webhook");
+        ui.checkbox(&mut c.screenshot, "with a screenshot of her shop");
+    });
+    ui.horizontal(|ui| {
+        if ui.button("Run now").clicked() {
+            app.engine.run_now(TaskKind::Fischl);
+        }
+        ui.weak("walks to Fischl and buys what's ticked (uses the saved settings)");
+    });
+    ui.horizontal(|ui| {
+        ui.label("Always keep");
+        ui.add(egui::DragValue::new(&mut c.keep_coins).range(0..=u64::MAX).speed(1000).suffix(" Coins"));
+        ui.label("and");
+        ui.add(egui::DragValue::new(&mut c.keep_points).range(0..=u64::MAX).speed(10).suffix(" Points"));
+    });
+    ui.horizontal(|ui| {
+        ui.label("A Point is worth");
+        ui.add(egui::DragValue::new(&mut c.coins_per_point).range(0..=100_000).speed(5).suffix(" Coins"));
+        ui.label("to me");
+    });
+    help(
+        ui,
+        "Every item can be paid for with Coins or with Points, and some are a much better deal in one of them. \
+         \"The better deal\" compares the two with the value you set here: it takes Points when an item's Coins per \
+         Point is higher than that, and Coins when it's lower. If there isn't enough for the better one, it takes the \
+         other.",
+    );
+    let ticked = c.items.values().filter(|r| r.buy).count();
+    egui::CollapsingHeader::new(format!("Fischl's items: {ticked} ticked")).id_salt("fischl").show(ui, |ui| {
+        help(
+            ui,
+            "Ticked items are bought from top to bottom, as long as you can pay for them. Drag the dots to change the \
+             order.",
+        );
+        ui.horizontal(|ui| {
+            ui.label("Pay for everything with");
+            egui::ComboBox::from_id_salt("fischl_pay_all").width(160.0).selected_text("choose...").show_ui(ui, |ui| {
+                for pay in PayWith::ALL {
+                    if ui.selectable_label(false, pay.label()).clicked() {
+                        c.items.values_mut().for_each(|r| r.pay_with = pay);
+                    }
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(DRAG_HANDLE_WIDTH + ui.spacing().item_spacing.x);
+            for (width, title) in FISCHL_COLUMNS {
+                cell(ui, width, |ui| ui.weak(title));
+            }
+        });
+        let rules = &mut c.items;
+        drag_list(ui, "fischl_items", &mut c.order, |ui, _, name| {
+            let Some(item) = fischl_shop::lookup(name) else { return };
+            let r = rules.entry(item.name.to_string()).or_default();
+            let [(buy, _), (pay, _), (coins, _), (points, _), (per_point, _), (most, _)] = FISCHL_COLUMNS;
+            cell(ui, buy, |ui| {
+                let tick = ui.checkbox(&mut r.buy, item.name);
+                if item.halloween {
+                    tick.on_hover_text("She only has this during Halloween");
+                }
+            });
+            cell(ui, pay, |ui| {
+                egui::ComboBox::from_id_salt(("fischl_pay", item.name))
+                    .width(pay - 10.0)
+                    .selected_text(r.pay_with.label())
+                    .show_ui(ui, |ui| {
+                        for pay in PayWith::ALL {
+                            ui.selectable_value(&mut r.pay_with, pay, pay.label());
+                        }
+                    });
+            });
+            cell(ui, coins, |ui| ui.label(merchants::Currency::Coins.amount(item.coins)));
+            cell(ui, points, |ui| ui.label(merchants::Currency::Points.amount(item.points)));
+            cell(ui, per_point, |ui| ui.label((item.coins / item.points).to_string()));
+            cell(ui, most, |ui| ui.label(item.max_stack.to_string()));
+        });
+    });
 }
 
 pub fn auras(app: &mut App, ui: &mut Ui) {

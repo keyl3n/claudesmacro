@@ -136,6 +136,7 @@ const SECTION_PAGES: &[(&str, Section)] = &[
     ("auto_roll", Section::Quests),
     ("memory_match", Section::MemoryMatch),
     ("roulette", Section::Christmas),
+    ("fischl", Section::Merchants),
     ("crafting", Section::Crafting),
     ("workshop", Section::Crafting),
     ("schedule", Section::Schedule),

@@ -283,6 +283,7 @@ pub fn stats(app: &mut App, ui: &mut Ui) {
     map_list(ui, "Auras", &c.auras_by_name);
     map_list(ui, "Items used", &c.items_used);
     map_list(ui, "Bought from Captain Flarg", &c.fishing_shop_bought);
+    map_list(ui, "Bought from Fischl", &c.fischl_bought);
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         let question = "Every counter and the history are cleared for good.";

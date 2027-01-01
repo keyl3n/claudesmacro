@@ -534,6 +534,30 @@ pub const CHAPTERS: &[Chapter] = &[
                 checks: checks::auto_buy,
             },
             Step {
+                title: "Buy from Fischl",
+                section: Section::Merchants,
+                spots: &[Spot::Fischl],
+                body: &[
+                    Text(
+                        "Fischl sits at her campfire all the time and has new items every day. The macro can walk to \
+                         her, turn over the cards on all her pages and buy what you ticked.",
+                    ),
+                    Numbered("Tick **Go to Fischl every day and buy the items ticked below**."),
+                    Numbered("Open her list and tick what you want. She only has a few of these on any day."),
+                    Numbered(
+                        "Choose what to pay with. Everything costs Coins or Points, and **Coins per Point** in the list \
+                         shows what a Point is worth for that item.",
+                    ),
+                    Numbered(
+                        "Not sure? Leave it on **The better deal** and set **A Point is worth** to how many Coins you \
+                         would give for a Point.",
+                    ),
+                    Numbered("Save, then try it with **Run now**. This spends your Coins and Points."),
+                    Tip("**Always keep** makes sure that it never spends your last Coins or Points."),
+                ],
+                checks: checks::buy_from_fischl,
+            },
+            Step {
                 title: "Buy storage upgrades",
                 section: Section::Auras,
                 spots: &[Spot::StorageUpgrades],

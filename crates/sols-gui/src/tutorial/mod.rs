@@ -35,6 +35,7 @@ pub enum Spot {
     BiomeRules,
     MerchantAlerts,
     AutoBuy,
+    Fischl,
     HostsTrick,
     AuraAlerts,
     AuraData,
