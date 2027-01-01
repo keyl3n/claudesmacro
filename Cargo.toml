@@ -68,6 +68,10 @@ futures-lite = "2"
 core-graphics = { version = "0.23.2", features = ["highsierra"] }
 foreign-types = "0.5.0"
 core-foundation = "0.9.4"
+# ScreenCaptureKit, which only has an Objective-C interface.
+objc2 = "0.6"
+objc2-core-foundation = "0.3"
+block2 = "0.6"
 libc = "0.2"
 
 [profile.release]

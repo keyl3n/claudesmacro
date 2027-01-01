@@ -49,4 +49,7 @@ zbus.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics.workspace = true
 core-foundation.workspace = true
+objc2.workspace = true
+objc2-core-foundation.workspace = true
+block2.workspace = true
 foreign-types.workspace = true
