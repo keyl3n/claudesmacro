@@ -43,6 +43,7 @@ It runs on **Windows** (the Roblox client), **Linux** (the [Sober](https://sober
   interval).
 - **Jake's Workshop**: adds materials to the gear, auras and items you choose and crafts them, each on its own interval.
 - **Memory Match**: plays the stand every 12 hours and remembers every card. You can skip rewards you don't want.
+- **Christmas Roulette**: during the Christmas event, spends your Snowflakes at the wheel every N minutes.
 - **Grail of Resonance**: offers an item when its biome starts.
 - **Codes**: redeems codes you type on the Items page or send to the Discord bot.
 - **Schedule**: uses an item or runs a task at a set time, on chosen days or once.
@@ -173,7 +174,7 @@ The tutorial walks you through all of this inside the macro (menu in the top lef
      uses before every walk). When the status shows **RECORDING**, walk the route and press **F8** to finish.
      Only `fishing_return` (Captain Flarg to the fishing spot) starts where you stand: play `fishing_sell` first. And
      `eden` starts where you arrive in Limbo, so the macro enters Limbo for it.
-   - The paths for fishing, `memory_match` and `eden` ship with defaults made at VIP speed, which may not fit your
+   - The paths for fishing, `memory_match`, `christmas_roulette` and `eden` ship with defaults made at VIP speed, which may not fit your
      server. Re-record the fishing ones if the log says the Fishing dialog isn't on screen after the walk.
 
 ## Hotkeys
@@ -195,8 +196,8 @@ You can change these on the General page.
   Roblox is in the background.
 - **Task order**: one thread owns the mouse and keyboard and runs tasks by priority: relaunch > Limbo >
   Eden > biome items > the Grail > merchants > aura unequip > daily login reward > interval items > Auto Roll >
-  codes > crafting / quest board / dailies / season pass / Memory Match / Jake's Workshop / buying from Captain Flarg /
-  storage upgrades. When nothing is due, it runs the idle activity.
+  codes > crafting / quest board / dailies / season pass / Memory Match / the Christmas Roulette / Jake's Workshop /
+  buying from Captain Flarg / storage upgrades. When nothing is due, it runs the idle activity.
 - **Waiting for you**: before clicking anything, the macro waits until you've stopped using the mouse and
   keyboard for a few seconds. You can turn this off on the General page.
 - **Disconnects**: disconnect lines caused by teleports (reason 285) are ignored. For real drops, the client
@@ -319,6 +320,21 @@ ones you don't want under **Rewards to skip**: they aren't paired on purpose, wh
 
 The walk is the `memory_match` path. The places are in the **Memory Match** calibration group, which the 1920x1080 presets
 include.
+
+## Christmas event
+
+Snowflakes come in by themselves while it's snowing, and much faster in an Aurora, so the macro only has to spend them. On
+the Christmas page, tick **Spin the wheel every** and choose how often. The macro walks to the Christmas Roulette (left of
+the Memory Match stand) and spins it for 500 Snowflakes at a time. The game doesn't show how many Snowflakes you have
+there, so without a limit it goes on until the wheel doesn't spin anymore. Tick **At most** if you save them for something
+else. What was won goes to the log, the stats and the webhook.
+
+The walk is the `christmas_roulette` path, and the places are in the **Christmas** calibration group, which the 1920x1080
+presets include.
+
+During the event, the island is snowy whenever there's no other biome. So the macro sees Snowy start after every other
+biome: you get a message each time, and items set for Snowy are used each time. Untick Snowy on the Biomes page if that's
+too much. Aurora works like any other biome.
 
 ## Jake's Workshop
 
