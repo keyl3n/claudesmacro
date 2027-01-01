@@ -54,28 +54,52 @@ fn read_hosts() -> Result<(bool, String)> {
     Ok((bom, String::from_utf8_lossy(body).into_owned()))
 }
 
-pub fn status_of(text: &str) -> HostsStatus {
-    let ours = text.contains(MARKER_START) && text.contains(MARKER_END);
-    let mut inside = false;
-    let mut other = false;
-    for line in text.lines() {
-        let t = line.trim();
-        if t == MARKER_START {
-            inside = true;
-            continue;
-        }
-        if t == MARKER_END {
-            inside = false;
-            continue;
-        }
-        if inside || t.starts_with('#') {
-            continue;
-        }
-        if t.split_whitespace().skip(1).any(|h| h.eq_ignore_ascii_case(DOMAIN)) {
-            other = true;
+/// Is this a line that blocks the domain and nothing else, like the ones in the macro's block?
+fn blocks_only_domain(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    words.next().is_some_and(|ip| !ip.starts_with('#'))
+        && words.next().is_some_and(|host| host.eq_ignore_ascii_case(DOMAIN))
+        && words.next().is_none()
+}
+
+/// The lines of the hosts file, each with whether it's the macro's: its marks, and the lines for the domain between
+/// them. If a mark is missing, because somebody edited the file, those right next to the other one count. Anything else
+/// is somebody else's, also inside the block.
+fn lines(text: &str) -> Vec<(&str, bool)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let is = |i: usize, mark: &str| lines[i].trim() == mark;
+    let is_mark = |i: usize| is(i, MARKER_START) || is(i, MARKER_END);
+    let mut ours: Vec<bool> = (0..lines.len()).map(is_mark).collect();
+    let marks: Vec<usize> = (0..lines.len()).filter(|&i| is_mark(i)).collect();
+    for (n, &mark) in marks.iter().enumerate() {
+        let next = marks.get(n + 1).copied();
+        if is(mark, MARKER_START) {
+            let whole = next.is_some_and(|i| is(i, MARKER_END));
+            for i in mark + 1..next.unwrap_or(lines.len()) {
+                if blocks_only_domain(lines[i]) {
+                    ours[i] = true;
+                } else if !whole {
+                    break;
+                }
+            }
+        } else if n == 0 || is(marks[n - 1], MARKER_END) {
+            for i in (0..mark).rev().take_while(|&i| blocks_only_domain(lines[i])) {
+                ours[i] = true;
+            }
         }
     }
-    HostsStatus { ours, other }
+    lines.into_iter().zip(ours).collect()
+}
+
+pub fn status_of(text: &str) -> HostsStatus {
+    let mut status = HostsStatus::default();
+    for (line, ours) in lines(text) {
+        let t = line.trim();
+        if !t.starts_with('#') && t.split_whitespace().skip(1).any(|h| h.eq_ignore_ascii_case(DOMAIN)) {
+            if ours { status.ours = true } else { status.other = true }
+        }
+    }
+    status
 }
 
 pub fn status() -> HostsStatus {
@@ -84,22 +108,7 @@ pub fn status() -> HostsStatus {
 
 /// Remove our block from `text` and optionally append a fresh one.
 pub fn rewrite(text: &str, enabled: bool) -> String {
-    let mut out: Vec<&str> = Vec::new();
-    let mut inside = false;
-    for line in text.lines() {
-        let t = line.trim();
-        if t == MARKER_START {
-            inside = true;
-            continue;
-        }
-        if t == MARKER_END {
-            inside = false;
-            continue;
-        }
-        if !inside {
-            out.push(line);
-        }
-    }
+    let mut out: Vec<&str> = lines(text).into_iter().filter(|(_, ours)| !ours).map(|(line, _)| line).collect();
     while out.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
         out.pop();
     }
@@ -246,6 +255,33 @@ mod tests {
         // Foreign entries are detected.
         assert!(status_of("0.0.0.0 assetdelivery.roblox.com\n").other);
         assert!(!status_of("# 0.0.0.0 assetdelivery.roblox.com\n").other);
+    }
+
+    /// Somebody edited the file by hand. Their entries have to survive, whatever became of the marks.
+    #[test]
+    fn a_damaged_block_takes_nothing_else_with_it() {
+        let file = |lines: &[&str]| lines.iter().map(|l| format!("{l}{EOL}")).collect::<String>();
+        let (v4, v6) = ("0.0.0.0 assetdelivery.roblox.com", ":: assetdelivery.roblox.com");
+        let (own, nas) = ("127.0.0.1 localhost", "192.168.1.5 nas.local");
+        let clean = file(&[own, nas]);
+        for damaged in [
+            // No end mark, no start mark, a start mark of its own before the whole block.
+            file(&[own, MARKER_START, v4, v6, nas]),
+            file(&[own, v4, v6, MARKER_END, nas]),
+            file(&[own, MARKER_START, v4, v6, nas, MARKER_START, v4, v6, MARKER_END]),
+            // An entry was put into the block.
+            file(&[own, MARKER_START, v4, nas, v6, MARKER_END]),
+        ] {
+            assert_eq!(status_of(&damaged), HostsStatus { ours: true, other: false }, "{damaged}");
+            assert_eq!(rewrite(&damaged, false), clean, "{damaged}");
+            let on = rewrite(&damaged, true);
+            assert_eq!(on, rewrite(&clean, true), "{damaged}");
+            assert_eq!(rewrite(&on, false), clean);
+        }
+        // A line for the domain that isn't next to a mark was there before the macro.
+        let theirs = file(&[v4, own, MARKER_START, v4, v6, nas]);
+        assert_eq!(rewrite(&theirs, false), file(&[v4, own, nas]));
+        assert_eq!(status_of(&theirs), HostsStatus { ours: true, other: true });
     }
 
     #[test]
