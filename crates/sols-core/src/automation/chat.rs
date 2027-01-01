@@ -27,8 +27,9 @@ fn icon_rect((x, y): (i32, i32)) -> Rect {
     Rect::new(x - 17, y - 15, 35, 31)
 }
 
-/// Whether the white icon in this picture is filled. `None` when there's no such icon.
-fn icon_filled(f: &Frame) -> Option<bool> {
+/// The white icon in this picture: its pixels, width and height. `None` when there is none, or a bright world
+/// behind hidden buttons, which fills everything.
+fn icon_size(f: &Frame) -> Option<(i32, i32, i32)> {
     let white = |x: i32, y: i32| f.local(x, y).is_some_and(|p| p.iter().all(|c| *c >= 190));
     let (mut n, mut left, mut right, mut top, mut bottom) = (0, i32::MAX, 0, i32::MAX, 0);
     for (x, y) in (0..f.height()).flat_map(|y| (0..f.width()).map(move |x| (x, y))).filter(|&(x, y)| white(x, y)) {
@@ -39,9 +40,32 @@ fn icon_filled(f: &Frame) -> Option<bool> {
         return None;
     }
     let (w, h) = (right - left + 1, bottom - top + 1);
-    // Something else: the microphone, which stands there while a server is still loading, is higher than wide, and
-    // a bright world behind hidden buttons fills everything.
-    if w < 14 || h < 10 || h > w || w == f.width() || h == f.height() {
+    (w < f.width() && h < f.height()).then_some((n, w, h))
+}
+
+/// Whether this is the microphone button. It takes the chat button's place while that one is hidden: when a server
+/// is still loading, and during the cutscene of a rare roll. It's higher than wide.
+fn is_microphone(f: &Frame) -> bool {
+    icon_size(f).is_some_and(|(_, w, h)| h > w && h >= 14)
+}
+
+/// Wait for the chat button if the microphone is in its place, where a click would switch the user's microphone on
+/// or off. False if it's still there after the longest cutscene.
+pub fn wait_for_button(ctx: &mut Ctx) -> Step<bool> {
+    let rect = icon_rect(ctx.point(BUTTON)?);
+    for _ in 0..60 {
+        if !ctx.grab(rect).is_some_and(|f| is_microphone(&f)) {
+            return Ok(true);
+        }
+        ctx.sleep_ms(500)?;
+    }
+    Ok(false)
+}
+
+/// Whether the white icon in this picture is filled. `None` when it isn't the chat's.
+fn icon_filled(f: &Frame) -> Option<bool> {
+    let (n, w, h) = icon_size(f)?;
+    if w < 14 || h < 10 || h > w {
         return None;
     }
     match n * 100 / (w * h) {
@@ -143,9 +167,24 @@ mod tests {
                 assert_eq!(icon_filled(&icon), Some(open), "{dx}, {dy}");
             }
         }
+        // The muted microphone, in the same place during a cutscene.
+        let microphone = include_bytes!("../../tests/fixtures/chat/icon_microphone.png").as_slice();
+        for (dx, dy) in [(0, 0), (-5, -4), (5, 4), (4, -4)] {
+            let f = frame_from_png(microphone, (106, 12)).unwrap();
+            let icon = f.crop(icon_rect((138 + dx, 35 + dy))).unwrap();
+            assert!(is_microphone(&icon) && icon_filled(&icon).is_none(), "{dx}, {dy}: {:?}", icon_size(&icon));
+        }
+        for png in [
+            include_bytes!("../../tests/fixtures/chat/icon_open.png").as_slice(),
+            include_bytes!("../../tests/fixtures/chat/icon_closed.png").as_slice(),
+        ] {
+            let f = frame_from_png(png, (106, 12)).unwrap();
+            assert!(!is_microphone(&f.crop(icon_rect((138, 35))).unwrap()));
+        }
         let nothing = |c: u8| Frame { rect: Rect::new(0, 0, 35, 31), bgra: vec![c; 35 * 31 * 4] };
         assert_eq!(icon_filled(&nothing(20)), None);
         assert_eq!(icon_filled(&nothing(250)), None);
+        assert!(!is_microphone(&nothing(20)) && !is_microphone(&nothing(250)));
     }
 
     /// What the button says in each screenshot of a folder (1920x1080, Roblox windowed):
