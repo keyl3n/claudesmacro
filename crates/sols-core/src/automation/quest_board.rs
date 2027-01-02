@@ -606,11 +606,14 @@ fn queue_deliveries(ctx: &Ctx) {
     }
 }
 
-/// So many walks in a row that don't end at the Grail mean that the recording doesn't work (anymore). One can be a
-/// prompt that wasn't read.
+/// So many visits in a row that don't end at the Grail mean that the walk doesn't work (anymore). One can be a prompt
+/// that wasn't read.
 const MAX_GRAIL_MISSES: u32 = 2;
 
-/// How the last walks to the Grail went. Each one takes a character reset and about two minutes.
+/// Walks per visit. It's the longest walk of all, and the character can slip off on the way.
+const GRAIL_WALKS: u32 = 2;
+
+/// How the last visits to the Grail went. Each walk takes a character reset and more than a minute.
 #[derive(Clone, Debug, Default)]
 pub struct GrailWalks {
     recording: String,
@@ -618,7 +621,7 @@ pub struct GrailWalks {
 }
 
 impl GrailWalks {
-    /// Note whether a walk `arrived`. True when it was the last one with this recording.
+    /// Note whether a visit `arrived`. True when it was the last one with this recording.
     fn walked(&mut self, recording: String, arrived: bool) -> bool {
         if self.recording != recording {
             *self = Self { recording, missed: 0 };
@@ -656,15 +659,29 @@ pub fn resonance(ctx: &mut Ctx, biome: &str) -> Step {
     let Some(item) = quests::resonance_item(&biome) else {
         return fail(format!("the Grail takes nothing during {biome}"));
     };
-    if !now.is_some_and(|n| crate::data::biomes::same_biome(&n, &biome)) {
-        ctx.log(format!("{biome} is over, so nothing is offered at the Grail"));
+    ctx.require_in_game()?;
+    let mut there = false;
+    for walk in 1..=GRAIL_WALKS {
+        if biome_over(ctx, &biome) {
+            return Ok(());
+        }
+        ui::prelude(ctx)?;
+        paths::play_named(ctx, "grail")?;
+        ctx.status(format!("Offering {item} at the Grail ({biome})"));
+        there = at_grail(ctx)?;
+        if there {
+            break;
+        }
+        if walk < GRAIL_WALKS {
+            ctx.log(format!(
+                "The Grail's prompt isn't on screen after the walk; walking there again ({walk} of {GRAIL_WALKS})"
+            ));
+        }
+    }
+    // The Grail takes another item in the next biome, and E would offer that one.
+    if biome_over(ctx, &biome) {
         return Ok(());
     }
-    ctx.require_in_game()?;
-    ui::prelude(ctx)?;
-    paths::play_named(ctx, "grail")?;
-    ctx.status(format!("Offering {item} at the Grail ({biome})"));
-    let there = at_grail(ctx)?;
     let shot = if there { String::new() } else { ctx.save_shot("grail", "no-prompt") };
     // Also when the prompt can't be read: away from the Grail, E offers nothing.
     ctx.tap("e", 80)?;
@@ -682,8 +699,8 @@ pub fn resonance(ctx: &mut Ctx, biome: &str) -> Step {
     };
     if last {
         let text = format!(
-            "The walk to the Grail of Resonance missed it {MAX_GRAIL_MISSES} times in a row, so the macro doesn't go there \
-             by itself until you record the 'grail' path again (Paths page) or an offer with \"Run now\" works."
+            "The walk to the Grail of Resonance missed it on {MAX_GRAIL_MISSES} visits in a row, so the macro doesn't go \
+             there by itself until you record the 'grail' path again (Paths page) or an offer with \"Run now\" works."
         );
         ctx.warn(&text);
         if ctx.cfg.webhook.status_messages {
@@ -699,6 +716,15 @@ pub fn resonance(ctx: &mut Ctx, biome: &str) -> Step {
     ctx.stat(Stat::GrailOffer);
     ctx.log(format!("Offered {item} at the Grail of Resonance for {biome}"));
     Ok(())
+}
+
+/// Whether `biome` has ended, with a note in the log.
+fn biome_over(ctx: &Ctx, biome: &str) -> bool {
+    let over = !ctx.current_biome().is_some_and(|now| crate::data::biomes::same_biome(&now, biome));
+    if over {
+        ctx.log(format!("{biome} is over, so nothing is offered at the Grail"));
+    }
+    over
 }
 
 /// Whether the Grail's prompt is up. It floats over the Grail, near the middle of the screen.
