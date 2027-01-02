@@ -164,17 +164,22 @@ The tutorial walks you through all of this inside the macro (menu in the top lef
    the macro reads there. The 1920x1080 windowed preset has every place that a feature needs. The fullscreen preset
    doesn't: there you have to pick the ones for merchants, the Fishing Shop's Buy tab, the Quest Board, crafting, the
    season pass and login reward, and a few in Auras and Quests.
-7. **Paths** page: press **Play** on the walks you'll use and watch where they end. Record `jake` for Jake's Workshop
-   and `grail` for the Grail of Resonance; the quest helpers use them too, and also `lime` and `stella`. Walk simple
-   ways, without turning the camera: only the keys are recorded.
+7. **Paths** page: press **Play** on the walks you'll use and watch where they end. Record `jake` for Jake's Workshop; the
+   quest helpers use it too, and also `lime` and `stella`. Walk simple ways, without turning the camera: only the keys are
+   recorded.
    - When you press Record, the macro first resets your character, aligns the camera and steps to the middle of the
      spawn pad (the same prelude it uses before every walk). When the status shows **RECORDING**, walk the route and
      press **F8** to finish.
      Only `fishing_return` (Captain Flarg to the fishing spot) starts where you stand: play `fishing_sell` first. And
      `eden` starts where you arrive in Limbo, so the macro enters Limbo for it.
-   - The paths for fishing, `quest_board`, `stella_cauldron`, `memory_match`, `christmas_roulette`, `fischl` and `eden`
-     ship with defaults made at VIP speed, which may not fit your server. Record one again if it often misses. For the
-     fishing ones, the log then says that the Fishing dialog isn't on screen after the walk.
+   - For long walks and walks with jumps, tick **Record from above**. The camera then looks straight down, and the macro
+     remembers each place where you stand still for a second. Do that above all before and after a jump. Whenever it walks,
+     it stops at these places, corrects its position and repeats a jump that failed. It starts again if it got lost. This
+     doesn't work inside caves or buildings, where the ceiling is in the way. At the end, tilt the camera back if you want to
+     see the button of the place.
+   - The paths for fishing, `quest_board`, `stella_cauldron`, `grail`, `memory_match`, `christmas_roulette`, `fischl` and
+     `eden` ship with defaults made at VIP speed, which may not fit your server. Record one again if it often misses. For
+     the fishing ones, the log then says that the Fishing dialog isn't on screen after the walk.
 
 ## Hotkeys
 
@@ -416,7 +421,15 @@ wrong click is still possible. This check needs the **Item description** area on
 On the Items page, tick the items the macro may offer. When one of their biomes starts, it walks to the Grail with the
 `grail` path and offers one item. If it can't read the Grail's prompt there, it says so in the log with a screenshot. After two
 such walks in a row it stops going there by itself until you record the path again or an offer by hand works. **Offer now**
-does it for the biome that is active. The path is long, so check with **Play** now and then that it still ends there.
+does it for the biome that is active.
+
+The macro knows the way: up the mountain, over its ledges and up three ladders, in about two and a half minutes. It checks
+its position after every jump and tries again if one failed. It was only tried with VIP; without it, the character doesn't
+jump as far. If you've recorded `grail` yourself, yours is used. Press **Delete** next to it on the Paths page to get the
+built-in walk.
+
+Windy, Snowy and Rainy often last only two minutes, so they can be over before the character is there. The macro then stops
+the walk and keeps the item.
 
 ## Schedule
 

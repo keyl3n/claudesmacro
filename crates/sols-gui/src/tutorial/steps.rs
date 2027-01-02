@@ -409,8 +409,8 @@ pub const CHAPTERS: &[Chapter] = &[
                          each at the same moment and for just as long.",
                     ),
                     Text(
-                        "It can't see where it's going, so everything has to be as it was during the recording. That's \
-                         why it does this before every walk:",
+                        "It can't see where it's going while it walks, so everything has to be as it was during the \
+                         recording. That's why it does this before every walk:",
                     ),
                     Bullet("It takes off your aura, because some auras change how fast you walk."),
                     Bullet("It resets your character, so that you start at the spawn."),
@@ -419,7 +419,11 @@ pub const CHAPTERS: &[Chapter] = &[
                         "It steps to the middle of the spawn pad, because the game puts you on a different spot of it \
                          every time.",
                     ),
-                    Text("Two settings here are important for that:"),
+                    Text(
+                        "Longer walks also have places on the way where the macro stops and looks where it is. It steps \
+                         exactly onto that place, and it repeats a jump that failed.",
+                    ),
+                    Text("Two settings here are important for walks:"),
                     Bullet(
                         "**I own VIP** has to be right, because VIP characters walk faster. Without VIP, the macro holds \
                          the keys longer on walks that were recorded with it.",
@@ -436,11 +440,12 @@ pub const CHAPTERS: &[Chapter] = &[
                     Text("Every row is a walk, and its status says if the macro has it:"),
                     Bullet(
                         "**default**: it comes with the macro. These are the walks for fishing, and the ones to the \
-                         Quest Board, Stella's cauldron, Memory Match, the Christmas Roulette, Fischl and Eden.",
+                         Quest Board, Stella's cauldron, the Grail, Memory Match, the Christmas Roulette, Fischl and \
+                         Eden.",
                     ),
                     Bullet(
-                        "**missing**: you have to record it if you want to use the feature. Jake and the Grail have \
-                         features of their own, and Lime, Stella and the obby are only for quests.",
+                        "**missing**: you have to record it if you want to use the feature. Jake has a feature of his \
+                         own, and Lime, Stella and the obby are only for quests.",
                     ),
                     Bullet("**recorded**: you've done that already."),
                     Text("Try a default walk before you rely on it:"),
@@ -484,6 +489,11 @@ pub const CHAPTERS: &[Chapter] = &[
                          isn't recorded.",
                     ),
                     Numbered(
+                        "For a long walk or one with jumps, tick **Record from above** first. Stand still for a second now \
+                         and then, above all before and after a jump. The macro remembers what it looks like there and \
+                         checks its position at these places whenever it walks.",
+                    ),
+                    Numbered(
                         "Stop where the game shows the button for that place, like See Quests or Craft Potion. Don't press \
                          it. The macro does that itself.",
                     ),
@@ -508,7 +518,8 @@ pub const CHAPTERS: &[Chapter] = &[
                     Text("Press **Play** two or three times after you recorded a walk. If it doesn't arrive:"),
                     Bullet(
                         "It ends somewhere else every time: there's a jump or a narrow spot on the way that only works \
-                         sometimes. Record a way around it.",
+                         sometimes. Record it again with **Record from above** and stand still for a second before and \
+                         after that spot, or go around it.",
                     ),
                     Bullet(
                         "It's always a little too short or too far: check **I own VIP** on the General page, then record \
@@ -769,7 +780,10 @@ pub const CHAPTERS: &[Chapter] = &[
                         "Some biomes have an item you can offer at the Grail while they're active. The macro can walk \
                          there and offer it when the biome starts.",
                     ),
-                    Numbered("Record the walk to the Grail on the Paths page. It has to end right next to it."),
+                    Numbered(
+                        "On the Paths page, press **Play** next to the walk to the Grail and watch if it arrives. It takes \
+                         about two and a half minutes.",
+                    ),
                     Numbered("Tick the items it may offer. Each offering uses one up."),
                     Numbered("Try it with **Offer now** during one of those biomes."),
                 ],
