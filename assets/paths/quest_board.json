@@ -1,0 +1,51 @@
+{
+ "version": 1,
+ "name": "quest_board",
+ "vip": true,
+ "created": "ClaudesMacro v2.0.0 default",
+ "note": "Spawn -> Quest Board (after reset + camera/zoom normalization, VIP speed, no aura). Tested in the game on 2027-01-01.",
+ "camera_turn_px": 360,
+ "recorded_aura": "_None_",
+ "events": [
+  {
+   "t": 0.0,
+   "type": "key_down",
+   "key": "w"
+  },
+  {
+   "t": 2.893924,
+   "type": "key_down",
+   "key": "space"
+  },
+  {
+   "t": 3.117924,
+   "type": "key_up",
+   "key": "space"
+  },
+  {
+   "t": 4.142996,
+   "type": "key_down",
+   "key": "a"
+  },
+  {
+   "t": 4.187007,
+   "type": "key_up",
+   "key": "w"
+  },
+  {
+   "t": 5.046935,
+   "type": "key_down",
+   "key": "w"
+  },
+  {
+   "t": 5.094895,
+   "type": "key_up",
+   "key": "a"
+  },
+  {
+   "t": 6.037869,
+   "type": "key_up",
+   "key": "w"
+  }
+ ]
+}
