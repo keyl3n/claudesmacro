@@ -30,6 +30,8 @@ const BUNDLED: &[(&str, &str)] = &[
     ("christmas_roulette", include_str!("../../../../assets/paths/christmas_roulette.json")),
     ("fischl", include_str!("../../../../assets/paths/fischl.json")),
     ("eden", include_str!("../../../../assets/paths/eden.json")),
+    ("quest_board", include_str!("../../../../assets/paths/quest_board.json")),
+    ("stella_cauldron", include_str!("../../../../assets/paths/stella_cauldron.json")),
 ];
 
 /// Keys a path may press (others in a recording are ignored on playback).
