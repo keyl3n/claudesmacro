@@ -343,8 +343,9 @@ fn grail(app: &mut App, ui: &mut Ui) {
     });
     help(
         ui,
-        "Walks to the Grail with the 'grail' path and offers one. It uses the item up. The path is long and has to be \
-         recorded on the Paths page first; press Play there and check that it still ends at the Grail.",
+        "Walks to the Grail with the 'grail' path and offers one. It uses the item up. The walk takes about two and a \
+         half minutes; press Play on the Paths page once and check that it ends at the Grail. Windy, Snowy and Rainy \
+         are often over before the character is there. The macro then stops the walk and keeps the item.",
     );
 }
 
