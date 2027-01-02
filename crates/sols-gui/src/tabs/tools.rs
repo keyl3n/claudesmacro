@@ -15,7 +15,7 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
     help(
         ui,
         "A path is a recording of the keys you press on the way to a place. The macro presses them again with the same \
-         timing, and doesn't see where it ends up. Before every walk it takes off your aura, resets your character \
+         timing. Before every walk it takes off your aura, resets your character \
          and aligns the camera. It does the same before a recording, so stand still until the status says \
          RECORDING, then walk and press the stop hotkey.",
     );
@@ -39,6 +39,13 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
          another way (the Quest Board can only be opened facing the other way). It is saved into the recording, so \
          change it before recording. About 360 px = half a turn at Roblox camera sensitivity 1; use Test to check \
          (it resets your character and turns the camera without recording).",
+    );
+    ui.checkbox(&mut app.draft.paths.record_from_above, "Record from above");
+    help(
+        ui,
+        "For long walks and walks with jumps. The camera looks straight down while you record, and the macro remembers \
+         every place where you stand still for a second. When it walks, it stops there, corrects its position and repeats \
+         a jump that failed. Not inside caves or buildings, where the ceiling is in the way.",
     );
     let top = tutorial::top(ui);
     egui::Grid::new("path_slots").num_columns(7).striped(true).show(ui, |ui| {
@@ -86,6 +93,7 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
                 app.engine.run_now(TaskKind::RecordPath {
                     name: file.clone(),
                     camera_turn_px: turn,
+                    from_above: app.draft.paths.record_from_above,
                     start: path_start(slot),
                 });
             }
@@ -120,7 +128,8 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
                     Some(a) => format!(", aura \"{a}\""),
                     None => String::new(),
                 };
-                format!("{} events, {:.1}s, {}{aura}", p.events.len(), p.duration_s(), p.created)
+                let stops = if p.stops.is_empty() { String::new() } else { format!(", from above with {} stops", p.stops.len()) };
+                format!("{} events, {:.1}s, {}{aura}{stops}", p.events.len(), p.duration_s(), p.created)
             });
             ui.label(format!("{name}  ({})", info.unwrap_or_default()));
             if with_aura
@@ -152,6 +161,7 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
             app.engine.run_now(TaskKind::RecordPath {
                 name: name.to_string(),
                 camera_turn_px: 0,
+                from_above: app.draft.paths.record_from_above,
                 start: PathStart::Spawn,
             });
         }

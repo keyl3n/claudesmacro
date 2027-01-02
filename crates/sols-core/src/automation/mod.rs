@@ -19,6 +19,7 @@ pub mod fishing_shop;
 pub mod fishing_vision;
 pub mod game_digits;
 pub mod items;
+pub mod landmarks;
 pub mod limbo;
 pub mod memory_cards;
 pub mod memory_match;
