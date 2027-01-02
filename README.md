@@ -164,15 +164,17 @@ The tutorial walks you through all of this inside the macro (menu in the top lef
    the macro reads there. The 1920x1080 windowed preset has every place that a feature needs. The fullscreen preset
    doesn't: there you have to pick the ones for merchants, the Fishing Shop's Buy tab, the Quest Board, crafting, the
    season pass and login reward, and a few in Auras and Quests.
-7. **Paths** page: record `quest_board` and `stella_cauldron`. Record `jake` for Jake's Workshop and `grail` for the
-   Grail of Resonance; the quest helpers use them too, and also `lime` and `stella`. Walk simple ways, without turning
-   the camera: only the keys are recorded.
-   - When you press Record, the macro first resets your character and aligns the camera (the same prelude it
-     uses before every walk). When the status shows **RECORDING**, walk the route and press **F8** to finish.
+7. **Paths** page: press **Play** on the walks you'll use and watch where they end. Record `jake` for Jake's Workshop
+   and `grail` for the Grail of Resonance; the quest helpers use them too, and also `lime` and `stella`. Walk simple
+   ways, without turning the camera: only the keys are recorded.
+   - When you press Record, the macro first resets your character, aligns the camera and steps to the middle of the
+     spawn pad (the same prelude it uses before every walk). When the status shows **RECORDING**, walk the route and
+     press **F8** to finish.
      Only `fishing_return` (Captain Flarg to the fishing spot) starts where you stand: play `fishing_sell` first. And
      `eden` starts where you arrive in Limbo, so the macro enters Limbo for it.
-   - The paths for fishing, `memory_match`, `christmas_roulette`, `fischl` and `eden` ship with defaults made at VIP speed,
-     which may not fit your server. Re-record the fishing ones if the log says the Fishing dialog isn't on screen after the walk.
+   - The paths for fishing, `quest_board`, `stella_cauldron`, `memory_match`, `christmas_roulette`, `fischl` and `eden`
+     ship with defaults made at VIP speed, which may not fit your server. Record one again if it often misses. For the
+     fishing ones, the log then says that the Fishing dialog isn't on screen after the walk.
 
 ## Hotkeys
 

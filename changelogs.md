@@ -45,6 +45,9 @@ This version fixes the problems found in a check of the whole macro, and adds th
 - **Fixed your webhook address and private server link ending up in the log.** Anybody who has the webhook address can post to your channel. If you've shared a log with an error about the webhook in it, make a new webhook
 - **Fixed damaged settings and stats being replaced by empty ones.** If a file can't be read, for example after a power cut, it's now kept under another name and the Status page tells you
 - **Fixed the logs folder growing without end.** The macro now keeps the newest 200 screenshots of problems and the newest 20 recordings of lost fish. **The first start of this version deletes the older ones.** You can change both numbers on the General page afterwards, and to keep a single file, move it to another folder first
+- **Fixed walks starting from a different spot every time.** The game puts you on a random spot of the spawn pad after a reset, and a walk carried that difference to its end. The macro now steps to the middle of the pad before every walk and every recording
+  - If one of your own walks now misses more often than before, record it again. A new recording also starts in the middle of the pad
+- **Added walks to the Quest Board and Stella's cauldron.** You don't have to record them anymore. A walk you've recorded yourself stays in use
 - **Fixed fish being left over after a sale.** **Sell All** only sells one kind of fish. The macro clicked it 15 times at most, and there are 56 kinds. It now clicks it up to 56 times per visit and stops when nothing is left. You can change the number on the Fishing page
   - Removed the **Use Sell All** checkbox, which never did anything. The macro always uses Sell All
 - **Added more to the tutorial about calibration and walks.** Both now have their own chapter that explains how they work, what you need, how to record a walk, and what to do when the macro clicks next to a button or walks to the wrong place
