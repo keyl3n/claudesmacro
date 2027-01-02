@@ -85,10 +85,15 @@ and returns `Step<T>` (`Result<T, Abort>`).
 - `Ctx::cfg` is a snapshot from when the task started.
 - A task equal to one that is already queued is dropped.
 
-Walks (`automation/paths.rs`) are recorded key presses replayed on the clock; nothing checks where the character ends up.
-They only work after `ui::prelude` (unequip aura, reset character, align camera, normalize zoom, step to the middle of
-the spawn pad), so a change to the prelude can break every recorded path. `data/paths` overrides the defaults in
-`assets/paths`.
+Walks (`automation/paths.rs`) are recorded key presses replayed on the clock. They only work after `ui::prelude` (unequip
+aura, reset character, align camera, normalize zoom, step to the middle of the spawn pad), so a change to the prelude can
+break every recorded path. `data/paths` overrides the defaults in `assets/paths`.
+
+Nothing checks where the character is, except at a walk's stops: places where it stood still during a recording "from
+above". There `automation/landmarks.rs` compares the edges of the blocks around the character with a saved map, steps exactly
+onto the place, and the walk goes on from another stop if that's where the character is (a failed jump). It only works with
+the camera looking straight down, and the game hides many prompts ("E Talk") from there, so the camera is tilted back after
+the last stop. A walk without VIP takes longer, but a jump doesn't, so it gets less far.
 
 ### Adding a task
 
