@@ -214,6 +214,24 @@ pub fn turn_camera(ctx: &mut Ctx, px: i32) -> Step {
     ctx.sleep_ms(250)
 }
 
+/// Turn the camera until it looks straight down at the character, as far as the game allows.
+pub fn look_down(ctx: &mut Ctx) -> Step {
+    tilt_camera(ctx, 300)
+}
+
+/// From [`look_down`] back to the angle that a walk begins with. Many of the game's prompts ("E Talk") don't appear when
+/// the camera looks from above.
+pub fn look_ahead(ctx: &mut Ctx) -> Step {
+    tilt_camera(ctx, -122)
+}
+
+fn tilt_camera(ctx: &mut Ctx, px: i32) -> Step {
+    ctx.focus()?;
+    let (cx, cy) = ctx.client()?.center();
+    input::right_drag(cx, cy, 0, px, 24);
+    ctx.sleep_ms(250)
+}
+
 /// Deterministic start for every recorded walk: (unequip) -> reset -> camera -> zoom -> middle of the spawn pad.
 /// The chat stays as the user left it (open is fine: it's only closed for a moment where it covers a button).
 pub fn prelude(ctx: &mut Ctx) -> Step {

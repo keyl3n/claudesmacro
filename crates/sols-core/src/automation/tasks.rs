@@ -115,6 +115,8 @@ pub enum TaskKind {
         name: String,
         /// Camera turn after the alignment (see `ui::turn_camera`); saved into the path file.
         camera_turn_px: i32,
+        /// See [`paths::record`].
+        from_above: bool,
         start: PathStart,
     },
     /// Camera alignment + turn without recording, to check which way a recording would face.
@@ -501,7 +503,9 @@ fn run_kind(ctx: &mut Ctx, kind: &TaskKind) -> Step {
             paths::go_to_start(ctx, path_start(name))?;
             paths::play_named(ctx, name)
         }
-        TaskKind::RecordPath { name, camera_turn_px, start } => paths::record(ctx, name, *camera_turn_px, *start),
+        TaskKind::RecordPath { name, camera_turn_px, from_above, start } => {
+            paths::record(ctx, name, *camera_turn_px, *from_above, *start)
+        }
         TaskKind::TestCamera { turn_px } => {
             ctx.require_in_game()?;
             ui::prelude(ctx)?;

@@ -2,11 +2,15 @@
 //! replayed on the wall clock (EndSol `_replay_walk_path`). Compatible with EndSol/Noteab files
 //! (`{"events":[{"t","type":"key_down|key_up|mouse_*","key"|"button","x","y"}]}`).
 //!
-//! A walk is open loop: nothing checks where the character is, so every key has to change at the
+//! Between two [`Stop`]s nothing checks where the character is, so every key has to change at the
 //! moment it changed while recording. Recording timestamps keys to the microsecond in the hook;
 //! playback runs at time-critical priority, spins the last 2 ms before each key and sends keys
 //! that change together in one `SendInput`. The equipped aura is saved too, since movement auras
 //! change walk speed and a walk only retraces its recording with the same one.
+//!
+//! Where the character stood still while recording, the walk has a stop: a map of what it looks like there
+//! ([`landmarks`]). Playback steps exactly onto that place before it walks on. When the character is at
+//! another stop instead, because a jump failed or went too far, it goes on from that one.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -20,6 +24,7 @@ use crate::platform::{input, keys, timing};
 use crate::util::{Saved, load_saved};
 
 use super::ctx::{Abort, Ctx, Step, fail};
+use super::landmarks::{self, At, Map};
 use super::{clip, ui};
 
 const BUNDLED: &[(&str, &str)] = &[
@@ -40,6 +45,9 @@ const ALLOWED: &[&str] = &["w", "a", "s", "d", "space", "e", "f", "shift"];
 /// `recorded_aura` when no aura was equipped (the game's own wording in its presence).
 pub const NO_AURA: &str = "_None_";
 
+/// Standing still for so long while recording makes a [`Stop`].
+const STOP: Duration = Duration::from_millis(500);
+
 /// Playback sleeps until this long before each key, then spins.
 const SPIN: Duration = Duration::from_millis(2);
 
@@ -58,6 +66,15 @@ pub struct PathEvent {
     pub y: Option<i32>,
 }
 
+/// A place on the way where the character stands still, with all keys up.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Stop {
+    /// When the map was made.
+    pub t: f64,
+    /// What it looks like there, see [`Map::encode`].
+    pub map: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 pub struct PathFile {
@@ -74,6 +91,9 @@ pub struct PathFile {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recorded_aura: Option<String>,
     pub events: Vec<PathEvent>,
+    /// With any of these, the camera looks straight down during the walk.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stops: Vec<Stop>,
 }
 
 fn is_zero(v: &i32) -> bool {
@@ -179,18 +199,46 @@ pub fn play_named(ctx: &mut Ctx, slot: &str) -> Step {
     play_named_unless(ctx, slot, &|| false).map(|_| ())
 }
 
-/// The same, but the walk ends as soon as `lost` says that the character isn't on its way anymore. Returns
+/// The same, but the walk ends as soon as `gone` says that the character isn't on its way anymore. Returns
 /// whether it was walked to the end.
-pub fn play_named_unless(ctx: &mut Ctx, slot: &str, lost: &dyn Fn() -> bool) -> Step<bool> {
+pub fn play_named_unless(ctx: &mut Ctx, slot: &str, gone: &dyn Fn() -> bool) -> Step<bool> {
     let file = ctx.cfg.paths.slots.get(slot).cloned().unwrap_or_else(|| slot.to_string());
     let Some(path) = load(&file) else {
         return fail(format!("no path recorded for '{slot}' (Paths page)"));
     };
-    play(ctx, &path, lost)
+    // Only what starts at the spawn can be started again.
+    let tries = if crate::config::path_start(slot) == PathStart::Spawn { WALKS } else { 1 };
+    for walk in 1..=tries {
+        match play(ctx, &path, walk == tries, gone)? {
+            Walk::Done => return Ok(true),
+            Walk::Gone => return Ok(false),
+            Walk::Lost if gone() => return Ok(false),
+            Walk::Lost => {
+                ctx.log(format!("The walk '{}' went wrong on the way; starting again ({walk} of {tries})", path.name));
+                ui::prelude(ctx)?;
+            }
+        }
+    }
+    Ok(true)
 }
 
-/// Replay key events on the wall clock. A pause in the middle aborts the walk (position unknown).
-fn play(ctx: &mut Ctx, path: &PathFile, lost: &dyn Fn() -> bool) -> Step<bool> {
+/// How often a walk is started at most when the macro sees that it goes wrong.
+const WALKS: u32 = 3;
+
+/// A way that is shorter than this, in seconds, is walked again when the character only got next to its end.
+const AGAIN: f64 = 1.5;
+
+enum Walk {
+    Done,
+    /// The caller said that the character isn't on its way anymore.
+    Gone,
+    /// The character isn't at any place of the walk.
+    Lost,
+}
+
+/// Replay key events on the wall clock, from stop to stop. A pause in the middle aborts the walk (position
+/// unknown). On the `last` try, the walk goes on also when the macro doesn't know where the character is.
+fn play(ctx: &mut Ctx, path: &PathFile, last: bool, gone: &dyn Fn() -> bool) -> Step<Walk> {
     let mut mult = ctx.cfg.paths.speed_multiplier.clamp(0.25, 4.0) as f64;
     if path.vip && !ctx.cfg.general.vip {
         mult *= 1.22;
@@ -218,22 +266,83 @@ fn play(ctx: &mut Ctx, path: &PathFile, lost: &dyn Fn() -> bool) -> Step<bool> {
         }
     }
     ui::turn_camera(ctx, path.camera_turn_px)?;
+    if !path.stops.is_empty() {
+        ui::look_down(ctx)?;
+    }
     ctx.status(format!("Walking path '{}' ({:.1}s)", path.name, path.duration_s() * mult));
     ctx.focus()?;
     let pauses_before = ctx.shared.control.pause_count();
-    let base = steps[0].0;
+    let ways = ways(steps, &path.stops);
+    let places: Vec<Option<Map>> = path.stops.iter().map(|s| Map::decode(&s.map)).collect();
+    let result = ctx.critical(|ctx| {
+        let (mut next, mut walked, mut unknown) = (0, 0, 0);
+        loop {
+            if next == places.len() && next > 0 {
+                // An E at the end needs the prompt.
+                ui::look_ahead(ctx)?;
+            }
+            if !walk(ctx, &ways[next], mult, pauses_before, gone)? {
+                return Ok(Walk::Gone);
+            }
+            walked += 1;
+            if next == places.len() {
+                return Ok(Walk::Done);
+            }
+            let t = path.stops[next].t;
+            // The map was made a moment after the last key, maybe when the character had landed.
+            let still = ways[next].last().map_or(0.0, |l| t - l.0);
+            ctx.sleep_ms((still * 1000.0) as u64)?;
+            let at = landmarks::settle(ctx, &places, next)?;
+            let (At::Place(i) | At::NextTo(i)) = at else {
+                unknown += 1;
+                ctx.log(format!("Walk '{}': stop {} isn't where the character is", path.name, next + 1));
+                // One can be a cloud or something that wasn't there before.
+                if unknown == 2 && !last {
+                    return Ok(Walk::Lost);
+                }
+                next += 1;
+                // Nobody knows if it's still falling, so wait for as long as the recording does.
+                let pause = ways[next].first().map_or(0.0, |f| f.0 - t);
+                ctx.sleep_ms((pause * 1000.0) as u64)?;
+                continue;
+            };
+            unknown = 0;
+            if at != At::Place(next) {
+                let next_to = if matches!(at, At::NextTo(_)) { "next to " } else { "" };
+                ctx.log(format!("Walk '{}': {next_to}stop {} instead of {}", path.name, i + 1, next + 1));
+            }
+            if walked > 2 * ways.len() + 6 {
+                // A jump that never works would be tried forever.
+                if !last {
+                    return Ok(Walk::Lost);
+                }
+                next = next.max(i) + 1;
+            } else {
+                // A ledge that the last jump didn't reach. A longer way can't be walked again from its end.
+                let again = at == At::NextTo(i) && length(&ways[i]) < AGAIN;
+                next = if again { i } else { i + 1 };
+            }
+        }
+    });
+    ctx.moved = true;
+    result
+}
+
+/// Press the keys of one way at their times. Returns false when `gone` says to stop.
+fn walk(ctx: &mut Ctx, steps: &[Keys], mult: f64, pauses_before: u64, gone: &dyn Fn() -> bool) -> Step<bool> {
+    let Some(base) = steps.first().map(|(t, _)| *t) else { return Ok(true) };
     let mut held: HashSet<u16> = HashSet::new();
     let priority = timing::TimeCritical::enter();
     let start = Instant::now();
-    let result = ctx.critical(|ctx| {
-        for (t, step) in &steps {
+    let mut press = || {
+        for (t, step) in steps {
             let due = start + Duration::from_secs_f64(((t - base) * mult).max(0.0));
             loop {
                 ctx.checkpoint()?;
                 if ctx.shared.control.pause_count() != pauses_before {
                     return Err(Abort::Failed("paused during a walk; position unknown".into()));
                 }
-                if lost() {
+                if gone() {
                     return Ok(false);
                 }
                 let now = Instant::now();
@@ -260,18 +369,37 @@ fn play(ctx: &mut Ctx, path: &PathFile, lost: &dyn Fn() -> bool) -> Step<bool> {
             input::key_events(&send);
         }
         Ok(true)
-    });
+    };
+    let result = press();
     drop(priority);
     for vk in held {
         input::key_up(vk);
     }
-    ctx.moved = true;
     result
 }
 
+/// The ways between the `stops`, and the rest after the last one.
+fn ways(mut steps: Vec<Keys>, stops: &[Stop]) -> Vec<Vec<Keys>> {
+    let mut ways = Vec::new();
+    for stop in stops {
+        let rest = steps.split_off(steps.partition_point(|(t, _)| *t <= stop.t));
+        ways.push(std::mem::replace(&mut steps, rest));
+    }
+    ways.push(steps);
+    ways
+}
+
+/// How many seconds a way takes.
+fn length(way: &[Keys]) -> f64 {
+    way.last().map_or(0.0, |l| l.0 - way[0].0)
+}
+
+/// Keys (and whether they go down) that change at the same moment.
+type Keys = (f64, Vec<(u16, bool)>);
+
 /// Playable key events grouped by time: keys that change at the same moment go out together.
-fn batches(events: &[&PathEvent]) -> Vec<(f64, Vec<(u16, bool)>)> {
-    let mut out: Vec<(f64, Vec<(u16, bool)>)> = Vec::new();
+fn batches(events: &[&PathEvent]) -> Vec<Keys> {
+    let mut out: Vec<Keys> = Vec::new();
     for ev in events {
         let Some(vk) = ev.key.as_deref().and_then(keys::vk_from_name) else { continue };
         let key = (vk, ev.kind == "key_down");
@@ -354,8 +482,9 @@ pub fn go_to_start(ctx: &mut Ctx, start: PathStart) -> Step {
 }
 
 /// Record a path: [`go_to_start`] (so recordings start from the same spot/camera) and the optional
-/// camera turn, then capture physical key presses until the record-stop hotkey (F8) or Stop.
-pub fn record(ctx: &mut Ctx, name: &str, camera_turn_px: i32, start: PathStart) -> Step {
+/// camera turn, then capture physical key presses until the record-stop hotkey (F8) or Stop. `from_above`, each place
+/// where the user stands still becomes a [`Stop`].
+pub fn record(ctx: &mut Ctx, name: &str, camera_turn_px: i32, from_above: bool, start: PathStart) -> Step {
     use std::sync::atomic::Ordering;
     // Better now than after the walk.
     if let Err(e) = file_for(name) {
@@ -364,6 +493,9 @@ pub fn record(ctx: &mut Ctx, name: &str, camera_turn_px: i32, start: PathStart) 
     ctx.require_in_game()?;
     go_to_start(ctx, start)?;
     ui::turn_camera(ctx, camera_turn_px)?;
+    if from_above {
+        ui::look_down(ctx)?;
+    }
     let recorded_aura = current_aura(ctx);
     let shared = ctx.shared.clone();
     shared.record_stop.store(false, Ordering::SeqCst);
@@ -374,6 +506,9 @@ pub fn record(ctx: &mut Ctx, name: &str, camera_turn_px: i32, start: PathStart) 
     let mut events: Vec<PathEvent> = Vec::new();
     let mut first: Option<Instant> = None;
     let mut down: HashSet<u16> = HashSet::new();
+    let mut stops: Vec<Stop> = Vec::new();
+    // When the last key went up, until a map was made of the place.
+    let mut still: Option<Instant> = None;
     let outcome = loop {
         if let Err(e) = ctx.checkpoint() {
             break Err(e);
@@ -390,6 +525,7 @@ pub fn record(ctx: &mut Ctx, name: &str, camera_turn_px: i32, start: PathStart) 
             if !k.down {
                 down.remove(&k.vk);
             }
+            still = down.is_empty().then_some(k.at);
             let t0 = *first.get_or_insert(k.at);
             events.push(PathEvent {
                 t: k.at.saturating_duration_since(t0).as_micros() as f64 / 1e6,
@@ -400,7 +536,22 @@ pub fn record(ctx: &mut Ctx, name: &str, camera_turn_px: i32, start: PathStart) 
                 y: None,
             });
         }
-        if shared.record_stop.swap(false, Ordering::SeqCst) {
+        let finish = shared.record_stop.swap(false, Ordering::SeqCst);
+        if let (Some(since), Some(t0)) = (still, first)
+            && from_above
+            && (since.elapsed() >= STOP || finish)
+        {
+            still = None;
+            let t = t0.elapsed().as_secs_f64();
+            let map = ctx.client().ok().and_then(landmarks::look);
+            // Not when the user walked on in the meantime.
+            if shared.listener.keys.is_empty()
+                && let Some(map) = map
+            {
+                stops.push(Stop { t, map: map.encode() });
+            }
+        }
+        if finish {
             break Ok(());
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -427,9 +578,15 @@ pub fn record(ctx: &mut Ctx, name: &str, camera_turn_px: i32, start: PathStart) 
         camera_turn_px,
         recorded_aura,
         events,
+        stops,
     };
     save(&p).map_err(|e| Abort::Failed(e.to_string()))?;
-    let msg = format!("Saved path '{name}' ({} events, {:.1}s)", p.events.len(), p.duration_s());
+    let stops = match p.stops.len() {
+        _ if !from_above => String::new(),
+        0 => ". It has no place where the macro can check its position: stand still for a second now and then".into(),
+        n => format!(". The macro checks its position at {n} places"),
+    };
+    let msg = format!("Saved path '{name}' ({} events, {:.1}s){stops}", p.events.len(), p.duration_s());
     ctx.log(msg.clone());
     shared.notice(msg);
     ctx.moved = true;
@@ -477,6 +634,41 @@ mod tests {
         assert_eq!(b.len(), 3);
         assert_eq!(b[1], (1.25, vec![(w, false), (a, true)]));
         assert_eq!(b[2], (2.0, vec![(a, false)]));
+    }
+
+    #[test]
+    fn a_walk_is_split_at_its_stops() {
+        let evs =
+            [key(0.0, "key_down", "w"), key(1.0, "key_up", "w"), key(2.0, "key_down", "a"), key(2.5, "key_up", "a")];
+        let steps = batches(&evs.iter().collect::<Vec<_>>());
+        let stop = |t: f64| Stop { t, map: String::new() };
+        assert_eq!(ways(steps.clone(), &[]), std::slice::from_ref(&steps));
+        assert_eq!(ways(steps.clone(), &[stop(1.5)]), [steps[..2].to_vec(), steps[2..].to_vec()]);
+        // Nothing comes after a stop at the end, or between two.
+        assert_eq!(
+            ways(steps.clone(), &[stop(1.5), stop(1.6), stop(3.0)]),
+            [steps[..2].to_vec(), vec![], steps[2..].to_vec(), vec![]]
+        );
+        assert_eq!(length(&steps[2..]), 0.5);
+        assert_eq!(length(&[]), 0.0);
+    }
+
+    #[test]
+    fn the_keys_are_up_at_every_stop() {
+        for (name, json) in BUNDLED {
+            let p: PathFile = serde_json::from_str(json).unwrap();
+            let events: Vec<&PathEvent> = p.events.iter().collect();
+            for (i, way) in ways(batches(&events), &p.stops).iter().enumerate() {
+                let mut down = HashSet::new();
+                for (vk, press) in way.iter().flat_map(|(_, keys)| keys) {
+                    assert!(if *press { down.insert(*vk) } else { down.remove(vk) }, "{name}, way {}", i + 1);
+                }
+                assert!(down.is_empty(), "{name}, way {}", i + 1);
+            }
+            for (i, stop) in p.stops.iter().enumerate() {
+                assert!(Map::decode(&stop.map).is_some(), "{name}, stop {}", i + 1);
+            }
+        }
     }
 
     #[test]

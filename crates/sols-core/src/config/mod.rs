@@ -1349,6 +1349,9 @@ pub struct PathsConfig {
     /// alignment when that slot is recorded. Missing = no turn. The turn is stored in the path
     /// file, so changing this only affects new recordings.
     pub camera_turn_px: BTreeMap<String, i32>,
+    /// New recordings are made with the camera looking straight down, so that the macro can check its position on
+    /// the way.
+    pub record_from_above: bool,
 }
 
 /// At the default alignment the Quest Board cannot be opened; facing the other way it can.
@@ -1361,6 +1364,7 @@ impl Default for PathsConfig {
             slots: PATH_SLOTS.iter().map(|(s, _)| (s.to_string(), s.to_string())).collect(),
             speed_multiplier: 1.0,
             camera_turn_px: [("quest_board".to_string(), QUEST_BOARD_DEFAULT_TURN_PX)].into(),
+            record_from_above: false,
         }
     }
 }

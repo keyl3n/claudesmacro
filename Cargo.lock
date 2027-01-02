@@ -3262,6 +3262,7 @@ dependencies = [
  "anyhow",
  "arc-swap",
  "async-io",
+ "base64",
  "block2 0.6.2",
  "chrono",
  "core-foundation 0.9.4",
