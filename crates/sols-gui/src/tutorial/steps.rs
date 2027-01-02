@@ -415,6 +415,10 @@ pub const CHAPTERS: &[Chapter] = &[
                     Bullet("It takes off your aura, because some auras change how fast you walk."),
                     Bullet("It resets your character, so that you start at the spawn."),
                     Bullet("It turns the camera to the same angle, because W goes where the camera looks."),
+                    Bullet(
+                        "It steps to the middle of the spawn pad, because the game puts you on a different spot of it \
+                         every time.",
+                    ),
                     Text("Two settings here are important for that:"),
                     Bullet(
                         "**I own VIP** has to be right, because VIP characters walk faster. Without VIP, the macro holds \
@@ -431,13 +435,12 @@ pub const CHAPTERS: &[Chapter] = &[
                 body: &[
                     Text("Every row is a walk, and its status says if the macro has it:"),
                     Bullet(
-                        "**default**: it comes with the macro. These are the walks for fishing, and the ones to Memory \
-                         Match, the Christmas Roulette, Fischl and Eden.",
+                        "**default**: it comes with the macro. These are the walks for fishing, and the ones to the \
+                         Quest Board, Stella's cauldron, Memory Match, the Christmas Roulette, Fischl and Eden.",
                     ),
                     Bullet(
-                        "**missing**: you have to record it if you want to use the feature. The Quest Board and Stella's \
-                         cauldron are the ones most people need. Jake and the Grail have features of their own, and \
-                         Lime, Stella and the obby are only for quests.",
+                        "**missing**: you have to record it if you want to use the feature. Jake and the Grail have \
+                         features of their own, and Lime, Stella and the obby are only for quests.",
                     ),
                     Bullet("**recorded**: you've done that already."),
                     Text("Try a default walk before you rely on it:"),
@@ -462,6 +465,11 @@ pub const CHAPTERS: &[Chapter] = &[
                     Numbered(
                         "Walk the way yourself first. Look for a simple one: few turns, few jumps, and not along edges \
                          you can fall off.",
+                    ),
+                    Numbered(
+                        "Look for corners on the way. Run into one and hold the keys a moment longer than you need to: \
+                         your character then stands on exactly the same spot every time, and small differences from \
+                         before are gone.",
                     ),
                     Numbered(
                         "Press **Record** next to the walk, go to Roblox and don't touch anything. The macro takes off \
@@ -809,8 +817,8 @@ pub const CHAPTERS: &[Chapter] = &[
                     Text("The macro can claim your daily quests, and do some of them for you."),
                     Bullet("Tick **Claim daily quests every** to turn it on."),
                     Bullet(
-                        "**Do the quests too** uses potions, crafts or fishes when a quest asks for it. Crafting needs \
-                         a walk to the cauldron, and the obby one through it. The Walks chapter shows how to record them.",
+                        "**Do the quests too** uses potions, crafts or fishes when a quest asks for it. The obby \
+                         needs a walk that you have to record. The Walks chapter shows how.",
                     ),
                     Bullet("In the table, choose for each kind of quest: do it, reroll it, or skip it."),
                     Text("Only free rerolls are used. The macro never spends Robux."),
@@ -836,7 +844,10 @@ pub const CHAPTERS: &[Chapter] = &[
                 spots: &[Spot::QuestBoard],
                 body: &[
                     Text("The macro walks to the board, claims finished quests and accepts new ones you want."),
-                    Numbered("Record the walk to the Quest Board on the Paths page. The Walks chapter shows how."),
+                    Numbered(
+                        "On the Paths page, press **Play** in the Quest Board's row. Your character should end up at the \
+                         board.",
+                    ),
                     Numbered(
                         "When you're there, open the board and check the places in the Quest Board group on the \
                          Calibration page.",
@@ -867,7 +878,10 @@ pub const CHAPTERS: &[Chapter] = &[
                 spots: &[Spot::Crafting],
                 body: &[
                     Text("The macro walks to the cauldron and crafts the potions on your list."),
-                    Numbered("Record the walk to Stella's cauldron on the Paths page. The Walks chapter shows how."),
+                    Numbered(
+                        "On the Paths page, press **Play** in the row of Stella's cauldron. Your character should end up \
+                         at the cauldron.",
+                    ),
                     Numbered(
                         "When you're there, press F to open the cauldron and check the places in the Crafting group on \
                          the Calibration page.",
