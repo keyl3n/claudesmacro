@@ -214,8 +214,8 @@ pub fn turn_camera(ctx: &mut Ctx, px: i32) -> Step {
     ctx.sleep_ms(250)
 }
 
-/// Deterministic start for every recorded walk: (unequip) -> reset -> camera -> zoom. The chat
-/// stays as the user left it (open is fine: it's only closed for a moment where it covers a button).
+/// Deterministic start for every recorded walk: (unequip) -> reset -> camera -> zoom -> middle of the spawn pad.
+/// The chat stays as the user left it (open is fine: it's only closed for a moment where it covers a button).
 pub fn prelude(ctx: &mut Ctx) -> Step {
     ctx.require_in_game()?;
     ctx.focus()?;
@@ -231,7 +231,8 @@ pub fn prelude(ctx: &mut Ctx) -> Step {
     reset_character(ctx)?;
     reset_camera(ctx)?;
     super::storage_view::close_leftovers(ctx)?;
-    zoom_normalize(ctx)
+    zoom_normalize(ctx)?;
+    super::spawn_pad::center(ctx)
 }
 
 fn aura_is_none(ctx: &Ctx) -> Option<bool> {

@@ -31,6 +31,7 @@ pub mod relaunch;
 pub mod roll_question;
 pub mod roulette;
 pub mod schedule;
+pub mod spawn_pad;
 pub mod storage_count;
 pub mod storage_upgrade;
 pub mod storage_view;

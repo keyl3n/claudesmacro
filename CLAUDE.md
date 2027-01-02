@@ -86,8 +86,9 @@ and returns `Step<T>` (`Result<T, Abort>`).
 - A task equal to one that is already queued is dropped.
 
 Walks (`automation/paths.rs`) are recorded key presses replayed on the clock; nothing checks where the character ends up.
-They only work after `ui::prelude` (unequip aura, reset character, align camera, normalize zoom), so a change to the prelude
-can break every recorded path. `data/paths` overrides the defaults in `assets/paths`.
+They only work after `ui::prelude` (unequip aura, reset character, align camera, normalize zoom, step to the middle of
+the spawn pad), so a change to the prelude can break every recorded path. `data/paths` overrides the defaults in
+`assets/paths`.
 
 ### Adding a task
 
