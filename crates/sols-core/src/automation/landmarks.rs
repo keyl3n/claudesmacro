@@ -426,6 +426,22 @@ mod tests {
     }
 
     #[test]
+    fn knows_a_place_in_a_window_of_another_size() {
+        let png = include_bytes!("../../tests/fixtures/walks/night.png");
+        let night = image::load_from_memory(png).unwrap().to_rgba8();
+        // Fullscreen on a 1080p and a 1440p monitor, and a small window.
+        for height in [1080, 1440, 700] {
+            let rect = area(Rect::new(0, 0, height * 16 / 9, height));
+            let (w, h) = (rect.w as u32, rect.h as u32);
+            let mut img = image::imageops::resize(&night, w, h, image::imageops::FilterType::Triangle);
+            img.pixels_mut().for_each(|p| p.0.swap(0, 2));
+            let f = day().find(&Map::new(&[Frame { rect, bgra: img.into_raw() }]).unwrap()).unwrap();
+            assert!(f.lead > 4.0 * LEAD, "{height}: {f:?}");
+            assert!(f.x.abs() < 0.3 && (f.y + 0.4).abs() < 0.3, "{height}: {f:?}");
+        }
+    }
+
+    #[test]
     fn doesnt_know_another_place() {
         for (a, b) in [(day(), elsewhere()), (elsewhere(), day()), (night(), elsewhere()), (elsewhere(), night())] {
             assert!(a.find(&b).is_none_or(|f| f.lead < LEAD), "{:?}", a.find(&b));
