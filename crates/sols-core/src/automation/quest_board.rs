@@ -7,8 +7,11 @@
 //! quest when it shows a Claim button, and after a visit that read every slot, tracked quests the
 //! board no longer shows as accepted (claimed or dismissed by hand) stop being tracked.
 
+use std::sync::Arc;
+
 use crate::config::calibration::{Calibration, Rect};
 use crate::config::{Config, MerchantConfig};
+use crate::data::biomes::same_biome;
 use crate::data::game_text::fix_k;
 use crate::data::quests::{self, QuestAction, QuestHandler};
 use crate::discord::messages::STATUS_YELLOW;
@@ -666,7 +669,12 @@ pub fn resonance(ctx: &mut Ctx, biome: &str) -> Step {
             return Ok(());
         }
         ui::prelude(ctx)?;
-        paths::play_named(ctx, "grail")?;
+        let shared = Arc::clone(&ctx.shared);
+        let over = || !shared.state.read().biome.as_ref().is_some_and(|(now, _)| same_biome(now, &biome));
+        if !paths::play_named_unless(ctx, "grail", &over)? {
+            ctx.log(format!("{biome} ended before the character was at the Grail"));
+            return Ok(());
+        }
         ctx.status(format!("Offering {item} at the Grail ({biome})"));
         there = at_grail(ctx)?;
         if there {
@@ -720,7 +728,7 @@ pub fn resonance(ctx: &mut Ctx, biome: &str) -> Step {
 
 /// Whether `biome` has ended, with a note in the log.
 fn biome_over(ctx: &Ctx, biome: &str) -> bool {
-    let over = !ctx.current_biome().is_some_and(|now| crate::data::biomes::same_biome(&now, biome));
+    let over = !ctx.current_biome().is_some_and(|now| same_biome(&now, biome));
     if over {
         ctx.log(format!("{biome} is over, so nothing is offered at the Grail"));
     }
