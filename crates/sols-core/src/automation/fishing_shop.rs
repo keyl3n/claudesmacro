@@ -19,17 +19,18 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::config::FishingShopConfig;
-use crate::config::calibration::{Rect, key_info};
+use crate::config::calibration::Rect;
 use crate::data::fishing_shop::{self as shop, COLUMNS, FishingShopItem, ITEMS, MAX_PER_PURCHASE};
 use crate::platform::capture::Frame;
 use crate::platform::fuzzy;
 use crate::platform::ocr::OcrOptions;
 use crate::roblox::links;
 use crate::tracking::stats::Stat;
-use crate::util::{atomic_write, data_dir, group_thousands};
+use crate::util::{atomic_write, data_dir, group_thousands, load_saved};
 
 use super::ctx::{Abort, Ctx, Step, fail};
 use super::game_digits::{self, Ink};
@@ -65,6 +66,8 @@ const MAX_TRIPS: u32 = 4;
 const MAX_REJOINS: u32 = 2;
 /// Walks per trip, at most: the walk to Captain Flarg sometimes gets stuck below his platform.
 const WALKS: u32 = 3;
+/// At most one picture of a missed walk in this time.
+const MISSED_SHOT_EVERY: Duration = Duration::from_secs(30 * 60);
 /// The shop counts as reset this long after 00:00 UTC, in case the PC's clock is a little ahead: the
 /// old day's empty stock would otherwise pass for the new day's.
 const RESET_MARGIN_MIN: i64 = 3;
@@ -114,10 +117,7 @@ fn today() -> String {
 }
 
 fn load() -> Day {
-    let day: Day = std::fs::read_to_string(data_dir().join("fishing_shop.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default();
+    let day: Day = load_saved(&data_dir().join("fishing_shop.json")).or_default();
     if day.day == today() { day } else { Day { day: today(), ..Day::default() } }
 }
 
@@ -188,10 +188,7 @@ fn trip(ctx: &mut Ctx) -> Step {
         }
         return Ok(());
     }
-    if let Some(k) = REQUIRED.iter().find(|k| !ctx.has_key(k)) {
-        let label = key_info(k).map_or(*k, |i| i.label);
-        return fail(format!("'{label}' isn't calibrated (Calibration page, Fishing group)"));
-    }
+    ctx.require_places(REQUIRED)?;
     if let Err(e) = ctx.shared.ocr.status() {
         return fail(format!("the prices are read with OCR, which isn't working ({e})"));
     }
@@ -206,7 +203,7 @@ fn trip(ctx: &mut Ctx) -> Step {
     let result = sell_first(ctx).and_then(|()| buy_all(ctx, &cfg, &mut report));
     finish(ctx, &cfg, report);
     // Whatever happened, don't leave the window in front of the next task.
-    if !matches!(result, Err(Abort::Stopped)) {
+    if !matches!(result, Err(Abort::Stopped | Abort::Rejoined)) {
         ctx.critical(close)?;
     }
     result
@@ -215,6 +212,7 @@ fn trip(ctx: &mut Ctx) -> Step {
 /// Walk to Captain Flarg and open his shop. If it doesn't open, reset and walk there again. Without OCR or
 /// the place of the shop's title that can't be checked, so the first walk has to do.
 pub(super) fn walk_until_open(ctx: &mut Ctx) -> Step {
+    static LAST_SHOT: Mutex<Option<Instant>> = Mutex::new(None);
     let readable = ctx.shared.ocr.status().is_ok() && ctx.has_key("fishing_shop_title_region");
     for walk in 1.. {
         ctx.status("Walking to Captain Flarg's shop");
@@ -229,7 +227,13 @@ pub(super) fn walk_until_open(ctx: &mut Ctx) -> Step {
                  (Paths page).{shot}"
             ));
         }
-        ctx.log("The Fishing Shop didn't open; walking to Captain Flarg again");
+        // Where the character ended up shows what the recorded walk gets wrong.
+        let due = LAST_SHOT.lock().is_none_or(|t| t.elapsed() >= MISSED_SHOT_EVERY);
+        let shot = if due { ctx.save_shot("fishing-shop", "missed") } else { String::new() };
+        if !shot.is_empty() {
+            *LAST_SHOT.lock() = Some(Instant::now());
+        }
+        ctx.log(format!("The Fishing Shop didn't open; walking to Captain Flarg again.{shot}"));
     }
     Ok(())
 }
@@ -663,8 +667,8 @@ fn buy_once(
         return Ok(Outcome::Skipped);
     }
     let pressed = confirm(ctx, item, left.min(affordable).min(MAX_PER_PURCHASE), points);
-    if matches!(pressed, Err(Abort::Stopped)) {
-        return Err(Abort::Stopped);
+    if let Err(e @ (Abort::Stopped | Abort::Rejoined)) = pressed {
+        return Err(e);
     }
     close_confirm(ctx)?;
     let (n, reacted) = match pressed? {
@@ -735,7 +739,7 @@ fn may_rejoin(cfg: &FishingShopConfig, has_link: bool, rejoins: u32) -> Result<(
 fn stuck(ctx: &mut Ctx) {
     ctx.shared.state.write().fishing_shop_stuck = true;
     let shot = ctx.save_shot("fishing-shop", "stuck");
-    let has_link = !links::deep_links(&ctx.cfg.general.private_server_link).is_empty();
+    let has_link = links::is_valid(&ctx.cfg.general.private_server_link);
     let rejoin = may_rejoin(&ctx.cfg.fishing.auto_buy, has_link, load().rejoins);
     let next = rejoin.as_ref().err().map_or("Rejoining now to buy the rest.", String::as_str);
     let text = format!(

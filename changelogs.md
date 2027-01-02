@@ -1,3 +1,85 @@
+## v2.0.0
+This version fixes the problems found in a check of the whole macro, and adds the Christmas event, Fischl and the ??? potions. Most of it was tried in the running game, but one thing at a time and not for hours. Watch the macro for a while before you leave it alone
+
+- **Fixed the macro deleting or equipping auras when the Aura Storage is full.** The game then asks **Equip** or **Delete** for an aura you roll, and the macro took that for a conversation and clicked one of the buttons. It now never touches that question. It posts a screenshot of it to the webhook and carries on with its tasks
+  - The game rolls nothing more until you answer, so the macro also warns you in the log and on the webhook when the storage is 95% full, and again when it's full
+  - On the Auras page, storage upgrades have a new option, **except when the storage is full**: they may then spend the Coins you always want to keep. It's off by default
+- **Fixed the macro doing nothing when Roblox isn't in the game.** It now relaunches Roblox after 5 minutes on the home page, in an error window or stuck while joining, and when pressing Start on the title screen doesn't help
+  - Fixed a lost connection never starting a relaunch, and the macro playing on in the disconnected game
+  - Fixed a relaunch cutting off a rejoin that was only slow
+  - Fixed a relaunch counting as done before the new Roblox had joined
+  - Fixed failed relaunches being repeated without a pause. The macro waits 30 seconds at first and up to 15 minutes later. You can change the first wait on the Relaunch page
+  - Fixed nothing happening when you start the macro while Roblox is disconnected or has been on the title screen for a while
+- **Fixed tasks failing or clicking around while the game rejoins.** They now wait until you're back in the game. A task that was running when the game rejoined starts over, except for items and codes that may be used up already
+  - After the game's own rejoin, the macro walks back to its fishing spot or Limbo instead of carrying on at the spawn
+- **Fixed merchants being missed for hours while the chat is closed.** The macro could leave the chat closed after a stopped task, and then never saw a merchant or Eden. It now opens the chat again, and warns you when it has been closed for 10 minutes
+- **Fixed ticked merchant items not being bought.** One misread letter in an item's name or price was enough to skip it, and every rune was affected. The macro now reads them in several ways before it gives up
+  - Fixed old chat lines being reported as a new merchant. Repeats are now ignored for 15 minutes instead of 10
+  - Fixed a merchant not being visited when the source you didn't choose (hosts trick or chat) noticed it first
+  - Fixed visits ending at a conversation page with only one button
+  - Fixed the macro not noticing the game's "no merchant spawned" popup and waiting half a minute for an answer
+  - Fixed **Purchase** being clicked for items you don't have enough Coins for
+- **Added a buying order for merchants.** On the Merchants page, drag the dots to put what matters most first. When a merchant has several ticked items, the macro buys them from top to bottom, as long as you can pay for them. Until you change it, the most expensive ones come first
+- **Added buying from Fischl.** The macro walks to her once a day, turns over her cards and buys the items you ticked on the Merchants page. You choose for each item whether to pay with Coins, with Points, or with whichever is the better deal, and how much of both to keep
+  - Fixed Fischl's conversation staying open after a stray click or key press and blocking every task after it
+  - Added the places for talking to NPCs and for your Coins to the 1920x1080 fullscreen preset
+- **Added support for the Christmas 2026 event.** The macro walks to the Christmas Roulette every two hours, or as often as you like, and spins it until your Snowflakes are used up. You can set a limit if you're saving them. It's on the new Christmas page and off by default
+  - Added the nine new auras and their rarities
+  - It's always Snowy during the event when no other biome is on, so you get a message after every biome. If that's too many, untick Snowy on the Biomes page
+- **Added support for the ??? potions.** You can now choose the blue one (2x luck for a week) and the gold one (2x luck for 24 hours) on the Items page. **Keep active** uses the next one when the last one is over. The white one doesn't work anymore, so the macro never uses it
+  - **The macro isn't always accurate and may use one of your ??? potions by accident.** It now reads the description of every item before it uses it, and stops if it's a ??? potion that you didn't choose
+- **Fixed potions being reported as crafted when the cauldron wasn't open.** After a walk that missed Stella, the macro clicked through all cycles anyway. It now looks for the cauldron's title before every potion, and walks there again if it isn't open
+  - Crafting that was interrupted now goes on at the same cycle instead of starting over
+  - Fixed every biome change interrupting crafting and other long tasks when **Turn Auto Roll OFF during** had a biome ticked
+- **Fixed caught fish being counted as fish that got away.** In bright biomes like Heaven and Snowy, this happened with up to 4 of 10 catches
+  - Fixed the macro seeing a Fish button in the snow right after a catch, which made it walk to the fishing spot again
+  - The macro saves a screenshot when the walk to Captain Flarg misses him. It still walks there again, up to three times
+- **Fixed quests that the macro never recognized.** The daily quest "Use 10 Lucky Potion" is now done, and the Quest Board's "Finding a person" and "A symbol of luck #2" are recognized
+  - "Finding a person" has its own row on the Quests page. Any visit to Jester finishes it, so it's only accepted when the macro visits Jester
+  - Fixed similar quests like Delivery I and II being mixed up, and claims that worked being reported as failed
+- **Fixed tasks leaving windows open when they're stopped or interrupted.** This affected the inventory, the quest menu, the season pass, a Memory Match game and Roblox's own menu, and made the next task fail
+  - A merchant no longer interrupts the macro while it uses an item, and no longer finds the inventory in its way
+  - A stopped Memory Match is now finished at the next start, instead of staying on the screen for 12 hours
+  - Tasks you start with **Run now** or `/run` go on after a merchant interrupts them, instead of being lost
+- **Fixed webhook messages being lost during an internet outage.** The macro now tries for 10 minutes to send a message
+- **Fixed your webhook address and private server link ending up in the log.** Anybody who has the webhook address can post to your channel. If you've shared a log with an error about the webhook in it, make a new webhook
+- **Fixed damaged settings and stats being replaced by empty ones.** If a file can't be read, for example after a power cut, it's now kept under another name and the Status page tells you
+- **Fixed the logs folder growing without end.** The macro now keeps the newest 200 screenshots of problems and the newest 20 recordings of lost fish. **The first start of this version deletes the older ones.** You can change both numbers on the General page afterwards, and to keep a single file, move it to another folder first
+- **Fixed walks starting from a different spot every time.** The game puts you on a random spot of the spawn pad after a reset, and a walk carried that difference to its end. The macro now steps to the middle of the pad before every walk and every recording
+  - If one of your own walks now misses more often than before, record it again. A new recording also starts in the middle of the pad
+- **Added walks to the Grail of Resonance, the Quest Board and Stella's cauldron.** You don't have to record them anymore. A walk you've recorded yourself stays in use. To switch to the new one, press **Delete** next to yours on the Paths page
+  - The walk to the Grail takes about two and a half minutes. It was only tried with VIP. Without it, the character doesn't jump as far
+  - Windy, Snowy and Rainy often last only two minutes. When the biome ends on the way, the macro now stops the walk instead of finishing it for nothing
+- **The macro can now check on the way where your character is.** It stops at some places of a walk, steps exactly onto them, and repeats a jump that failed. If it gets lost, it starts again
+  - Fixed the walk to Captain Flarg missing him on about one of four walks, and the walk to the fishing spot getting stuck at a ledge now and then. Both check the way now, and so does the one to the Grail. Tried in the game with VIP: the first two arrived 11 of 11 times, the one to the Grail 8 of 8 times
+  - For your own walks, tick **Record from above** on the Paths page, record them again and stand still for a second here and there, above all before and after a jump
+- **Fixed fish being left over after a sale.** **Sell All** only sells one kind of fish. The macro clicked it 15 times at most, and there are 56 kinds. It now clicks it up to 56 times per visit and stops when nothing is left. You can change the number on the Fishing page
+  - Removed the **Use Sell All** checkbox, which never did anything. The macro always uses Sell All
+- **Added more to the tutorial about calibration and walks.** Both now have their own chapter that explains how they work, what you need, how to record a walk, and what to do when the macro clicks next to a button or walks to the wrong place
+  - The preset for a 1920x1080 window now also has the places for the Quest Board, the cauldron, the season pass and Auto Roll, so you don't have to pick them anymore
+  - Messages about a missing place now call it by the name it has on the Calibration page
+- Fixed a biome that's already on when you press Start or Resume being ignored. The macro now uses its items, posts rare ones and leaves Limbo, once per biome
+- Fixed the click positions being wrong on a new install when Roblox's window was still small. The macro now waits until the window is maximized. If your positions are already affected, the Status page says so and has a button to fix them
+- Fixed clips of rare rolls being saved too late while fishing or walking, and the first of two rare rolls getting no clip
+  - The Auras page now warns you when Roblox uses the clip hotkey itself. F9, for example, also opens Roblox's console. Alt+F10 works
+- Fixed Limbo mode believing it's in Limbo when the Portable Crack wasn't used, and opening the inventory every few seconds when you don't have one
+- Fixed the macro walking to the Grail of Resonance again and again when the recorded path doesn't end there anymore. After two misses it stops and tells you to record `grail` again
+- Fixed "Calamity of the Crimson Moon" not being found at Jake's Workshop
+- Fixed 12 Halloween 2026 auras having no rarity
+- Fixed the macro staying dead after a crash in one of its parts. That part now starts again, and the log and the webhook say so
+- Fixed the Stop, Pause and Start hotkeys reacting late while the macro reads the chat
+- Fixed the macro clicking Roblox's microphone button when the cutscene of a rare roll started while it had the chat closed for a moment. That could switch your microphone on
+- Fixed recorded paths and lifetime stats being deleted without a question
+- Fixed nothing pointing out that the macro doesn't use your unsaved settings yet, when you start it with the hotkey or Discord
+- Fixed event auras, like Gifted from the Christmas event, staying equipped during walks. They're only in the Special tab of the Aura Storage, and the macro didn't look there
+- Fixed a warning about the equipped aura at every visit to the Quest Board. If a path works without an aura, press **Works without an aura** on the Paths page
+- Fixed path names like `a:b` being accepted, although the recording couldn't be found again
+- Fixed removing the hosts block deleting other programs' entries when the file was edited by hand
+- Fixed wrong characters being typed on Windows with keyboard layouts that need AltGr for some of them
+- Fixed the macro staying blind on Wayland after the desktop ended the screen sharing. It now asks for the screen again by itself. Tried on sway without the game
+- Fixed the GNOME extension not starting on GNOME versions that came out after the macro
+- Fixed the macOS version depending on a screen capture function that Apple is removing
+
 ## v1.4.0
 - **Added Wayland support on Linux.** The macro no longer needs an X11 session. It works on KDE Plasma, GNOME, Hyprland and sway. On smaller desktops like labwc, Wayfire, river and niri, Roblox has to be in fullscreen (F11). Nothing changes on Windows, macOS and X11
   - Wayland doesn't let programs see the screen or use the mouse and keyboard by themselves. The Status page lists what the macro still needs, with a button for each: **Allow keyboard and mouse**, **Choose the screen**, and on GNOME **Install the extension**

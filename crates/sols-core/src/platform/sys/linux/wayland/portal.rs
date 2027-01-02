@@ -5,7 +5,9 @@
 
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
+use std::time::Duration;
 
+use futures_lite::{StreamExt, future};
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 
@@ -20,6 +22,12 @@ const CURSOR_HIDDEN: u32 = 1;
 const CURSOR_EMBEDDED: u32 = 2;
 /// Remember the permission until the user takes it back.
 const PERSIST: u32 = 2;
+
+/// How long the desktop may take to answer.
+const ANSWER: Duration = Duration::from_secs(30);
+/// The same while its dialog may be waiting for the user. Most desktops show it at "Start", wlroots' portal at
+/// "SelectSources".
+const DIALOG: Duration = Duration::from_secs(3 * 60);
 
 /// A monitor the user shared.
 pub struct Share {
@@ -37,6 +45,8 @@ pub enum PortalError {
     Dismissed,
     /// The desktop has no portal that can share a screen.
     Missing,
+    /// Nobody answered the dialog, or the portal died while it was open.
+    NoAnswer,
     Failed(String),
 }
 
@@ -62,10 +72,10 @@ fn new_token() -> String {
     format!("claudesmacro{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
-/// Call a portal method that answers later, through a "Response" signal. It can take as long as the
-/// user needs for the dialog.
+/// Call a portal method that answers later, through a "Response" signal.
 fn request<'a>(
     proxy: &Proxy,
+    limit: Duration,
     mut options: Options<'a>,
     call: impl FnOnce(Options<'a>) -> zbus::Result<OwnedObjectPath>,
 ) -> Result<Results, PortalError> {
@@ -75,10 +85,19 @@ fn request<'a>(
     // Listen before the call: the answer could be there before its reply.
     let path = format!("{PATH}/request/{sender}/{token}");
     let request = Proxy::new(conn, SERVICE, path, "org.freedesktop.portal.Request")?;
-    let mut responses = request.receive_signal("Response")?;
+    let mut responses = async_io::block_on(request.inner().receive_signal("Response"))?;
     options.insert("handle_token", token.into());
     call(options)?;
-    let response = responses.next().ok_or_else(|| PortalError::Failed("the desktop portal went away".into()))?;
+    let response = async_io::block_on(future::or(async { Some(responses.next().await) }, async {
+        async_io::Timer::after(limit).await;
+        None
+    }));
+    let Some(response) = response else {
+        // Take the dialog away.
+        let _ = request.call_method("Close", &());
+        return Err(PortalError::NoAnswer);
+    };
+    let response = response.ok_or_else(|| PortalError::Failed("the desktop portal went away".into()))?;
     let (code, results): (u32, Results) = response.body().deserialize()?;
     match code {
         0 => Ok(results),
@@ -97,7 +116,7 @@ fn get<T: TryFrom<OwnedValue>>(results: &Results, key: &str) -> Option<T> {
 pub fn share_screen(conn: &Connection, token: Option<&str>) -> Result<Share, PortalError> {
     let proxy = Proxy::new(conn, SERVICE, PATH, SCREENCAST)?;
     let options = Options::from([("session_handle_token", new_token().into())]);
-    let answer = request(&proxy, options, |o| proxy.call("CreateSession", &(o,)))?;
+    let answer = request(&proxy, ANSWER, options, |o| proxy.call("CreateSession", &(o,)))?;
     let session = get::<String>(&answer, "session_handle")
         .and_then(|s| OwnedObjectPath::try_from(s).ok())
         .ok_or_else(|| PortalError::Failed("the desktop portal opened no session".into()))?;
@@ -120,9 +139,9 @@ fn select_and_start(proxy: &Proxy, session: &OwnedObjectPath, token: Option<&str
             options.insert("restore_token", token.into());
         }
     }
-    request(proxy, options, |o| proxy.call("SelectSources", &(session, o)))?;
+    request(proxy, DIALOG, options, |o| proxy.call("SelectSources", &(session, o)))?;
     // No parent window: the dialog isn't tied to the macro's own.
-    let answer = request(proxy, Options::new(), |o| proxy.call("Start", &(session, "", o)))?;
+    let answer = request(proxy, DIALOG, Options::new(), |o| proxy.call("Start", &(session, "", o)))?;
 
     let streams: Vec<(u32, Results)> =
         get(&answer, "streams").ok_or_else(|| PortalError::Failed("the desktop portal shared nothing".into()))?;

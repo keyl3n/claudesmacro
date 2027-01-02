@@ -1,14 +1,16 @@
 use egui::Ui;
 use sols_core::automation::TaskKind;
-use sols_core::config::MerchantSource;
-use sols_core::data::{auras, biomes, merchants};
+use sols_core::config::{MerchantSource, PayWith};
+use sols_core::data::{auras, biomes, fischl as fischl_shop, merchants};
 use sols_core::engine::SharedState;
 use sols_core::platform::keys::KeyCombo;
 use sols_core::util::fmt_rarity;
 
 use crate::app::App;
 use crate::tutorial::{self, Spot};
-use crate::widgets::{biome_checklist, csv_editor, help, ping_editor, section_title};
+use crate::widgets::{
+    DRAG_HANDLE_WIDTH, biome_checklist, cell, csv_editor, drag_list, help, ping_editor, section_title,
+};
 
 /// The slash commands on the Discord bot page, in the order the bot registers them.
 const BOT_COMMANDS: &[(&str, &str)] = &[
@@ -176,7 +178,7 @@ pub fn biomes(app: &mut App, ui: &mut Ui) {
     ui.checkbox(&mut c.include_link, "Include the private server link");
     ui.checkbox(
         &mut c.announce_present_at_join,
-        "Also announce the biome that is already active when joining a server",
+        "Also announce the biome that is already active when joining a server or starting the macro",
     );
     ui.add_space(6.0);
     ui.strong("Rare biomes (always notified)");
@@ -230,7 +232,7 @@ pub fn merchants(app: &mut App, ui: &mut Ui, st: &SharedState) {
     ui.checkbox(&mut c.include_link, "Include the private server link");
     ui.horizontal(|ui| {
         ui.label("Ignore repeats of the same merchant for");
-        ui.add(egui::DragValue::new(&mut c.dedupe_s).range(10..=3600));
+        ui.add(egui::DragValue::new(&mut c.repeat_after_s).range(10..=3600));
         ui.label("s");
     });
     egui::Grid::new("merchant_rules").num_columns(4).striped(true).show(ui, |ui| {
@@ -253,6 +255,10 @@ pub fn merchants(app: &mut App, ui: &mut Ui, st: &SharedState) {
     let top = tutorial::top(ui);
     auto_buy(app, ui);
     tutorial::mark(ui, Spot::AutoBuy, top);
+
+    let top = tutorial::top(ui);
+    fischl(app, ui);
+    tutorial::mark(ui, Spot::Fischl, top);
     let c = &mut app.draft.merchants;
 
     let top = tutorial::top(ui);
@@ -340,6 +346,10 @@ pub fn merchants(app: &mut App, ui: &mut Ui, st: &SharedState) {
     });
 }
 
+/// The columns of a merchant's item list: width and title.
+const MERCHANT_COLUMNS: [(f32, &str); 4] =
+    [(190.0, "Buy"), (120.0, "How many (0 = all)"), (110.0, "Price each"), (90.0, "Most in stock")];
+
 /// Merchants page: automatic purchasing (teleport to a merchant that arrived and buy).
 fn auto_buy(app: &mut App, ui: &mut Ui) {
     let ab = &mut app.draft.merchants.auto_buy;
@@ -366,26 +376,32 @@ fn auto_buy(app: &mut App, ui: &mut Ui) {
     });
     for m in merchants::MERCHANTS {
         let rules = ab.items.entry(m.name.to_string()).or_default();
+        let order = ab.order.entry(m.name.to_string()).or_default();
         let ticked = rules.values().filter(|r| r.buy).count();
         let currency =
             m.shop.first().map_or("", |i| if i.currency == merchants::Currency::Points { "points" } else { "coins" });
         egui::CollapsingHeader::new(format!("{} (sells for {currency}): {ticked} ticked", m.name))
             .id_salt(("auto_buy", m.name))
             .show(ui, |ui| {
-                egui::Grid::new(("auto_buy_items", m.name)).num_columns(4).striped(true).show(ui, |ui| {
-                    ui.weak("Buy");
-                    ui.weak("How many (0 = all)");
-                    ui.weak("Price each");
-                    ui.weak("Most in stock");
-                    ui.end_row();
-                    for item in m.shop {
-                        let r = rules.entry(item.name.to_string()).or_default();
-                        ui.checkbox(&mut r.buy, item.name);
-                        ui.add(egui::DragValue::new(&mut r.amount).range(0..=999));
-                        ui.label(item.currency.amount(item.price));
-                        ui.label(item.max_stock.to_string());
-                        ui.end_row();
+                help(
+                    ui,
+                    "Ticked items are bought from top to bottom, as long as you can pay for them. Drag the dots to \
+                     change the order.",
+                );
+                ui.horizontal(|ui| {
+                    ui.add_space(DRAG_HANDLE_WIDTH + ui.spacing().item_spacing.x);
+                    for (width, title) in MERCHANT_COLUMNS {
+                        cell(ui, width, |ui| ui.weak(title));
                     }
+                });
+                drag_list(ui, ("auto_buy_items", m.name), order, |ui, _, name| {
+                    let Some(item) = merchants::shop_item(m.name, name) else { return };
+                    let r = rules.entry(item.name.to_string()).or_default();
+                    let [(buy, _), (amount, _), (price, _), (stock, _)] = MERCHANT_COLUMNS;
+                    cell(ui, buy, |ui| ui.checkbox(&mut r.buy, item.name));
+                    cell(ui, amount, |ui| ui.add(egui::DragValue::new(&mut r.amount).range(0..=999)));
+                    cell(ui, price, |ui| ui.label(item.currency.amount(item.price)));
+                    cell(ui, stock, |ui| ui.label(item.max_stock.to_string()));
                 });
                 if m.name == "Rin" {
                     help(ui, "Most talismans can only be bought after finishing Rin's trials.");
@@ -398,7 +414,8 @@ fn auto_buy(app: &mut App, ui: &mut Ui) {
                 .show(ui, |ui| {
                     help(
                         ui,
-                        "Before buying from the Jester, give him these for Dark Points. Keep: how many to hold on to                          (e.g. Void Coins for the Oblivion Potion, Eternal Flames for crafting).",
+                        "Before buying from the Jester, give him these for Dark Points. Keep: how many to hold on to \
+                         (e.g. Void Coins for the Oblivion Potion, Eternal Flames for crafting).",
                     );
                     egui::Grid::new("auto_exchange_items").num_columns(3).striped(true).show(ui, |ui| {
                         ui.weak("Exchange");
@@ -416,6 +433,108 @@ fn auto_buy(app: &mut App, ui: &mut Ui) {
                 });
         }
     }
+}
+
+/// The columns of Fischl's item list: width and title.
+const FISCHL_COLUMNS: [(f32, &str); 6] = [
+    (190.0, "Buy"),
+    (170.0, "Pay with"),
+    (115.0, "Price each"),
+    (110.0, "or"),
+    (110.0, "Coins per Point"),
+    (90.0, "Most at once"),
+];
+
+/// Merchants page: buying from Fischl, who is always there and has new items every day.
+fn fischl(app: &mut App, ui: &mut Ui) {
+    let c = &mut app.draft.fischl;
+    section_title(ui, "Buying from Fischl");
+    ui.checkbox(&mut c.enabled, "Go to Fischl every day and buy the items ticked below");
+    help(
+        ui,
+        "Fischl always sits at her campfire, so this needs no teleporter. Every day at 00:00 UTC she gets six new items, \
+         one more if you own VIP and two more for VIP+. The macro walks there, turns over the cards on all her pages and \
+         buys what you ticked, always the whole stack. An item whose name and price don't match this list is skipped. \
+         If there isn't enough for something, it comes back a few hours later, up to four times a day.",
+    );
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut c.webhook_summary, "Post what was bought to the webhook");
+        ui.checkbox(&mut c.screenshot, "with a screenshot of her shop");
+    });
+    ui.horizontal(|ui| {
+        if ui.button("Run now").clicked() {
+            app.engine.run_now(TaskKind::Fischl);
+        }
+        ui.weak("walks to Fischl and buys what's ticked (uses the saved settings)");
+    });
+    ui.horizontal(|ui| {
+        ui.label("Always keep");
+        ui.add(egui::DragValue::new(&mut c.keep_coins).range(0..=u64::MAX).speed(1000).suffix(" Coins"));
+        ui.label("and");
+        ui.add(egui::DragValue::new(&mut c.keep_points).range(0..=u64::MAX).speed(10).suffix(" Points"));
+    });
+    ui.horizontal(|ui| {
+        ui.label("A Point is worth");
+        ui.add(egui::DragValue::new(&mut c.coins_per_point).range(0..=100_000).speed(5).suffix(" Coins"));
+        ui.label("to me");
+    });
+    help(
+        ui,
+        "Every item can be paid for with Coins or with Points, and some are a much better deal in one of them. \
+         \"The better deal\" compares the two with the value you set here: it takes Points when an item's Coins per \
+         Point is higher than that, and Coins when it's lower. If there isn't enough for the better one, it takes the \
+         other.",
+    );
+    let ticked = c.items.values().filter(|r| r.buy).count();
+    egui::CollapsingHeader::new(format!("Fischl's items: {ticked} ticked")).id_salt("fischl").show(ui, |ui| {
+        help(
+            ui,
+            "Ticked items are bought from top to bottom, as long as you can pay for them. Drag the dots to change the \
+             order.",
+        );
+        ui.horizontal(|ui| {
+            ui.label("Pay for everything with");
+            egui::ComboBox::from_id_salt("fischl_pay_all").width(160.0).selected_text("choose...").show_ui(ui, |ui| {
+                for pay in PayWith::ALL {
+                    if ui.selectable_label(false, pay.label()).clicked() {
+                        c.items.values_mut().for_each(|r| r.pay_with = pay);
+                    }
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(DRAG_HANDLE_WIDTH + ui.spacing().item_spacing.x);
+            for (width, title) in FISCHL_COLUMNS {
+                cell(ui, width, |ui| ui.weak(title));
+            }
+        });
+        let rules = &mut c.items;
+        drag_list(ui, "fischl_items", &mut c.order, |ui, _, name| {
+            let Some(item) = fischl_shop::lookup(name) else { return };
+            let r = rules.entry(item.name.to_string()).or_default();
+            let [(buy, _), (pay, _), (coins, _), (points, _), (per_point, _), (most, _)] = FISCHL_COLUMNS;
+            cell(ui, buy, |ui| {
+                let tick = ui.checkbox(&mut r.buy, item.name);
+                if item.halloween {
+                    tick.on_hover_text("She only has this during Halloween");
+                }
+            });
+            cell(ui, pay, |ui| {
+                egui::ComboBox::from_id_salt(("fischl_pay", item.name))
+                    .width(pay - 10.0)
+                    .selected_text(r.pay_with.label())
+                    .show_ui(ui, |ui| {
+                        for pay in PayWith::ALL {
+                            ui.selectable_value(&mut r.pay_with, pay, pay.label());
+                        }
+                    });
+            });
+            cell(ui, coins, |ui| ui.label(merchants::Currency::Coins.amount(item.coins)));
+            cell(ui, points, |ui| ui.label(merchants::Currency::Points.amount(item.points)));
+            cell(ui, per_point, |ui| ui.label((item.coins / item.points).to_string()));
+            cell(ui, most, |ui| ui.label(item.max_stack.to_string()));
+        });
+    });
 }
 
 pub fn auras(app: &mut App, ui: &mut Ui) {
@@ -504,18 +623,23 @@ fn clips(app: &mut App, ui: &mut Ui) {
             }
         }
     });
-    let taken = KeyCombo::parse(&c.hotkey).is_some_and(|k| app.draft.hotkeys.uses(&k));
-    if taken {
+    let combo = KeyCombo::parse(&c.hotkey);
+    if combo.as_ref().is_some_and(|k| app.draft.hotkeys.uses(k)) {
         ui.colored_label(
             ui.visuals().warn_fg_color,
             "The macro uses this key itself. Choose another one here and in the recorder, or change it on the General page.",
+        );
+    } else if let Some(what) = combo.and_then(|k| k.in_roblox()) {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            format!("This key also {what}. Choose another one here and in the recorder, for example Alt+F10."),
         );
     }
     help(
         ui,
         "For recorders that keep the last seconds and save them when you press a hotkey. The recorder has to be running, \
          and its clip has to be longer than the wait. The key is pressed between the macro's own steps, so it can come a \
-         little later while it's walking or reeling in a fish.",
+         moment later.",
     );
 }
 
@@ -534,7 +658,7 @@ fn storage_upgrades(app: &mut App, ui: &mut Ui) {
     help(
         ui,
         "Opens the Aura Storage, reads the price on the Storage Upgrade button and your Coins, and buys the upgrade if \
-         you can afford it and every condition below is met. Each upgrade costs more than the last. Uses the Storage \
+         you can afford it and every condition below is met. You get a message when the storage is nearly full. Each upgrade costs more than the last. Uses the Storage \
          Upgrade button and Coins entries in the Auras calibration group (the 1920x1080 windowed preset has them).",
     );
     egui::Grid::new("storage_upgrade").num_columns(2).show(ui, |ui| {
@@ -542,7 +666,10 @@ fn storage_upgrades(app: &mut App, ui: &mut Ui) {
         coins(ui, &mut c.min_coins);
         ui.end_row();
         ui.label("Always keep this many Coins");
-        coins(ui, &mut c.keep_coins);
+        ui.horizontal(|ui| {
+            coins(ui, &mut c.keep_coins);
+            ui.checkbox(&mut c.spend_kept_when_full, "except when the storage is full");
+        });
         ui.end_row();
         ui.label("Most Coins for one upgrade");
         ui.horizontal(|ui| {

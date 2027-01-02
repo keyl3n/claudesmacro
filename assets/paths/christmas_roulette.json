@@ -1,0 +1,30 @@
+{
+ "version": 1,
+ "name": "christmas_roulette",
+ "vip": true,
+ "created": "ClaudesMacro v2.0.0 default",
+ "note": "Spawn -> the Christmas Roulette (after reset + camera/zoom normalization, VIP speed, no aura). Measured in the game on 2027-01-01.",
+ "recorded_aura": "_None_",
+ "events": [
+  {
+   "t": 0.0,
+   "type": "key_down",
+   "key": "a"
+  },
+  {
+   "t": 1.5,
+   "type": "key_up",
+   "key": "a"
+  },
+  {
+   "t": 1.5,
+   "type": "key_down",
+   "key": "w"
+  },
+  {
+   "t": 6.3,
+   "type": "key_up",
+   "key": "w"
+  }
+ ]
+}

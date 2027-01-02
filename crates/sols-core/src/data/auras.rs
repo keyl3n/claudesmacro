@@ -4,7 +4,7 @@
 //! `Category:Auras`, `{{Aura Infobox}}` fields; December 2026). `data/auras.json` overrides it. That
 //! file is written by [`apply_changes`]: on the first startup with a [`fetch_from_wiki`] download
 //! (only [safe changes](AuraChange::is_safe)), and after the user reviewed a later download. Auras
-//! it doesn't have are taken from the bundled copy, so it doesn't hide the ones an update adds.
+//! and rarities it doesn't have are taken from the bundled copy, so it doesn't hide what an update adds.
 //!
 //! The game's RPC uses internal ids such as `AbyssalHunter`, `Virtual_Ultimate`, `veylune` or
 //! `:Flushed:_Pumpkinity`; lookups compare lowercase alphanumerics only, so these all match their
@@ -63,10 +63,13 @@ impl AuraDb {
         Ok(Self { by_key })
     }
 
-    /// Add the auras of `other` that this one doesn't have.
+    /// Add the auras of `other` that this one doesn't have, and the rarities of those it has without any.
     fn add_missing(&mut self, other: AuraDb) {
         for (key, info) in other.by_key {
-            self.by_key.entry(key).or_insert(info);
+            let known = self.by_key.entry(key).or_insert_with(|| info.clone());
+            if !known.entry.has_rarity() {
+                known.entry = info.entry;
+            }
         }
     }
 
@@ -255,11 +258,19 @@ fn parse_rarity(field: &str) -> Option<u64> {
     re.captures(field).and_then(|c| c[1].replace(',', "").parse().ok())
 }
 
+/// The biome in a wiki "required" field. The time of day is there as well for some, e.g. Aurora at night.
+fn native_biome(field: &str) -> Option<String> {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"\{\{Biome\|([^|{}\]]+)").expect("static regex"));
+    let named: Vec<&str> = re.captures_iter(field).filter_map(|c| c.get(1)).map(|m| m.as_str().trim()).collect();
+    let biome = named.iter().find(|b| !matches!(norm_key(b).as_str(), "daytime" | "nighttime"));
+    biome.or(named.first()).map(|b| b.to_string())
+}
+
 /// Download every aura page from the wiki. Nothing is saved; see [`diff`] and [`apply_changes`].
 pub fn fetch_from_wiki(client: &reqwest::blocking::Client) -> Result<AuraMap> {
     const API: &str = "https://sol-rng.fandom.com/api.php";
     let infobox = Regex::new(r"(?i)\{\{\s*Aura[ _]Infobox")?;
-    let biome_re = Regex::new(r"\{\{Biome\|([^|{}\]]+)")?;
     let field = |text: &str, name: &str| -> String {
         let re = Regex::new(&format!(r"\|\s*{name}\s*=([^\n]*)")).expect("static regex");
         re.captures(text).map(|c| c[1].trim().to_string()).unwrap_or_default()
@@ -320,7 +331,7 @@ pub fn fetch_from_wiki(client: &reqwest::blocking::Client) -> Result<AuraMap> {
                 AuraEntry {
                     rarity: parse_rarity(&field(text, "aura_rarity")),
                     native_rarity: parse_rarity(&field(text, "native_rarity")),
-                    native_biome: biome_re.captures(&required).map(|c| c[1].trim().to_string()),
+                    native_biome: native_biome(&required),
                 },
             );
         }
@@ -363,11 +374,23 @@ mod tests {
     }
 
     #[test]
+    fn wiki_required_fields() {
+        assert_eq!(native_biome("{{Biome|Snowy}}").as_deref(), Some("Snowy"));
+        assert_eq!(native_biome("{{Biome|Nighttime}}").as_deref(), Some("Nighttime"));
+        assert_eq!(native_biome("{{Biome|Nighttime}} in {{Biome|Aurora|text}}").as_deref(), Some("Aurora"));
+        assert_eq!(native_biome("None"), None);
+    }
+
+    #[test]
     fn saved_data_gets_new_bundled_auras() {
-        let mut db = AuraDb::from_json(r#"{"abyssal hunter": {"rarity": 5}}"#).unwrap();
+        // Older versions saved auras of past events without their rarity.
+        let saved = r#"{"abyssal hunter": {"rarity": 5}, "Gaze": {"rarity": null}, "Unheard Of": {"rarity": null}}"#;
+        let mut db = AuraDb::from_json(saved).unwrap();
         db.add_missing(AuraDb::from_json(BUNDLED).unwrap());
-        assert_eq!(db.len(), AuraDb::from_json(BUNDLED).unwrap().len());
+        assert_eq!(db.len(), AuraDb::from_json(BUNDLED).unwrap().len() + 1);
         assert_eq!(db.lookup("AbyssalHunter").unwrap().entry.rarity, Some(5));
+        assert_eq!(db.lookup("Gaze").unwrap().entry.native_rarity, Some(977_000_000));
+        assert!(!db.lookup("Unheard Of").unwrap().entry.has_rarity());
         assert!(db.lookup("Entropy").is_some());
     }
 

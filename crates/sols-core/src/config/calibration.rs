@@ -65,6 +65,7 @@ pub const KEYS: &[CalKey] = &[
     r!("first_item_slot_ocr_pos", "First item slot (OCR check)", "Inventory"),
     p!("amount_box", "Amount box", "Inventory"),
     p!("use_button", "Use button", "Inventory"),
+    r!("item_description_region", "Item description, below Use (OCR, ??? potions)", "Inventory"),
     p!("inventory_close_button", "Inventory close button", "Inventory"),
     // Aura storage
     p!("aura_menu", "Aura storage button (left menu)", "Auras"),
@@ -105,6 +106,7 @@ pub const KEYS: &[CalKey] = &[
     p!("quest_board_right_arrow", "Next quest arrow", "Quest Board"),
     p!("quest_board_close_button", "Close button (required)", "Quest Board"),
     // Stella's cauldron
+    r!("cauldron_title_region", "Workshop title, top right (OCR, open check)", "Crafting"),
     p!("potion_items_tab", "Potions tab", "Crafting"),
     p!("potion_search_bar", "Potion search box", "Crafting"),
     p!("potion_first_potion_slot_pos", "First potion slot", "Crafting"),
@@ -133,6 +135,18 @@ pub const KEYS: &[CalKey] = &[
     p!("memory_match_cancel_button", "Start window: close button (X)", "Memory Match"),
     r!("memory_match_board_region", "The board (its whole frame, with the 20 cards)", "Memory Match"),
     p!("memory_match_close_button", "Close button under the finished board", "Memory Match"),
+    // Fischl
+    r!("fischl_title_region", "Window title \"Daily Shop\" (OCR)", "Fischl"),
+    r!("fischl_cards_region", "The three cards (all of them together)", "Fischl"),
+    r!("fischl_next_region", "Arrow on the right, to the next page", "Fischl"),
+    r!("fischl_previous_region", "Arrow on the left, to the page before", "Fischl"),
+    p!("fischl_close_button", "Close button (X)", "Fischl"),
+    r!("points_region", "Your Points, bottom left corner (only the number)", "Fischl"),
+    // Christmas Roulette
+    r!("roulette_title_region", "Window title \"Christmas Roulette\" (OCR)", "Christmas"),
+    r!("roulette_roll_button", "Roll button", "Christmas"),
+    p!("roulette_close_button", "Close button (X)", "Christmas"),
+    r!("roulette_reward_region", "Name of the prize, under its picture on the right (OCR)", "Christmas"),
     // Fishing
     p!("fishing_click_position", "Fish / cast button", "Fishing"),
     p!("fishing_detect_pixel", "Reel icon (diamond right of \"Click / Touch Screen to Reel\")", "Fishing"),
@@ -179,6 +193,17 @@ pub fn key_info(key: &str) -> Option<&'static CalKey> {
     KEYS.iter().find(|k| k.key == key)
 }
 
+/// What the Calibration page calls this place.
+pub fn label(key: &str) -> &str {
+    key_info(key).map_or(key, |i| i.label)
+}
+
+/// For a task that needs this place.
+pub fn not_set(key: &str) -> String {
+    let group = key_info(key).map_or("?", |i| i.group);
+    format!("'{}' isn't set yet (Calibration page, {group} group)", label(key))
+}
+
 pub fn groups() -> Vec<&'static str> {
     let mut out: Vec<&str> = Vec::new();
     for k in KEYS {
@@ -193,8 +218,41 @@ pub struct Preset {
     pub name: &'static str,
     pub monitor_w: i32,
     pub monitor_h: i32,
+    /// Measured with Roblox in fullscreen. Otherwise in a maximized window.
+    pub fullscreen: bool,
     /// `[x, y]` points or `[x, y, w, h]` regions, relative to the monitor's top-left corner.
     pub values: &'static [(&'static str, &'static [i32])],
+}
+
+/// How well a [`Preset`] suits the Roblox window. Its places are pixels on the monitor, so they're only right for a
+/// window of the size it was measured with. In a smaller one they'd be saved as the wrong part of the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fit {
+    Yes,
+    /// The window fills its monitor, but isn't the size the preset was made for: near enough to start with.
+    Roughly,
+    /// What to do first.
+    No(&'static str),
+}
+
+impl Preset {
+    /// `maximized` is what the system says, where it can.
+    pub fn fit(&self, client: Rect, monitor: Rect, maximized: bool) -> Fit {
+        let size = (client.w, client.h);
+        // With a dock or the taskbar at the side, a maximized window isn't as wide as the monitor.
+        let fills = maximized && client.w * 10 >= monitor.w * 9 && client.h * 10 > monitor.h * 8;
+        let known = fullscreen(size, monitor);
+        match known.or(fills.then_some(false)) {
+            None if self.fullscreen => Fit::No("Put Roblox in fullscreen first (F11)."),
+            None => Fit::No("Maximize the Roblox window first."),
+            Some(false) if self.fullscreen => Fit::No("This preset is for fullscreen. Press F11 in Roblox first."),
+            Some(true) if !self.fullscreen => Fit::No(
+                "Roblox is in fullscreen. Press F11 in Roblox and maximize its window, or use the preset for fullscreen.",
+            ),
+            Some(_) if known.is_some() && (monitor.w, monitor.h) == (self.monitor_w, self.monitor_h) => Fit::Yes,
+            Some(_) => Fit::Roughly,
+        }
+    }
 }
 
 pub const DEFAULT_PRESET: &str = "1920x1080 Windowed (maximized) 100%";
@@ -204,6 +262,7 @@ pub const PRESET_WINDOWED_1080: Preset = Preset {
     name: DEFAULT_PRESET,
     monitor_w: 1920,
     monitor_h: 1080,
+    fullscreen: false,
     values: &[
         ("collections_button", &[34, 446]),
         ("exit_collections_button", &[376, 152]),
@@ -220,6 +279,8 @@ pub const PRESET_WINDOWED_1080: Preset = Preset {
         ("first_item_slot_ocr_pos", &[804, 418, 91, 91]),
         ("amount_box", &[568, 568]),
         ("use_button", &[678, 567]),
+        // Measured on a screenshot of the inventory with a ??? potion selected (January 2027).
+        ("item_description_region", &[486, 600, 277, 191]),
         ("inventory_close_button", &[1414, 285]),
         ("aura_menu", &[32, 395]),
         ("aura_search_bar", &[823, 353]),
@@ -252,6 +313,7 @@ pub const PRESET_WINDOWED_1080: Preset = Preset {
         ("daily_rewards_title_region", &[800, 373, 320, 32]),
         ("daily_rewards_claim_button", &[960, 660]),
         ("daily_rewards_close_button", &[1417, 387]),
+        ("cauldron_title_region", &[1500, 177, 292, 34]),
         ("potion_items_tab", &[1527, 233]),
         ("potion_search_bar", &[1487, 273]),
         ("potion_first_potion_slot_pos", &[1622, 359]),
@@ -311,6 +373,34 @@ pub const PRESET_WINDOWED_1080: Preset = Preset {
         ("memory_match_cancel_button", &[1233, 448]),
         ("memory_match_board_region", &[604, 277, 712, 508]),
         ("memory_match_close_button", &[960, 814]),
+        // Measured in the game, versions 5.148 and 5.149 (January 2027).
+        ("fischl_title_region", &[850, 331, 220, 30]),
+        ("fischl_cards_region", &[593, 365, 733, 365]),
+        ("fischl_next_region", &[1375, 530, 32, 36]),
+        ("fischl_previous_region", &[513, 530, 32, 36]),
+        ("fischl_close_button", &[1315, 344]),
+        ("points_region", &[42, 967, 150, 26]),
+        ("roulette_title_region", &[840, 687, 240, 30]),
+        ("roulette_roll_button", &[851, 777, 218, 43]),
+        ("roulette_close_button", &[1163, 700]),
+        ("roulette_reward_region", &[1350, 904, 172, 28]),
+        ("autoroll_status_region", &[681, 924, 148, 50]),
+        ("autoroll_toggle_button", &[758, 950]),
+        ("season_pass_open_button", &[960, 438]),
+        ("season_pass_claim_all_button", &[1258, 486]),
+        ("season_pass_close_button", &[1326, 343]),
+        ("quest_board_ocr_region", &[1505, 248, 368, 75]),
+        ("quest_board_claim_region", &[1508, 774, 180, 59]),
+        ("quest_board_accept_button", &[1601, 803]),
+        ("quest_board_dismiss_button", &[1781, 803]),
+        ("quest_board_claim_button", &[1601, 803]),
+        ("quest_board_right_arrow", &[1361, 531]),
+        ("quest_board_close_button", &[960, 900]),
+        ("potion_auto_state_region", &[357, 784, 102, 22]),
+        ("potion_add_everything_button", &[847, 669]),
+        ("potion_add_cancel_button", &[1174, 390]),
+        ("potion_craft_button", &[1073, 669]),
+        ("potion_close_button", &[1851, 194]),
         ("settings_open_button", &[960, 575]),
         ("settings_misc_tab", &[1266, 374]),
         ("redeem_open_button", &[1240, 544]),
@@ -326,6 +416,7 @@ pub const PRESET_FULLSCREEN_1080: Preset = Preset {
     name: "1920x1080 Fullscreen 100%",
     monitor_w: 1920,
     monitor_h: 1080,
+    fullscreen: true,
     values: &[
         ("collections_button", &[35, 463]),
         ("exit_collections_button", &[386, 126]),
@@ -344,6 +435,8 @@ pub const PRESET_FULLSCREEN_1080: Preset = Preset {
         ("first_item_slot_ocr_pos", &[805, 433, 87, 89]),
         ("amount_box", &[566, 577]),
         ("use_button", &[687, 581]),
+        // Calculated from the windowed place above: the inventory has the same size, in the middle of the screen.
+        ("item_description_region", &[486, 608, 277, 191]),
         ("inventory_close_button", &[1413, 301]),
         ("aura_menu", &[28, 401]),
         ("aura_search_bar", &[809, 361]),
@@ -355,6 +448,8 @@ pub const PRESET_FULLSCREEN_1080: Preset = Preset {
         ("quest2_button", &[1104, 595]),
         ("quest3_button", &[1101, 677]),
         ("claim_quest_button", &[618, 770]),
+        // Calculated from the windowed place above, like Jake's.
+        ("cauldron_title_region", &[1474, 164, 310, 36]),
         ("potion_items_tab", &[1507, 227]),
         ("potion_search_bar", &[1448, 264]),
         ("potion_first_potion_slot_pos", &[1624, 353]),
@@ -389,6 +484,21 @@ pub const PRESET_FULLSCREEN_1080: Preset = Preset {
         ("memory_match_cancel_button", &[1250, 451]),
         ("memory_match_board_region", &[582, 270, 756, 539]),
         ("memory_match_close_button", &[960, 840]),
+        // Measured in the game, version 5.149 (January 2027).
+        ("npc_dialogue_box", &[960, 783]),
+        ("npc_dialogue_options_region", &[514, 910, 892, 51]),
+        ("fischl_title_region", &[846, 333, 228, 31]),
+        ("fischl_cards_region", &[580, 367, 758, 379]),
+        ("fischl_next_region", &[1391, 537, 33, 38]),
+        ("fischl_previous_region", &[496, 537, 33, 38]),
+        ("fischl_close_button", &[1327, 346]),
+        ("coins_region", &[42, 1041, 150, 26]),
+        ("points_region", &[42, 1004, 150, 26]),
+        ("roulette_title_region", &[840, 714, 240, 30]),
+        ("roulette_roll_button", &[851, 804, 218, 43]),
+        ("roulette_close_button", &[1163, 728]),
+        // Calculated: the window above keeps its size in fullscreen.
+        ("roulette_reward_region", &[1350, 939, 172, 28]),
         ("settings_open_button", &[960, 586]),
         ("settings_misc_tab", &[1285, 373]),
         ("redeem_open_button", &[1257, 553]),
@@ -450,6 +560,10 @@ pub struct Calibration {
     pub preset: String,
     /// Preset to apply as soon as a Roblox window is found (first run).
     pub pending_preset: Option<String>,
+    /// The preset was filled in for a window it only roughly suits ([`Fit::Roughly`]), and the user hasn't said that
+    /// the places are right.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unchecked: bool,
     /// Client size the calibration was made on (to warn on size changes).
     pub reference_client: Option<(i32, i32)>,
     pub points: BTreeMap<String, NPoint>,
@@ -568,8 +682,17 @@ impl Calibration {
         }
         self.preset = preset.name.to_string();
         self.pending_preset = None;
+        self.unchecked = false;
         self.preset_keys = preset.values.iter().map(|(k, _)| k.to_string()).collect();
         n
+    }
+
+    /// Was the preset filled in while Roblox was a small window? Up to v1.4.0 that could happen. It moved every place
+    /// that lay outside the window to its edge, where the game has nothing to click.
+    pub fn filled_in_small(&self) -> bool {
+        let at_edge = |v: f64| v <= 0.0 || v >= 1.0;
+        let points = self.points.values().filter(|p| at_edge(p.x) || at_edge(p.y)).count();
+        !self.preset.is_empty() && points >= 5
     }
 
     /// The applied preset, if it has keys this calibration hasn't been given yet (keys a newer
@@ -615,6 +738,47 @@ impl Calibration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_preset_needs_the_window_it_was_made_for() {
+        let monitor = Rect::new(1920, 0, 1920, 1080);
+        let fit = |p: &Preset, (w, h), max| p.fit(Rect::new(1920, 1080 - h, w, h), monitor, max);
+        for h in [1017, 1009, 1057] {
+            assert_eq!(fit(&PRESET_WINDOWED_1080, (1920, h), true), Fit::Yes);
+            assert!(matches!(fit(&PRESET_FULLSCREEN_1080, (1920, h), true), Fit::No(_)));
+        }
+        // macOS can't tell, and says "maximized" for every window.
+        for (size, max) in [((800, 600), false), ((1280, 720), false), ((800, 600), true), ((1280, 720), true)] {
+            assert!(matches!(fit(&PRESET_WINDOWED_1080, size, max), Fit::No(why) if why.contains("aximize")));
+            assert!(matches!(fit(&PRESET_FULLSCREEN_1080, size, max), Fit::No(why) if why.contains("fullscreen")));
+        }
+        assert!(matches!(fit(&PRESET_WINDOWED_1080, (1850, 950), false), Fit::No(_)));
+        assert!(matches!(fit(&PRESET_WINDOWED_1080, (1920, 1080), true), Fit::No(why) if why.contains("F11")));
+        assert_eq!(fit(&PRESET_FULLSCREEN_1080, (1920, 1080), true), Fit::Yes);
+        // Ubuntu's dock at the side, and other monitors.
+        assert_eq!(fit(&PRESET_WINDOWED_1080, (1854, 1010), true), Fit::Roughly);
+        let big = Rect::new(0, 0, 2560, 1440);
+        assert_eq!(PRESET_WINDOWED_1080.fit(Rect::new(0, 23, 2560, 1377), big, true), Fit::Roughly);
+        assert!(matches!(PRESET_WINDOWED_1080.fit(Rect::new(0, 23, 1920, 1017), big, false), Fit::No(_)));
+    }
+
+    #[test]
+    fn a_preset_filled_in_while_roblox_was_small_is_noticed() {
+        let at = |preset, client| {
+            let mut cal = Calibration::default();
+            cal.apply_preset(preset, (0, 0), client);
+            cal.filled_in_small()
+        };
+        for (w, h) in [(800, 600), (1280, 720), (1600, 900)] {
+            let client = Rect::new((1920 - w) / 2, (1080 - h) / 2, w, h);
+            assert!(at(&PRESET_WINDOWED_1080, client), "{w}x{h}");
+        }
+        for h in [1017, 1009, 1057] {
+            assert!(!at(&PRESET_WINDOWED_1080, Rect::new(0, 1057 - h, 1920, h)), "{h}");
+        }
+        assert!(!at(&PRESET_FULLSCREEN_1080, Rect::new(0, 0, 1920, 1080)));
+        assert!(!Calibration::default().filled_in_small());
+    }
 
     #[test]
     fn preset_on_second_monitor_roundtrips() {

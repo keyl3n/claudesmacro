@@ -2,7 +2,7 @@
 //! compositors with the "foreign toplevel" protocol, and the pointer's position.
 
 use std::os::fd::AsFd;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -56,16 +56,8 @@ pub struct Display {
 
 /// The connection, opened on first use. `None` when there is no compositor to talk to.
 pub fn display() -> Option<&'static Display> {
-    static DISPLAY: OnceLock<Option<Display>> = OnceLock::new();
-    DISPLAY
-        .get_or_init(|| match Display::connect() {
-            Ok(d) => Some(d),
-            Err(e) => {
-                tracing::warn!("no Wayland display: {e}");
-                None
-            }
-        })
-        .as_ref()
+    static DISPLAY: super::Lazy<Display> = super::Lazy::new();
+    DISPLAY.get("no Wayland display", Display::connect)
 }
 
 /// The dispatch target: the state is shared with the threads that read it.

@@ -35,19 +35,24 @@ It runs on **Windows** (the Roblox client), **Linux** (the [Sober](https://sober
   also walk there and pick the contract.
 - **Item rules**: per biome, a list of items and amounts to use (in an order you drag into place) when it
   starts; or items every N minutes (with optional biome limits).
+- **Buying from Fischl**: walks to her once a day and buys the items you ticked, for Coins or Points, whichever is the
+  better deal to you.
+- **??? potions**: uses the blue (1st Anniversary) and gold (3rd Anniversary) ones, one after the other, and never the
+  white one, which doesn't work anymore.
 - **Aura unequip** before every walk.
 - **Daily quests**, the **Season Pass** "Claim All", the **daily login reward** (claimed and closed when the
   Daily Rewards window opens after the daily reset), and **Stella's cauldron** crafting (each potion on its own
   interval).
 - **Jake's Workshop**: adds materials to the gear, auras and items you choose and crafts them, each on its own interval.
 - **Memory Match**: plays the stand every 12 hours and remembers every card. You can skip rewards you don't want.
+- **Christmas Roulette**: during the Christmas event, spends your Snowflakes at the wheel every N minutes.
 - **Grail of Resonance**: offers an item when its biome starts.
 - **Codes**: redeems codes you type on the Items page or send to the Discord bot.
 - **Schedule**: uses an item or runs a task at a set time, on chosen days or once.
 - **Quest Board**: walks there, reads each quest by OCR, then claims finished ones, accepts wanted ones and
   dismisses blacklisted ones.
-- **Auto-relaunch** into the private server when Roblox closes, a disconnect isn't recovered, or the client is
-  stuck on the title screen. It presses Start for you. On Windows it opens the link with the program your browser
+- **Auto-relaunch** into the private server when Roblox closes, a disconnect isn't recovered, or Roblox stays
+  outside the game for 5 minutes. It presses Start on the title screen for you. On Windows it opens the link with the program your browser
   uses for Roblox (Bloxstrap, Fishstrap or the Roblox client from roblox.com), never the Microsoft Store app. If
   Roblox comes back in fullscreen but your calibration is windowed (or the other way round), it presses F11.
 - **Auto Roll guard**, **anti-AFK**, **stats** (session and lifetime), and a **log replay** tool.
@@ -141,7 +146,8 @@ The tutorial walks you through all of this inside the macro (menu in the top lef
 
 1. **Start Roblox** in your private server, windowed and maximized (your setup: 1920x1080 at 100% scale), then
    start ClaudesMacro. The default click positions (the 1920x1080 windowed preset) are applied to the Roblox
-   window automatically. This works on either monitor.
+   window automatically once it's maximized. This works on either monitor. On a monitor of another size, check
+   them on the Calibration page.
 2. **General** page: paste your **private server link** (a share link or a `privateServerLinkCode` link) and
    pick the **idle activity**: stay put, Fishing, or Limbo.
 3. **Webhook** page: paste the webhook URL (**Add webhook** adds more; every message goes to each of them),
@@ -154,24 +160,26 @@ The tutorial walks you through all of this inside the macro (menu in the top lef
      button). If it doesn't, the log says so and saves a screenshot in `data/logs`.
 6. **Calibration** page: press **Test** on the groups you'll use. It moves the cursor to each point (and traces
    each region). If a point is off, press **Pick**, hover the spot in Roblox, and press **F6**. For a region,
-   press F6 on its top-left corner, then on its bottom-right corner. These groups have no preset and must be
-   picked:
-   - **Season Pass**: the Season Pass button inside the menu, Claim All, and close. (The Daily Rewards entries in
-     this group come with the 1920x1080 windowed preset.)
-   - **Quest Board**: quest-name OCR region, Accept, Dismiss, Claim, next arrow, and close.
-   - **Crafting extras**: Add Everything, Craft, the X on the Add Ingredients window, the Auto button color region,
-     and the cauldron close button.
-   - **Auto Roll**: the ON/OFF text region and the button.
-
-   Regions have an **OCR** button that shows what the macro reads there.
-7. **Paths** page: record `quest_board` and `stella_cauldron`. Record `jake` for Jake's Workshop and `grail` for the
-   Grail of Resonance; the quest helpers use them too, and also `lime` and `stella`.
-   - When you press Record, the macro first resets your character and aligns the camera (the same prelude it
-     uses before every walk). When the status shows **RECORDING**, walk the route and press **F8** to finish.
+   press F6 on its top-left corner, then on its bottom-right corner. Regions have an **OCR** button that shows what
+   the macro reads there. The 1920x1080 windowed preset has every place that a feature needs. The fullscreen preset
+   doesn't: there you have to pick the ones for merchants, the Fishing Shop's Buy tab, the Quest Board, crafting, the
+   season pass and login reward, and a few in Auras and Quests.
+7. **Paths** page: press **Play** on the walks you'll use and watch where they end. Record `jake` for Jake's Workshop; the
+   quest helpers use it too, and also `lime` and `stella`. Walk simple ways, without turning the camera: only the keys are
+   recorded.
+   - When you press Record, the macro first resets your character, aligns the camera and steps to the middle of the
+     spawn pad (the same prelude it uses before every walk). When the status shows **RECORDING**, walk the route and
+     press **F8** to finish.
      Only `fishing_return` (Captain Flarg to the fishing spot) starts where you stand: play `fishing_sell` first. And
      `eden` starts where you arrive in Limbo, so the macro enters Limbo for it.
-   - The paths for fishing, `memory_match` and `eden` ship with defaults made at VIP speed, which may not fit your
-     server. Re-record the fishing ones if the log says the Fishing dialog isn't on screen after the walk.
+   - For long walks and walks with jumps, tick **Record from above**. The camera then looks straight down, and the macro
+     remembers each place where you stand still for a second. Do that above all before and after a jump. Whenever it walks,
+     it stops at these places, corrects its position and repeats a jump that failed. It starts again if it got lost. This
+     doesn't work inside caves or buildings, where the ceiling is in the way. At the end, tilt the camera back if you want to
+     see the button of the place.
+   - The paths for fishing, `quest_board`, `stella_cauldron`, `grail`, `memory_match`, `christmas_roulette`, `fischl` and
+     `eden` ship with defaults made at VIP speed, which may not fit your server. Record one again if it often misses. For
+     the fishing ones, the log then says that the Fishing dialog isn't on screen after the walk.
 
 ## Hotkeys
 
@@ -191,13 +199,14 @@ You can change these on the General page.
   on Windows, `~/Library/Logs/Roblox` on macOS, Sober's `sober_logs` folder on Linux), so they work even when
   Roblox is in the background.
 - **Task order**: one thread owns the mouse and keyboard and runs tasks by priority: relaunch > Limbo >
-  biome items > Eden > aura unequip > daily login reward > interval items > codes > Auto Roll > crafting / quest board /
-  dailies / season pass / Memory Match / Jake's Workshop / the Grail / buying from Captain Flarg / storage upgrades.
-  When nothing is due, it runs the idle activity.
+  Eden > biome items > the Grail > merchants > aura unequip > daily login reward > interval items > Auto Roll >
+  codes > crafting / quest board / dailies / season pass / Memory Match / the Christmas Roulette / Jake's Workshop /
+  buying from Captain Flarg / buying from Fischl / storage upgrades. When nothing is due, it runs the idle activity.
 - **Waiting for you**: before clicking anything, the macro waits until you've stopped using the mouse and
   keyboard for a few seconds. You can turn this off on the General page.
 - **Disconnects**: disconnect lines caused by teleports (reason 285) are ignored. For real drops, the client
-  gets time to rejoin by itself before the macro relaunches it. On the title screen, the macro waits for the
+  gets time to rejoin by itself before the macro relaunches it. It's also relaunched after 5 minutes on
+  Roblox's home page, in an error window or while joining a server. On the title screen, the macro waits for the
   game's own auto-start (~20 s) before pressing Start.
 - **Run now**: the Status page buttons run a single action even while the macro is stopped. Use them to test
   each feature.
@@ -216,14 +225,16 @@ On the Merchants page:
    The block affects every Roblox game on this PC.
 
 The **Unmatched failed assets** list shows other failed asset ids, which helps confirm the trick works.
-Alternatively, select **Chat OCR**: it reads the chat box (keep the chat open) using each merchant's text color.
+Alternatively, select **Chat OCR**: it reads the chat box (keep the chat open) using each merchant's text color. If the
+chat stays closed for 10 minutes, you get a warning in the log and on the webhook.
 
 ## Automatic merchant purchasing
 
 On the Merchants page, turn on **Visit merchants when they arrive** and tick what to buy from each merchant. The
 lists hold everything Mari, the Jester and Rin can stock, with the wiki's prices. **How many** is a number, or 0 for
-as many as the shop sells (Set to Max). For the Jester you can also tick biome items to give his **Item Exchanger**
-for Dark Points first, with how many to keep.
+as many as the shop sells (Set to Max). When a merchant has several ticked items, the macro buys them from the top of
+the list to the bottom, as long as you can pay for them: drag the dots to put what matters most first. For the Jester
+you can also tick biome items to give his **Item Exchanger** for Dark Points first, with how many to keep.
 
 You need a **Merchant Teleporter** (the game's Robux shop) and merchant detection (Detect from, on the same page). When
 a merchant arrives, the macro:
@@ -231,9 +242,9 @@ a merchant arrives, the macro:
 1. resets your character (this also leaves Limbo and reels in a fishing line), uses the Merchant Teleporter and
    presses E,
 2. reads the name in the dialogue box, clicks through the dialogue and picks **Open** (or the Jester's **Exchange**),
-3. clicks each item in the shop and reads its name, then sets the amount to 1 and reads the price on the Purchase
-   button. An item whose price doesn't match the list is never bought (that's how a misread "Lucky Potion" is told
-   apart from "Lucky Potion L"), and the log says what it read,
+3. clicks each item in the shop and reads its name. Then it goes through the ticked ones in your order, sets the amount
+   to 1 and reads the price on the Purchase button. An item whose price doesn't match the list is never bought (that's
+   how a misread "Lucky Potion" is told apart from "Lucky Potion L"), and the log says what it read,
 4. sets the amount (never more than "Stock Left"), checks that the price follows, buys, and checks that the stock went
    down,
 5. closes the shop, posts what it bought to the webhook, and goes back to its idle activity.
@@ -277,6 +288,39 @@ page.
 The walk is the `fishing_sell` path. The shop's places are in the **Fishing** calibration group, and only the 1920x1080
 windowed preset includes them.
 
+## Buying from Fischl
+
+Fischl sits at her campfire all the time. Her Daily Shop gets new items every day at 00:00 UTC: six of them, one more with
+VIP and two more with VIP+. On the Merchants page, turn on **Go to Fischl every day and buy the items ticked below** and
+tick what you want. The list holds everything she can have, with the wiki's prices.
+
+Each item can be paid for with Coins or with Points. You choose that per item:
+
+| Pay with | What it does |
+|----------|--------------|
+| The better deal | Compares the two prices with **A Point is worth**: Points when the item's Coins per Point is higher than that, Coins when it's lower. If there isn't enough for the better one, it takes the other |
+| Only Coins / Only Points | Never spends the other one |
+| Coins, or else Points | Points only when there aren't enough Coins |
+| Points, or else Coins | Coins only when there aren't enough Points |
+
+For example, a Potion of Bound costs 75,000 Coins or 350 Points, so paying with Points saves you 214 Coins for each one. A
+Mixed Potion is 750 Coins or a single Point. With **Always keep**, the macro never goes below the Coins and Points you set.
+
+The macro goes there about 5 minutes after you start it and after the daily reset. At her campfire, it:
+
+1. talks to her and picks **[Shop]**,
+2. turns over the cards on every page and reads each item's name, amount and both prices. An item where they don't match
+   the list is skipped, and the log says what it read,
+3. goes through the ticked items she has in your order (drag the dots to change it), decides what to pay with, reads the
+   card once more and clicks the price. She always sells the whole stack, without asking,
+4. waits until the card says **Sold Out**. Only then does it count as bought and get posted to the webhook.
+
+If there wasn't enough for something, the macro comes back after 6 hours, at most four times a day. What she had today is
+kept in `data/fischl.json`. **Run now** (Merchants or Status page, `/run` in Discord) goes there right away.
+
+The walk is the `fischl` path. It jumps up a few ledges on the way, so it needs VIP speed and no aura. The places are in the
+**Fischl** calibration group, which the 1920x1080 presets include.
+
 ## Storage upgrades
 
 On the Auras page, turn on **Buy Aura Storage upgrades every** and choose how often. Each time, the macro opens the Aura
@@ -284,7 +328,8 @@ Storage, reads the price on the **Storage Upgrade** button and your Coins in the
 upgrade if you can afford it and all of these conditions are met:
 
 - **Only with at least this many Coins**: nothing is bought while you have fewer.
-- **Always keep this many Coins**: an upgrade that would leave you with fewer isn't bought.
+- **Always keep this many Coins**: an upgrade that would leave you with fewer isn't bought. With **except when the
+  storage is full** ticked, these Coins can be spent when there's no free slot left.
 - **Most Coins for one upgrade**: an upgrade that costs more isn't bought. Upgrades only get more expensive, so the macro
   stops for good at this price. 0 means any price.
 
@@ -293,6 +338,12 @@ as bought when your Coins went down by its price. If a click doesn't buy anythin
 `data/logs` and doesn't click the button again until you rejoin. **Run now** (or `/run` in Discord) tries it right away.
 
 The button and your Coins are in the **Auras** calibration group, and only the 1920x1080 windowed preset includes them.
+
+Whenever the macro has the Aura Storage open, it reads how full it is. It warns you in the log and on the webhook when
+95% of it is used, and again when it's full, at most once a day each.
+
+When the storage is full, the game asks **Equip** or **Delete** for an aura you roll, and rolls nothing more until you
+answer. The macro never answers it. It posts a screenshot of the question to the webhook, and carries on with its tasks.
 
 ## Memory Match
 
@@ -306,6 +357,21 @@ ones you don't want under **Rewards to skip**: they aren't paired on purpose, wh
 
 The walk is the `memory_match` path. The places are in the **Memory Match** calibration group, which the 1920x1080 presets
 include.
+
+## Christmas event
+
+Snowflakes come in by themselves while it's snowing, and much faster in an Aurora, so the macro only has to spend them. On
+the Christmas page, tick **Spin the wheel every** and choose how often. The macro walks to the Christmas Roulette (left of
+the Memory Match stand) and spins it for 500 Snowflakes at a time. The game doesn't show how many Snowflakes you have
+there, so without a limit it goes on until the wheel doesn't spin anymore. Tick **At most** if you save them for something
+else. What was won goes to the log, the stats and the webhook.
+
+The walk is the `christmas_roulette` path, and the places are in the **Christmas** calibration group, which the 1920x1080
+presets include.
+
+During the event, the island is snowy whenever there's no other biome. So the macro sees Snowy start after every other
+biome: you get a message each time, and items set for Snowy are used each time. Untick Snowy on the Biomes page if that's
+too much. Aurora works like any other biome.
 
 ## Jake's Workshop
 
@@ -330,11 +396,40 @@ the character falls, the macro notices the screen going black and starts over, u
 the walk. Nobody has seen the macro meet Eden yet, so what it says to Eden is based on the wiki. It posts the options it saw
 and what it picked.
 
+## ??? potions
+
+The winter events give out potions that are all named "???". Two of them still work:
+
+| Name in the macro | Effect |
+|---|---|
+| ??? (1st Anniversary, blue) | x2 final luck for a week, but not during some events |
+| ??? (3rd Anniversary, gold) | x2 total luck for 24 hours |
+
+On the Items page, **Keep active** puts one on a timer, or you choose it by this name like any other item. Only one of them
+works at a time, so the macro uses the next one only after the last one is over (`data/anniversary_potions.json`). It doesn't
+know about potions you used yourself. **Use now** ignores this.
+
+It finds the potion by the colour of its name, and then checks its description. The white one (2nd Anniversary) doesn't do
+anything anymore and is never used.
+
+**The macro isn't always accurate and may use one of your ??? potions by accident**, even if none of your rules name one. It
+reads the description of every item before it presses Use and stops if it belongs to a ??? potion, but a misread text or a
+wrong click is still possible. This check needs the **Item description** area on the Calibration page.
+
 ## Grail of Resonance
 
 On the Items page, tick the items the macro may offer. When one of their biomes starts, it walks to the Grail with the
-`grail` path and offers one item. If it can't read the Grail's prompt there, it says so in the log with a screenshot. **Offer
-now** does it for the biome that is active. The path is long, so check with **Play** now and then that it still ends there.
+`grail` path and offers one item. If it can't read the Grail's prompt there, it says so in the log with a screenshot. After two
+such walks in a row it stops going there by itself until you record the path again or an offer by hand works. **Offer now**
+does it for the biome that is active.
+
+The macro knows the way: up the mountain, over its ledges and up three ladders, in about two and a half minutes. It checks
+its position after every jump and tries again if one failed. It was only tried with VIP; without it, the character doesn't
+jump as far. If you've recorded `grail` yourself, yours is used. Press **Delete** next to it on the Paths page to get the
+built-in walk.
+
+Windy, Snowy and Rainy often last only two minutes, so they can be over before the character is there. The macro then stops
+the walk and keeps the item.
 
 ## Schedule
 
@@ -383,7 +478,8 @@ Setup (**Discord bot** page):
 
 ## Troubleshooting
 
-- **Logs page**: everything the macro does. Daily log files are also kept in `data\logs`.
+- **Logs page**: everything the macro does. Daily log files are also kept in `data\logs`, with screenshots of problems
+  and recordings of lost fish. The newest 200 and 20 of those stay (General page); to keep one, move it elsewhere.
 - **Replay** (Logs page): runs any Roblox log through the detectors without sending webhooks.
 - **Status page warnings**: hotkeys already used by another program, and FFlags that break automation (an FPS
   cap below 30, a render-resolution override, UI-scale overrides). Fishstrap's low-resource FFlag profile is one

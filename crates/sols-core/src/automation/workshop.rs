@@ -7,10 +7,11 @@
 
 use std::time::{Duration, Instant};
 
-use crate::config::calibration::key_info;
+use crate::config::calibration::Rect;
 use crate::config::{WorkshopJob, WorkshopTab};
 use crate::data::workshop;
 use crate::discord::messages::STATUS_GREEN;
+use crate::platform::capture::Frame;
 use crate::platform::fuzzy;
 use crate::platform::ocr::OcrOptions;
 use crate::tracking::stats::Stat;
@@ -85,10 +86,7 @@ fn visit(ctx: &mut Ctx, jobs: Vec<WorkshopJob>) -> Step {
     if jobs.is_empty() {
         return Ok(());
     }
-    if let Some(k) = REQUIRED.iter().find(|k| !ctx.has_key(k)) {
-        let label = key_info(k).map_or(*k, |i| i.label);
-        return fail(format!("Jake's Workshop needs '{label}' calibrated (Calibration page)"));
-    }
+    ctx.require_places(REQUIRED)?;
     if !paths::exists(ctx.cfg.paths.slots.get("jake").map(String::as_str).unwrap_or("jake")) {
         return fail("record the 'jake' path first (Paths page)");
     }
@@ -101,8 +99,8 @@ fn visit(ctx: &mut Ctx, jobs: Vec<WorkshopJob>) -> Step {
         ctx.checkpoint()?;
         ctx.critical(|ctx| work_on(ctx, job))
     });
-    // Also when a step failed or another task takes over. (A Stop can't click.)
-    if worked != Err(Abort::Stopped) {
+    // Also when a step failed or another task takes over. (After a Stop nothing can be clicked.)
+    if !matches!(worked, Err(Abort::Stopped | Abort::Rejoined)) {
         ctx.critical(close)?;
     }
     worked
@@ -118,7 +116,7 @@ fn is_open(ctx: &mut Ctx) -> Step<bool> {
 }
 
 fn is_title(text: &str) -> bool {
-    fuzzy::contains_fuzzy(&plain(text), "joke's workshop", 0.7)
+    fuzzy::contains_fuzzy(&plain(text), "joke's workshop", 0.7) && !super::crafting::is_title(text)
 }
 
 fn wait_open(ctx: &mut Ctx, ms: u64) -> Step<bool> {
@@ -184,6 +182,8 @@ enum Slot {
     /// Made before.
     Crafted,
     Listed,
+    /// There are others below it, so the search didn't work.
+    Several,
 }
 
 fn read_slot(text: &str) -> Slot {
@@ -195,6 +195,43 @@ fn read_slot(text: &str) -> Slot {
     } else {
         Slot::Empty
     }
+}
+
+/// Whether a recipe's box is between these rows of the list, by the white corners of its frame. `slot` is the list's
+/// first box.
+fn has_box(f: &Frame, slot: Rect, top: i32, bottom: i32) -> bool {
+    let (around, inside, corner) = (slot.h / 12, (slot.h / 23).max(3), (slot.h / 20).max(3));
+    let brightness = |x: i32, y: i32| f.pixel(x, y).map_or(0, |p| p[0].min(p[1]).min(p[2]));
+    // A bright sky behind the list isn't a line: that's dark a few pixels further in.
+    let is_line = |x: i32, y: i32, inward: i32| brightness(x, y) >= 215 && brightness(x + inward * inside, y) < 150;
+    let has_corner = |edge: i32, inward: i32| {
+        (edge - around..=edge + around).any(|x| {
+            let mut run = 0;
+            (top..bottom).any(|y| {
+                run = if is_line(x, y, inward) { run + 1 } else { 0 };
+                run >= corner
+            })
+        })
+    };
+    has_corner(slot.x, 1) && has_corner(slot.x + slot.w, -1)
+}
+
+/// What's in the list, for a recipe whose name can't be read.
+fn look_at_list(f: &Frame, slot: Rect) -> Slot {
+    let below = slot.y + slot.h + slot.h / 20;
+    if !has_box(f, slot, slot.y - slot.h / 12, below) {
+        Slot::Empty
+    } else if has_box(f, slot, below, below + slot.h) {
+        Slot::Several
+    } else {
+        Slot::Listed
+    }
+}
+
+/// The part of the screen that [`look_at_list`] needs.
+fn list_area(slot: Rect) -> Rect {
+    let around = slot.h / 8;
+    Rect::new(slot.x - around, slot.y - around, slot.w + 2 * around, 2 * slot.h + 2 * around)
 }
 
 /// Whether the name at the top left is `recipe`'s.
@@ -224,7 +261,12 @@ fn find(ctx: &mut Ctx, tab: WorkshopTab, recipe: &str) -> Step<Slot> {
     ctx.type_text(&workshop::search(recipe))?;
     ctx.tap("enter", 40)?;
     ctx.sleep_ms(1200)?;
-    Ok(read_slot(&ctx.ocr_key(SLOT, READ)?))
+    let slot = read_slot(&ctx.ocr_key(SLOT, READ)?);
+    if slot != Slot::Empty || workshop::name_is_readable(tab, recipe) {
+        return Ok(slot);
+    }
+    let r = ctx.region(SLOT)?;
+    Ok(ctx.grab(list_area(r)).map_or(Slot::Empty, |f| look_at_list(&f, r)))
 }
 
 fn work_on(ctx: &mut Ctx, job: &WorkshopJob) -> Step {
@@ -238,6 +280,12 @@ fn work_on(ctx: &mut Ctx, job: &WorkshopJob) -> Step {
         Slot::Empty => {
             let shot = ctx.save_shot("workshop", "not-found");
             ctx.warn(format!("Jake's Workshop: {recipe} isn't in the {:?} tab's list.{shot}", job.tab));
+            return Ok(());
+        }
+        // Materials added to another recipe are gone.
+        Slot::Several => {
+            let shot = ctx.save_shot("workshop", "several");
+            ctx.warn(format!("Jake's Workshop: the search for {recipe} lists more than one recipe.{shot}"));
             return Ok(());
         }
         Slot::Crafted => return already_made(ctx, job, &recipe, false),
@@ -313,6 +361,27 @@ mod tests {
         assert_eq!(read_slot("Crafting made easy"), Slot::Listed);
     }
 
+    /// The Crimson Moon's name can't be read, so its box is found by its frame.
+    #[test]
+    fn unreadable_recipes_are_found_by_their_box() {
+        let png = include_bytes!("../../tests/fixtures/workshop/one_recipe.png");
+        let one = crate::platform::capture::frame_from_png(png, (1424, 289)).unwrap();
+        let slot = Rect::new(1436, 301, 420, 116);
+        assert_eq!(look_at_list(&one, slot), Slot::Listed);
+
+        // The same list with the box gone, and with a second one below it.
+        let row = (one.rect.w * 4) as usize;
+        let rows = |from: i32, to: i32| ((from - one.rect.y) as usize * row)..((to - one.rect.y) as usize * row);
+        let (first, below) = (rows(slot.y - 2, slot.y + 112), rows(slot.y + 122, slot.y + 236));
+        let mut none = Frame { rect: one.rect, bgra: one.bgra.clone() };
+        none.bgra.copy_within(below.clone(), first.start);
+        none.bgra.copy_within(rows(slot.y + 122, slot.y + 130), rows(slot.y + 110, slot.y + 118).start);
+        assert_eq!(look_at_list(&none, slot), Slot::Empty);
+        let mut two = Frame { rect: one.rect, bgra: one.bgra.clone() };
+        two.bgra.copy_within(first, below.start);
+        assert_eq!(look_at_list(&two, slot), Slot::Several);
+    }
+
     #[test]
     fn selected_recipe() {
         let gear = |name, recipe| is_selected(name, WorkshopTab::Gear, recipe);
@@ -332,7 +401,8 @@ mod tests {
     fn title() {
         assert!(is_title("Joke's Workshop"));
         assert!(is_title("Jake's Workshop"));
-        assert!(!is_title("Stella's Cauldron"));
+        assert!(is_title("Jol<e's Workshop"));
+        assert!(!is_title("Stella's Workshop"));
         assert!(!is_title(""));
     }
 }

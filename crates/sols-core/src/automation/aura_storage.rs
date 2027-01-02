@@ -18,7 +18,7 @@ use crate::config::calibration::Rect;
 use crate::platform::capture::{self, Frame, rgb_close};
 
 use super::ctx::{Abort, Ctx, Step, fail};
-use super::{storage_view, ui};
+use super::{storage_count, storage_view, ui};
 
 const UNEQUIP_OUTLINE: [u8; 3] = [0x67, 0x38, 0x46];
 const EQUIP_OUTLINE: [u8; 3] = [0x3A, 0x68, 0x37];
@@ -194,6 +194,7 @@ fn open_storage(ctx: &mut Ctx, p: (i32, i32)) -> Step<AuraButton> {
 }
 
 fn close_storage(ctx: &mut Ctx, p: (i32, i32)) -> Step {
+    storage_count::note(ctx)?;
     for _ in 0..2 {
         ctx.click_key("aura_close_button")?;
         if wait_button(ctx, p, 1500, |s| s == AuraButton::Missing)? == AuraButton::Missing {
@@ -250,23 +251,45 @@ fn equipped_name(ctx: &Ctx) -> Option<String> {
     st.aura.clone().filter(|_| !lagging)
 }
 
+/// The storage's tabs. Auras from events are only in Special.
+const REGULAR: &str = "aura_regular_tab";
+const SPECIAL: &str = "aura_special_tab";
+
 /// Select the equipped aura. The storage doesn't select it when it opens, and it isn't always the first in
-/// the list (locked auras can come before it), so when the first one isn't it, its name is searched for:
-/// as the whole name, which lists every copy of the aura, then as part of one. The list is scrolled to the
-/// top first, because it stays where it was left, also during a search. Returns what the button says about the last one selected, and
-/// whether the search box still has text in it.
+/// the list (locked auras can come before it), so when the first one isn't it, its name is searched for in
+/// both tabs: as the whole name, which lists every copy of the aura, then as part of one. The list is scrolled
+/// to the top first, because it stays where it was left, also during a search. Returns what the button says
+/// about the last one selected, and whether the search box or the tab was changed.
 fn select_equipped(ctx: &mut Ctx, p: (i32, i32), name: Option<&str>) -> Step<(AuraButton, bool)> {
     storage_view::auras_to_top(ctx)?;
     let mut state = select_first(ctx, p)?;
     let mut searched = false;
     let Some(name) = name.filter(|_| ctx.has_key("aura_search_bar")) else { return Ok((state, searched)) };
-    for (search, copies) in [(ui::exact_search(name), true), (name.to_string(), false)] {
+    let whole = ui::exact_search(name);
+    let has_tabs = ctx.has_key(REGULAR) && ctx.has_key(SPECIAL);
+    let mut tab = REGULAR;
+    // The other copies come after the Special tab: an aura that's only there would have all the empty slots of
+    // the Regular tab clicked first.
+    for (wanted, search, copies) in [
+        (REGULAR, whole.as_str(), false),
+        (SPECIAL, &whole, false),
+        (REGULAR, &whole, true),
+        (REGULAR, name, false),
+        (SPECIAL, name, false),
+    ] {
         // With the storage closed, the name would be typed into the game, where its letters are keys.
         if matches!(state, AuraButton::Unequip | AuraButton::Missing) {
             break;
         }
+        if wanted != tab {
+            if !has_tabs {
+                continue;
+            }
+            storage_view::show_tab(ctx, wanted)?;
+            tab = wanted;
+        }
         searched = true;
-        storage_view::search_auras(ctx, &search)?;
+        storage_view::search_auras(ctx, search)?;
         ctx.sleep_ms(500)?;
         state = select_first(ctx, p)?;
         if copies && state == AuraButton::Equip {
@@ -307,8 +330,11 @@ fn unequip_open(ctx: &mut Ctx, p: (i32, i32), mut state: AuraButton) -> Step<Res
         }
     };
     if searched && state != AuraButton::Missing {
-        // Whoever opens the storage next expects an empty search.
+        // Whoever opens the storage next expects the Regular tab and an empty search.
         storage_view::search_auras(ctx, "")?;
+        if ctx.has_key(REGULAR) {
+            storage_view::show_tab(ctx, REGULAR)?;
+        }
     }
     Ok(outcome)
 }
@@ -317,11 +343,7 @@ fn unequip_open(ctx: &mut Ctx, p: (i32, i32), mut state: AuraButton) -> Step<Res
 /// click Unequip. Success is the button turning into Equip. Other tasks wait, so the window isn't left open
 /// in front of them.
 pub fn unequip(ctx: &mut Ctx) -> Step {
-    for key in ["aura_menu", "equip_aura_button", "aura_close_button"] {
-        if !ctx.has_key(key) {
-            return fail(format!("aura unequip needs '{key}' calibrated"));
-        }
-    }
+    ctx.require_places(&["aura_menu", "equip_aura_button", "aura_close_button"])?;
     ctx.require_in_game()?;
     ctx.focus()?;
     ctx.status("Unequipping aura");
@@ -338,8 +360,8 @@ pub fn unequip(ctx: &mut Ctx) -> Step {
             );
         }
         let outcome = unequip_open(ctx, p, state);
-        if matches!(outcome, Err(Abort::Stopped)) {
-            return Err(Abort::Stopped);
+        if let Err(e @ (Abort::Stopped | Abort::Rejoined)) = outcome {
+            return Err(e);
         }
         close_storage(ctx, p)?;
         match outcome? {

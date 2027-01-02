@@ -7,13 +7,19 @@
 //! quest when it shows a Claim button, and after a visit that read every slot, tracked quests the
 //! board no longer shows as accepted (claimed or dismissed by hand) stop being tracked.
 
-use crate::config::calibration::Rect;
+use std::sync::Arc;
+
+use crate::config::calibration::{Calibration, Rect};
+use crate::config::{Config, MerchantConfig};
+use crate::data::biomes::same_biome;
+use crate::data::game_text::fix_k;
 use crate::data::quests::{self, QuestAction, QuestHandler};
+use crate::discord::messages::STATUS_YELLOW;
 use crate::engine::ActiveQuest;
 use crate::platform::fuzzy;
 use crate::platform::ocr::OcrOptions;
 use crate::tracking::stats::Stat;
-use crate::util::{atomic_write, data_dir, fmt_duration, unix_now};
+use crate::util::{atomic_write, data_dir, fmt_duration, load_saved, unix_now};
 
 use super::ctx::{Ctx, Step, fail};
 use super::{paths, ui};
@@ -29,16 +35,17 @@ fn active_path() -> std::path::PathBuf {
 
 /// Accepted quests saved by an earlier run (so the 3-quest cap and the 24h timer survive restarts).
 pub fn load_active() -> Vec<ActiveQuest> {
-    let mut list: Vec<ActiveQuest> =
-        std::fs::read_to_string(active_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let mut list: Vec<ActiveQuest> = load_saved(&active_path()).or_default();
     let now = unix_now();
     for q in &mut list {
         if q.accepted_at <= 0 {
             q.accepted_at = now;
         }
         // Older versions saved the raw OCR text ("Hell Breol<through").
-        if let Some(c) = quests::canonical_name(&q.name) {
-            q.name = c.to_string();
+        q.name = resolve_name(&q.name);
+        let qt = quests::classify(&q.name);
+        if qt.id != quests::UNKNOWN.id {
+            q.type_id = qt.id.to_string();
         }
         if q.biome.is_none() {
             q.biome = quests::quest_biome(&q.name);
@@ -50,8 +57,45 @@ pub fn load_active() -> Vec<ActiveQuest> {
 /// The quest name from an OCR read: whitespace collapsed and snapped to the real quest name
 /// when the read is clearly one ("Hell Breol<through" -> "Hell Breakthrough").
 fn resolve_name(raw: &str) -> String {
-    let raw = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let raw = fix_k(raw).split_whitespace().collect::<Vec<_>>().join(" ");
     quests::canonical_name(&raw).map(str::to_string).unwrap_or(raw)
+}
+
+fn is_known(name: &str) -> bool {
+    quests::classify(name).id != quests::UNKNOWN.id
+}
+
+/// What a board slot shows.
+struct Slot {
+    name: String,
+    /// The OCR text the name was made from.
+    raw: String,
+    claim: ClaimState,
+    /// An unknown name that read the same twice. Otherwise something may lie over the title.
+    sure: bool,
+}
+
+/// Read the current slot. A name that isn't known is read again a moment later: the "Potion Auto Added" message
+/// can be in front of it.
+fn read_slot(ctx: &mut Ctx) -> Step<Slot> {
+    let (mut name, mut raw) = read_name(ctx)?;
+    let mut sure = is_known(&name);
+    if !sure {
+        ctx.sleep_ms(1200)?;
+        let before = name;
+        (name, raw) = read_name(ctx)?;
+        sure = !name.is_empty() && (is_known(&name) || name == before);
+    }
+    Ok(Slot { claim: claim_state(ctx), name, raw, sure })
+}
+
+/// Could a tracked quest be in this slot without being recognized? Not if there's no Claim button: then the quest
+/// in it isn't accepted.
+fn may_hide_a_quest(slot: &Slot, unmatched: &[ActiveQuest]) -> bool {
+    slot.name.is_empty()
+        || (slot.claim != ClaimState::Absent
+            && !is_known(&slot.name)
+            && !unmatched.iter().any(|q| same_quest(q, &slot.name)))
 }
 
 /// OCR the quest name in the current board slot. Returns (resolved name, raw OCR text).
@@ -59,13 +103,13 @@ fn resolve_name(raw: &str) -> String {
 fn read_name(ctx: &mut Ctx) -> Step<(String, String)> {
     let raw = ctx.ocr_key("quest_board_ocr_region", OcrOptions::default())?;
     let name = resolve_name(&raw);
-    if quests::canonical_name(&name).is_some() || quests::classify(&name).id != quests::UNKNOWN.id {
+    if quests::canonical_name(&name).is_some() || is_known(&name) {
         return Ok((name, raw));
     }
     let masked = OcrOptions { scale: 3, color_mask: Some(([255, 255, 255], 60)) };
     let raw2 = ctx.ocr_key("quest_board_ocr_region", masked).unwrap_or_default();
     let name2 = resolve_name(&raw2);
-    if quests::canonical_name(&name2).is_some() || quests::classify(&name2).id != quests::UNKNOWN.id {
+    if quests::canonical_name(&name2).is_some() || is_known(&name2) {
         return Ok((name2, raw2));
     }
     Ok((name, raw))
@@ -120,9 +164,15 @@ fn claim_state(ctx: &mut Ctx) -> ClaimState {
 fn try_claim(ctx: &mut Ctx, name: &str) -> Step<bool> {
     ctx.click_key("quest_board_claim_button")?;
     ctx.sleep_ms(1000)?;
-    let (after, _) = read_name(ctx)?;
-    let same = after.eq_ignore_ascii_case(name) || fuzzy::contains_fuzzy(&after, name, 0.85);
-    Ok(!(same && claim_state(ctx) != ClaimState::Absent))
+    let after = read_slot(ctx)?;
+    Ok(claim_worked(name, &after.name, after.claim))
+}
+
+/// After a click on Claim for the quest `before`, the slot shows `after`. The board moves on to another quest, which
+/// can have a Claim button too. A name that can't be read says nothing.
+fn claim_worked(before: &str, after: &str, claim: ClaimState) -> bool {
+    let readable = is_known(after) || (!is_known(before) && !after.is_empty());
+    claim == ClaimState::Absent || (readable && !same_name(before, after))
 }
 
 fn save_active(list: &[ActiveQuest]) {
@@ -133,9 +183,28 @@ fn save_active(list: &[ActiveQuest]) {
     }
 }
 
+/// Are these two names the same quest? Names in the game's list are exact by now ([`resolve_name`]), and many of them
+/// differ in only a letter or two (Null and Hell Breakthrough, Delivery I and II). Only names that aren't in it may
+/// have a misread letter, but never a different number at the end.
+fn same_name(a: &str, b: &str) -> bool {
+    if a.eq_ignore_ascii_case(b) {
+        return true;
+    }
+    match (quests::canonical_name(a), quests::canonical_name(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => end_number(a) == end_number(b) && fuzzy::contains_fuzzy(a, b, 0.85),
+    }
+}
+
+/// The number a quest name ends with ("#2", "IV"). OCR takes I, l and 1 for each other.
+fn end_number(name: &str) -> Option<String> {
+    let last = name.split_whitespace().last()?.trim_start_matches('#').to_lowercase().replace(['l', '1', '|'], "i");
+    (!last.is_empty() && last.chars().all(|c| matches!(c, 'i' | 'v' | 'x') || c.is_ascii_digit())).then_some(last)
+}
+
 /// Is the OCR'd board name `name` the tracked quest `q`?
 fn same_quest(q: &ActiveQuest, name: &str) -> bool {
-    q.name.eq_ignore_ascii_case(name) || fuzzy::contains_fuzzy(&q.name, name, 0.85)
+    same_name(&q.name, name)
 }
 
 /// Stop tracking a quest (claimed or dismissed). Removes one entry: the board can show the same
@@ -159,7 +228,7 @@ fn take_match(unmatched: &mut Vec<ActiveQuest>, name: &str) -> Option<ActiveQues
 /// several slots. Counting each view again tracked one quest many times (v0.4.2). Also, the game
 /// never lets more than [`MAX_ACTIVE`] be accepted, so an untracked one past that is a repeat.
 fn wrapped_around(seen_accepted: &[String], unmatched: &[ActiveQuest], held: usize, name: &str) -> bool {
-    let seen = seen_accepted.iter().any(|n| n.eq_ignore_ascii_case(name) || fuzzy::contains_fuzzy(n, name, 0.85));
+    let seen = seen_accepted.iter().any(|n| same_name(n, name));
     seen || (held >= MAX_ACTIVE && !unmatched.iter().any(|q| same_quest(q, name)))
 }
 
@@ -179,9 +248,26 @@ fn handler_ready(ctx: &Ctx, h: QuestHandler, name: &str) -> bool {
     match h {
         QuestHandler::Passive => true,
         QuestHandler::Fishing => ctx.has_key("fishing_click_position") && ctx.has_key("fishing_bar_region"),
-        QuestHandler::Resonance => path_ready(ctx, "grail"),
+        QuestHandler::Resonance => {
+            path_ready(ctx, "grail") && !ctx.shared.state.read().grail_walks.given_up(&grail_recording(&ctx.cfg))
+        }
         QuestHandler::Delivery => delivery_blocker(ctx, name).is_none(),
+        QuestHandler::Jester => jester_blocker(&ctx.cfg.merchants, &ctx.cfg.calibration).is_none(),
         QuestHandler::Never => false,
+    }
+}
+
+/// Why no Jester visit will finish "Finding a person", if none will.
+pub fn jester_blocker(merchants: &MerchantConfig, calibration: &Calibration) -> Option<&'static str> {
+    let ab = &merchants.auto_buy;
+    if !ab.enabled {
+        Some("merchant visits are off (Merchants page)")
+    } else if !ab.wants_visit("Jester") {
+        Some("nothing is ticked to buy from Jester or to exchange with him (Merchants page)")
+    } else if !super::merchant::REQUIRED.iter().all(|k| calibration.is_set(k)) {
+        Some("merchant visits aren't calibrated (Calibration page)")
+    } else {
+        None
     }
 }
 
@@ -203,7 +289,8 @@ fn delivery_npc(name: &str) -> Option<&'static str> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Decision {
     Accept,
-    /// Only for quest types the user set to Dismiss (or Player Hunt, which is always dismissed).
+    /// Only for quest types the user set to Dismiss, Player Hunt, and "Finding a person" when the macro doesn't
+    /// visit Jester: it would hold its place on the board for good.
     Dismiss,
     /// Leave it on the board untouched; a later visit picks it up once it can be done.
     Leave,
@@ -226,6 +313,11 @@ fn decide(ctx: &Ctx, name: &str) -> (Decision, &'static quests::QuestType, Strin
             return (Decision::Leave, qt, format!("{} tier '{t}' not allowed -> leaving it on the board", qt.label));
         }
     }
+    if qt.handler == QuestHandler::Jester
+        && let Some(why) = jester_blocker(&ctx.cfg.merchants, &ctx.cfg.calibration)
+    {
+        return (Decision::Dismiss, qt, format!("{}: {why} -> Dismiss", qt.label));
+    }
     if !handler_ready(ctx, qt.handler, name) {
         let why = format!("{}: needs paths/calibration that are not set up -> leaving it for later", qt.label);
         return (Decision::Leave, qt, why);
@@ -245,7 +337,7 @@ fn board_visible(ctx: &mut Ctx) -> bool {
 /// Click the Quest Board's close button until the board is gone (up to 3 tries).
 pub fn close_board(ctx: &mut Ctx) -> Step {
     if !ctx.has_key("quest_board_close_button") {
-        return fail("calibrate the Quest Board 'Close button' (Calibration tab) so the macro can close the board");
+        return fail("calibrate the Quest Board 'Close button' (Calibration page) so the macro can close the board");
     }
     for attempt in 1..=3 {
         ctx.status("Closing the Quest Board");
@@ -270,13 +362,9 @@ pub const REQUIRED: &[&str] = &[
 ];
 
 pub fn run(ctx: &mut Ctx) -> Step {
-    for k in REQUIRED {
-        if !ctx.has_key(k) {
-            return fail(format!("quest board needs '{k}' calibrated"));
-        }
-    }
+    ctx.require_places(REQUIRED)?;
     if !path_ready(ctx, "quest_board") {
-        return fail("record the 'quest_board' path first (Paths tab)");
+        return fail("record the 'quest_board' path first (Paths page)");
     }
     ctx.require_in_game()?;
     ui::prelude(ctx)?;
@@ -306,23 +394,24 @@ fn work_board(ctx: &mut Ctx, summary: &mut Vec<String>) -> Step {
     let mut held = 0usize;
     // Names of the accepted quests counted on this visit (to spot the board wrapping around).
     let mut seen_accepted: Vec<String> = Vec::new();
-    // Every slot's quest name was read and recognized (so a tracked quest can't hide in a slot).
+    // No tracked quest can be in a slot without being recognized (see `may_hide_a_quest`).
     let mut all_read = true;
     for slot in 1..=5 {
         ctx.status(format!("Quest board: slot {slot}/5"));
-        let (name, raw) = read_name(ctx)?;
-        if name.is_empty() {
+        let read = read_slot(ctx)?;
+        if may_hide_a_quest(&read, &unmatched) {
             all_read = false;
+        }
+        let Slot { name, raw, mut claim, sure } = read;
+        if name.is_empty() {
             ctx.log(format!("Quest board slot {slot}: OCR read nothing (check the OCR region)"));
+        } else if !sure {
+            ctx.log(format!("Quest board slot {slot}: something lies over the name ('{name}') -> skipping it"));
         } else {
-            if quests::classify(&name).id == quests::UNKNOWN.id {
-                all_read = false;
-            }
             let raw = raw.split_whitespace().collect::<Vec<_>>().join(" ");
             if raw != name {
                 ctx.log(format!("Quest board slot {slot}: OCR read '{raw}' -> '{name}'"));
             }
-            let mut claim = claim_state(ctx);
             // A tracked quest's name without a Claim button: read the button once more before
             // treating the slot as a new quest (greyed Claim text is faint).
             if claim == ClaimState::Absent && unmatched.iter().any(|q| same_quest(q, &name)) {
@@ -333,6 +422,7 @@ fn work_board(ctx: &mut Ctx, summary: &mut Vec<String>) -> Step {
             if claim == ClaimState::Ready && ctx.has_key("quest_board_claim_button") {
                 if try_claim(ctx, &name)? {
                     claimed = true;
+                    ctx.log(format!("Quest board slot {slot}: claimed '{name}'"));
                     take_match(&mut unmatched, &name);
                     ctx.stat(Stat::QuestClaimed);
                     forget(ctx, &name);
@@ -490,11 +580,11 @@ fn delivery_blocker(ctx: &Ctx, quest: &str) -> Option<String> {
         return Some("its NPC is a merchant the macro can't walk to".into());
     };
     if !path_ready(ctx, npc) {
-        return Some(format!("record the '{npc}' path first (Paths tab)"));
+        return Some(format!("record the '{npc}' path first (Paths page)"));
     }
     if !dialogue_ready(ctx) {
         return Some(
-            "calibrate 'NPC dialogue box' and 'NPC dialogue option buttons' (Calibration tab, Quest Helpers)".into(),
+            "calibrate 'NPC dialogue box' and 'NPC dialogue option buttons' (Calibration page, Quest Helpers)".into(),
         );
     }
     None
@@ -519,6 +609,42 @@ fn queue_deliveries(ctx: &Ctx) {
     }
 }
 
+/// So many visits in a row that don't end at the Grail mean that the walk doesn't work (anymore). One can be a prompt
+/// that wasn't read.
+const MAX_GRAIL_MISSES: u32 = 2;
+
+/// Walks per visit. It's the longest walk of all, and the character can slip off on the way.
+const GRAIL_WALKS: u32 = 2;
+
+/// How the last visits to the Grail went. Each walk takes a character reset and more than a minute.
+#[derive(Clone, Debug, Default)]
+pub struct GrailWalks {
+    recording: String,
+    missed: u32,
+}
+
+impl GrailWalks {
+    /// Note whether a visit `arrived`. True when it was the last one with this recording.
+    fn walked(&mut self, recording: String, arrived: bool) -> bool {
+        if self.recording != recording {
+            *self = Self { recording, missed: 0 };
+        }
+        self.missed = if arrived { 0 } else { self.missed + 1 };
+        self.missed == MAX_GRAIL_MISSES
+    }
+
+    /// Whether the macro doesn't walk there by itself until the path is recorded again.
+    pub fn given_up(&self, recording: &str) -> bool {
+        self.missed >= MAX_GRAIL_MISSES && self.recording == recording
+    }
+}
+
+/// Tells the recording that's used for the Grail from one made later.
+pub fn grail_recording(cfg: &Config) -> String {
+    let name = cfg.paths.slots.get("grail").map_or("grail", String::as_str);
+    paths::load(name).map_or_else(String::new, |p| format!("{name}, {}, {}", p.created, p.events.len()))
+}
+
 /// Offer the biome's item at the Grail of Resonance: for an accepted "Resonance of X" quest, or as set on
 /// the Items page. An empty `biome` (Run now) is the current one.
 ///
@@ -536,15 +662,34 @@ pub fn resonance(ctx: &mut Ctx, biome: &str) -> Step {
     let Some(item) = quests::resonance_item(&biome) else {
         return fail(format!("the Grail takes nothing during {biome}"));
     };
-    if !now.is_some_and(|n| crate::data::biomes::same_biome(&n, &biome)) {
-        ctx.log(format!("{biome} is over, so nothing is offered at the Grail"));
+    ctx.require_in_game()?;
+    let mut there = false;
+    for walk in 1..=GRAIL_WALKS {
+        if biome_over(ctx, &biome) {
+            return Ok(());
+        }
+        ui::prelude(ctx)?;
+        let shared = Arc::clone(&ctx.shared);
+        let over = || !shared.state.read().biome.as_ref().is_some_and(|(now, _)| same_biome(now, &biome));
+        if !paths::play_named_unless(ctx, "grail", &over)? {
+            ctx.log(format!("{biome} ended before the character was at the Grail"));
+            return Ok(());
+        }
+        ctx.status(format!("Offering {item} at the Grail ({biome})"));
+        there = at_grail(ctx)?;
+        if there {
+            break;
+        }
+        if walk < GRAIL_WALKS {
+            ctx.log(format!(
+                "The Grail's prompt isn't on screen after the walk; walking there again ({walk} of {GRAIL_WALKS})"
+            ));
+        }
+    }
+    // The Grail takes another item in the next biome, and E would offer that one.
+    if biome_over(ctx, &biome) {
         return Ok(());
     }
-    ctx.require_in_game()?;
-    ui::prelude(ctx)?;
-    paths::play_named(ctx, "grail")?;
-    ctx.status(format!("Offering {item} at the Grail ({biome})"));
-    let there = at_grail(ctx)?;
     let shot = if there { String::new() } else { ctx.save_shot("grail", "no-prompt") };
     // Also when the prompt can't be read: away from the Grail, E offers nothing.
     ctx.tap("e", 80)?;
@@ -554,7 +699,22 @@ pub fn resonance(ctx: &mut Ctx, biome: &str) -> Step {
         ctx.click_key("grail_offer_button")?;
         ctx.sleep_ms(800)?;
     }
-    ctx.shared.state.write().last_grail_offer = Some(std::time::Instant::now());
+    let recording = grail_recording(&ctx.cfg);
+    let last = {
+        let mut st = ctx.shared.state.write();
+        st.last_grail_offer = Some(std::time::Instant::now());
+        st.grail_walks.walked(recording, there)
+    };
+    if last {
+        let text = format!(
+            "The walk to the Grail of Resonance missed it on {MAX_GRAIL_MISSES} visits in a row, so the macro doesn't go \
+             there by itself until you record the 'grail' path again (Paths page) or an offer with \"Run now\" works."
+        );
+        ctx.warn(&text);
+        if ctx.cfg.webhook.status_messages {
+            ctx.webhook_status("Grail walk doesn't arrive", &text, STATUS_YELLOW, true);
+        }
+    }
     if !there {
         return fail(format!(
             "the Grail's prompt couldn't be read at the end of the 'grail' path. E was pressed anyway. If the \
@@ -564,6 +724,15 @@ pub fn resonance(ctx: &mut Ctx, biome: &str) -> Step {
     ctx.stat(Stat::GrailOffer);
     ctx.log(format!("Offered {item} at the Grail of Resonance for {biome}"));
     Ok(())
+}
+
+/// Whether `biome` has ended, with a note in the log.
+fn biome_over(ctx: &Ctx, biome: &str) -> bool {
+    let over = !ctx.current_biome().is_some_and(|now| same_biome(&now, biome));
+    if over {
+        ctx.log(format!("{biome} is over, so nothing is offered at the Grail"));
+    }
+    over
 }
 
 /// Whether the Grail's prompt is up. It floats over the Grail, near the middle of the screen.
@@ -587,6 +756,27 @@ fn is_grail_prompt(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_grail_walk_that_misses_twice_is_given_up() {
+        let mut walks = GrailWalks::default();
+        let old = || "grail, 2026-11-07 10:00, 304".to_string();
+        assert!(!walks.walked(old(), false));
+        assert!(!walks.given_up(&old()));
+        // One that arrives clears the count.
+        assert!(!walks.walked(old(), true));
+        assert!(!walks.walked(old(), false));
+        assert!(walks.walked(old(), false));
+        assert!(walks.given_up(&old()));
+        // By hand it's still tried. That says nothing new.
+        assert!(!walks.walked(old(), false));
+        assert!(walks.given_up(&old()));
+        // A new recording starts over.
+        let new = || "grail, 2026-12-31 10:00, 120".to_string();
+        assert!(!walks.given_up(&new()));
+        assert!(!walks.walked(new(), false));
+        assert!(!walks.given_up(&new()));
+    }
 
     #[test]
     fn grail_prompts() {
@@ -637,6 +827,42 @@ mod tests {
         assert!(!same_quest(&q, "Basic Hunt"));
     }
 
+    #[test]
+    fn similar_names_are_different_quests() {
+        let names = quests::known_names();
+        for a in names {
+            for b in names {
+                assert_eq!(same_name(a, b), a == b, "{a} / {b}");
+                assert_eq!(wrapped_around(std::slice::from_ref(a), &[], 1, b), a == b, "{a} / {b}");
+            }
+        }
+        for (read, name) in [
+            ("Hell Breol<through", "Hell Breakthrough"),
+            ("Null Breol<through", "Null Breakthrough"),
+            ("Starfall Breal<through I", "Starfall Breakthrough"),
+            ("A symbol of lucl< #2", "A symbol of luck #2"),
+            ("Meditation Il", "Meditation II"),
+        ] {
+            assert!(same_name(read, name) && same_name(name, read), "{read}");
+        }
+        assert!(!same_name("Strange Quest #1", "Strange Quest #2"));
+        assert!(!same_name("Strange Quest I", "Strange Quest II"));
+        assert!(same_name("Strange Quest II", "Stronge Quest Il"));
+    }
+
+    #[test]
+    fn a_claim_that_moves_the_board_to_a_similar_quest() {
+        use ClaimState::*;
+        // December 11: Hell Breakthrough was claimed, and the board showed the accepted Null Breakthrough.
+        assert!(claim_worked("Hell Breakthrough", "Null Breakthrough", Greyed));
+        assert!(claim_worked("Delivery I", "Delivery II", Ready));
+        assert!(claim_worked("Hell Breakthrough", "Hell Breakthrough", Absent));
+        assert!(!claim_worked("Hell Breakthrough", "Hell Breakthrough", Ready));
+        assert!(!claim_worked("Hell Breakthrough", "", Ready));
+        assert!(!claim_worked("Hell Breakthrough", "Quest completed", Greyed));
+        assert!(claim_worked("Strange Quest", "Another Quest", Greyed));
+    }
+
     fn quest(name: &str, accepted_at: i64) -> ActiveQuest {
         ActiveQuest { name: name.into(), type_id: "delivery".into(), biome: None, accepted_at }
     }
@@ -680,6 +906,40 @@ mod tests {
         assert!(!wrapped_around(&["Delivery III".into()], &[], 1, "Basic Hunt"));
         assert!(wrapped_around(&[], &[], MAX_ACTIVE, "Basic Hunt"));
         assert!(!wrapped_around(&[], &[quest("Basic Hunt", 1)], MAX_ACTIVE, "Basic Hunt"));
+    }
+
+    #[test]
+    fn only_an_accepted_unknown_quest_can_hide_a_tracked_one() {
+        let tracked = [quest("Basic Hunt", 1), quest("Strange Name", 2)];
+        let hides = |name: &str, claim| {
+            may_hide_a_quest(&Slot { name: name.into(), raw: String::new(), claim, sure: true }, &tracked)
+        };
+        assert!(hides("", ClaimState::Absent));
+        assert!(!hides("Some new quest", ClaimState::Absent));
+        assert!(hides("Some new quest", ClaimState::Greyed));
+        assert!(!hides("Strange Name", ClaimState::Greyed));
+        assert!(!hides("Mythic Hunt", ClaimState::Ready));
+    }
+
+    #[test]
+    fn finding_a_person_needs_jester_visits() {
+        let mut merchants = MerchantConfig::default();
+        let mut calibration = Calibration::default();
+        merchants.auto_buy.enabled = false;
+        assert!(jester_blocker(&merchants, &calibration).is_some_and(|why| why.contains("off")));
+        merchants.auto_buy.enabled = true;
+        for rule in merchants.auto_buy.items.get_mut("Jester").unwrap().values_mut() {
+            rule.buy = false;
+        }
+        for rule in merchants.auto_buy.jester_exchange.values_mut() {
+            rule.exchange = false;
+        }
+        assert!(jester_blocker(&merchants, &calibration).is_some_and(|why| why.contains("ticked")));
+        merchants.auto_buy.items.get_mut("Jester").unwrap().values_mut().next().unwrap().buy = true;
+        assert!(jester_blocker(&merchants, &calibration).is_some_and(|why| why.contains("calibrated")));
+        let client = Rect::new(0, 23, 1920, 1017);
+        calibration.apply_preset(crate::config::calibration::PRESETS[0], (0, 0), client);
+        assert_eq!(jester_blocker(&merchants, &calibration), None);
     }
 
     #[test]

@@ -2,10 +2,11 @@
 //! the saved settings, because unsaved ones don't do anything yet.
 
 use sols_core::automation::{
-    auto_roll, crafting, dailies, fishing, fishing_shop, memory_match, merchant, paths, quest_board, redeem, schedule,
-    storage_upgrade, ui, workshop,
+    auto_roll, crafting, dailies, fischl, fishing, fishing_shop, memory_match, merchant, paths, quest_board, redeem,
+    roulette, schedule, storage_upgrade, ui, workshop,
 };
 use sols_core::config::{Config, IdleActivity, MerchantSource, ScheduledAction};
+use sols_core::data::anniversary::Anniversary;
 use sols_core::discord::bot::BotStatus;
 use sols_core::engine::SharedState;
 use sols_core::events::SessionState;
@@ -145,12 +146,14 @@ pub fn bot(app: &App, st: &SharedState) -> Vec<Check> {
     ]
 }
 
-pub fn preset(app: &App, _: &SharedState) -> Vec<Check> {
+pub fn preset(app: &App, st: &SharedState) -> Vec<Check> {
     let cal = &app.engine.config().calibration;
     vec![Check {
         ok: !cal.preset.is_empty(),
         text: if !cal.preset.is_empty() {
             format!("Filled in with: {}", cal.preset)
+        } else if let Some(why) = st.preset_waits {
+            why.into()
         } else if cal.pending_preset.is_some() {
             "Waiting for the Roblox window to fill in the places".into()
         } else {
@@ -159,27 +162,64 @@ pub fn preset(app: &App, _: &SharedState) -> Vec<Check> {
     }]
 }
 
+/// The places each feature can't do without.
+const FEATURES: &[(&str, &[&str])] = &[
+    ("Using items", ui::ITEM_REQUIRED),
+    ("Fishing", fishing::REQUIRED),
+    ("Selling fish", fishing::SELL_REQUIRED),
+    ("Buying from Captain Flarg", fishing_shop::REQUIRED),
+    ("Buying from merchants", merchant::REQUIRED),
+    ("Buying from Fischl", fischl::REQUIRED),
+    ("Storage upgrades", storage_upgrade::REQUIRED),
+    ("Daily quests", dailies::CLAIM_REQUIRED),
+    ("Daily login reward", dailies::DAILY_REWARD_REQUIRED),
+    ("Season pass", dailies::SEASON_PASS_REQUIRED),
+    ("Quest Board", quest_board::REQUIRED),
+    ("Crafting", crafting::REQUIRED),
+    ("Jake's Workshop", workshop::REQUIRED),
+    ("Memory Match", memory_match::REQUIRED),
+    ("Christmas Roulette", roulette::REQUIRED),
+    ("Redeeming codes", redeem::REQUIRED),
+    ("Auto Roll guard", auto_roll::REQUIRED),
+];
+
 pub fn positions(app: &App, _: &SharedState) -> Vec<Check> {
     let cfg = app.engine.config();
+    FEATURES.iter().map(|(what, keys)| places(&cfg, what, keys)).collect()
+}
+
+/// What has to be right for a walk to arrive.
+pub fn walking(app: &App, _: &SharedState) -> Vec<Check> {
+    let g = &app.engine.config().general;
+    vec![
+        check(true, if g.vip { "You have VIP" } else { "You don't have VIP" }, ""),
+        check(g.unequip_before_paths, "Your aura comes off before every walk", "Your aura stays on while walking"),
+    ]
+}
+
+/// The walks of everything that's turned on.
+pub fn needed_walks(app: &App, _: &SharedState) -> Vec<Check> {
+    let cfg = app.engine.config();
+    let needed: Vec<Check> = walks_in_use(&cfg).into_iter().map(|(slot, place)| path(&cfg, slot, place)).collect();
+    if needed.is_empty() { vec![check(true, "Nothing you've turned on so far needs a walk", "")] } else { needed }
+}
+
+/// Walks (slot and where they go) that the saved settings make the macro take.
+fn walks_in_use(cfg: &Config) -> Vec<(&'static str, &'static str)> {
+    let fishing = cfg.general.idle_activity == IdleActivity::Fishing;
     [
-        ("Using items", ui::ITEM_REQUIRED),
-        ("Fishing", fishing::REQUIRED),
-        ("Selling fish", fishing::SELL_REQUIRED),
-        ("Buying from Captain Flarg", fishing_shop::REQUIRED),
-        ("Buying from merchants", merchant::REQUIRED),
-        ("Storage upgrades", storage_upgrade::REQUIRED),
-        ("Daily quests", dailies::CLAIM_REQUIRED),
-        ("Daily login reward", dailies::DAILY_REWARD_REQUIRED),
-        ("Season pass", dailies::SEASON_PASS_REQUIRED),
-        ("Quest Board", quest_board::REQUIRED),
-        ("Crafting", crafting::REQUIRED),
-        ("Jake's Workshop", workshop::REQUIRED),
-        ("Memory Match", memory_match::REQUIRED),
-        ("Redeeming codes", redeem::REQUIRED),
-        ("Auto Roll guard", auto_roll::REQUIRED),
+        (fishing && cfg.fishing.walk_to_spot, "fishing_spot", "the water"),
+        (fishing && cfg.fishing.sell_enabled, "fishing_sell", "Captain Flarg"),
+        (cfg.quest_board.enabled, "quest_board", "the Quest Board"),
+        (cfg.crafting.enabled, "stella_cauldron", "Stella's cauldron"),
+        (cfg.workshop.enabled, "jake", "Jake"),
+        (cfg.grail.enabled, "grail", "the Grail"),
+        (cfg.memory_match.enabled, "memory_match", "the Memory Match stand"),
+        (cfg.fischl.enabled, "fischl", "Fischl"),
+        (cfg.roulette.enabled, "christmas_roulette", "the Christmas Roulette"),
     ]
     .into_iter()
-    .map(|(what, keys)| places(&cfg, what, keys))
+    .filter_map(|(on, slot, place)| on.then_some((slot, place)))
     .collect()
 }
 
@@ -270,6 +310,15 @@ pub fn memory_match(app: &App, _: &SharedState) -> Vec<Check> {
     ]
 }
 
+pub fn christmas(app: &App, _: &SharedState) -> Vec<Check> {
+    let cfg = app.engine.config();
+    vec![
+        check(cfg.roulette.enabled, "Spinning is turned on", "Spinning is turned off"),
+        path(&cfg, "christmas_roulette", "the wheel"),
+        places(&cfg, "Christmas Roulette", roulette::REQUIRED),
+    ]
+}
+
 pub fn biome_items(app: &App, _: &SharedState) -> Vec<Check> {
     let cfg = app.engine.config();
     let n = cfg.items.biome_items.iter().filter(|b| !cfg.items.for_biome(&b.biome).is_empty()).count();
@@ -284,6 +333,20 @@ pub fn timed_items(app: &App, _: &SharedState) -> Vec<Check> {
     vec![check(n > 0, &yes, "No item is on a timer yet"), places(&cfg, "Using items", ui::ITEM_REQUIRED)]
 }
 
+pub fn anniversary(app: &App, _: &SharedState) -> Vec<Check> {
+    let cfg = app.engine.config();
+    let timed = cfg.items.interval_rules.iter().filter(|r| r.enabled).map(|r| &r.item);
+    let sets = cfg.items.biome_items.iter().filter(|b| b.enabled).flat_map(|b| &b.items);
+    let n = timed
+        .chain(sets.filter(|i| i.enabled).map(|i| &i.item))
+        .filter(|i| Anniversary::from_name(i).is_some())
+        .count();
+    vec![
+        check(n > 0, "A ??? potion is set up to be used", "No ??? potion is set up to be used"),
+        places(&cfg, "Checking which potion it is", &["item_description_region"]),
+    ]
+}
+
 pub fn auto_buy(app: &App, st: &SharedState) -> Vec<Check> {
     let cfg = app.engine.config();
     let ab = &cfg.merchants.auto_buy;
@@ -293,6 +356,16 @@ pub fn auto_buy(app: &App, st: &SharedState) -> Vec<Check> {
         check(ticked, "You ticked something to buy", "Nothing is ticked yet"),
         detects_merchants(&cfg, st),
         places(&cfg, "Buying", merchant::REQUIRED),
+    ]
+}
+
+pub fn buy_from_fischl(app: &App, _: &SharedState) -> Vec<Check> {
+    let cfg = app.engine.config();
+    vec![
+        check(cfg.fischl.enabled, "Buying is turned on", "Buying is turned off"),
+        check(cfg.fischl.wants_to_buy(), "You ticked something to buy", "Nothing is ticked yet"),
+        path(&cfg, "fischl", "Fischl"),
+        places(&cfg, "Buying", fischl::REQUIRED),
     ]
 }
 
@@ -359,4 +432,44 @@ pub fn relaunch(app: &App, _: &SharedState) -> Vec<Check> {
 pub fn ready(app: &App, st: &SharedState) -> Vec<Check> {
     let cfg = app.engine.config();
     vec![has_webhook(&cfg), has_link(&cfg), in_game(st)]
+}
+
+#[cfg(test)]
+mod tests {
+    use sols_core::config::PATH_SLOTS;
+    use sols_core::config::calibration::PRESET_WINDOWED_1080;
+
+    use super::*;
+
+    /// The tutorial says that the preset for a window has everything.
+    #[test]
+    fn the_windowed_preset_has_every_place() {
+        for (what, keys) in FEATURES {
+            for key in *keys {
+                assert!(PRESET_WINDOWED_1080.values.iter().any(|(k, _)| k == key), "{what}: {key}");
+            }
+        }
+    }
+
+    #[test]
+    fn walks_of_what_is_turned_on() {
+        let mut cfg = Config::default();
+        assert!(walks_in_use(&cfg).is_empty());
+        cfg.general.idle_activity = IdleActivity::Fishing;
+        cfg.fishing.walk_to_spot = true;
+        cfg.fishing.sell_enabled = false;
+        cfg.quest_board.enabled = true;
+        let slots: Vec<_> = walks_in_use(&cfg).into_iter().map(|(slot, _)| slot).collect();
+        assert_eq!(slots, ["fishing_spot", "quest_board"]);
+        cfg.fishing.sell_enabled = true;
+        cfg.crafting.enabled = true;
+        cfg.workshop.enabled = true;
+        cfg.grail.enabled = true;
+        cfg.memory_match.enabled = true;
+        cfg.fischl.enabled = true;
+        cfg.roulette.enabled = true;
+        let all = walks_in_use(&cfg);
+        assert_eq!(all.len(), 9);
+        assert!(all.iter().all(|(slot, _)| PATH_SLOTS.iter().any(|(s, _)| s == slot)));
+    }
 }

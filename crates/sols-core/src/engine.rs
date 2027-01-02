@@ -4,13 +4,14 @@
 //! - **log**: tails the Roblox log, parses + interprets lines, updates [`SharedState`], forwards
 //!   [`GameEvent`]s to the dispatcher (backlog lines only seed state).
 //! - **dispatcher**: webhooks, stats, and reactive tasks (biome items, Limbo exit/re-entry...).
-//! - **supervisor**: hotkeys, calibration picks, relaunch watchdog, merchant chat OCR, stats saving.
+//! - **supervisor**: hotkeys, calibration picks, relaunch watchdog, stats saving.
+//! - **chat**: reads the chat for merchants and Eden (OCR).
 //! - **actor**: the only thread that sends input; runs queued tasks by priority, interval tasks,
 //!   and the idle activity (fishing / Limbo / anti-AFK).
 //! - **discord-bot**: optional slash-command remote control (see [`crate::discord::bot`]).
 //! - plus the webhook, OCR and listener threads.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -23,10 +24,14 @@ use chrono::{DateTime, Local, NaiveDate, Utc};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use parking_lot::{Mutex, RwLock};
 
+use crate::automation::clip::{Clips, Next};
 use crate::automation::fishing::{self, FishingState};
 use crate::automation::tasks::{self, QueuedTask, TaskKind, TaskUpdate};
-use crate::automation::{Abort, Control, Ctx, RunState, eden, fishing_shop, memory_match, merchant_ocr, schedule};
-use crate::config::calibration::{self, CalKind, Rect};
+use crate::automation::{
+    Abort, Control, Ctx, RunState, auto_roll, chat, crafting, eden, fischl, fishing_shop, memory_match, merchant,
+    merchant_ocr, quest_board, roll_question, schedule, ui,
+};
+use crate::config::calibration::{self, CalKind, Fit, Rect};
 use crate::config::{Config, IdleActivity, MerchantSource as CfgMerchantSource, Ping, settings};
 use crate::data::{auras, biomes};
 use crate::discord::messages::{self, STATUS_GREEN, STATUS_GREY, STATUS_RED, STATUS_YELLOW};
@@ -35,15 +40,17 @@ use crate::events::{DisconnectStrength, GameEvent, LogFact, MerchantSource, Sess
 use crate::platform::listener::{self, Listener, ListenerEvent};
 use crate::platform::ocr::OcrService;
 use crate::platform::setup::{self, SetupAction, SetupStep};
-use crate::platform::{capture, input, keys, window};
-use crate::roblox::interpreter::LogInterpreter;
-use crate::roblox::logs::{LogTailer, logs_dir};
+use crate::platform::{capture, input, window};
+use crate::roblox::interpreter::{LogInterpreter, Lost};
+use crate::roblox::logs::{self, LogTailer, logs_dir};
 use crate::roblox::parser::{line_timestamp, parse_line};
 use crate::roblox::{fflags, hosts, links, process};
+use crate::tracking::cleanup;
 use crate::tracking::stats::{Stat, Stats};
 use crate::tracking::summary;
 use crate::update;
-use crate::util::fmt_duration;
+use crate::util::{crash_pause, fmt_duration, keep_running, take_broken_files};
+use crate::watchdog::{self, Action};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LogLevel {
@@ -99,21 +106,44 @@ pub struct SharedState {
     pub notice: Option<String>,
     pub last_merchant: Option<(String, DateTime<Local>)>,
     pub in_limbo: bool,
+    /// Don't enter Limbo before this: after a biome it was left for, and after failures.
+    pub limbo_not_before: Option<Instant>,
+    pub limbo_fails: u32,
     pub relaunching: bool,
+    /// The desktop doesn't share the screen with the macro (only on Wayland), so nothing can be done in the game.
+    pub blind: bool,
     pub recording: Option<String>,
     pub pick: Option<PickState>,
+    /// Why the preset isn't filled in yet on a new install: what the user has to do first.
+    pub preset_waits: Option<&'static str>,
+    /// Saved files that couldn't be read since the macro was opened, and where they're kept.
+    pub broken_files: Vec<String>,
     pub active_quests: Vec<ActiveQuest>,
     /// The 3 daily quests as last read, with what the macro does about each.
     pub daily_quests: Vec<crate::automation::dailies::DailyQuestView>,
     /// The macro opened the Quest Board and has not confirmed it closed (e.g. stopped mid-visit).
     /// The next character reset clicks the board's close button first.
     pub quest_board_open: bool,
+    /// The quest menu or the season pass may be open (see `ui::open_menu`).
+    pub menu_open: bool,
+    /// The macro closed the chat and hasn't opened it again yet (see `automation::chat`).
+    pub chat_closed_by_macro: bool,
     /// A merchant's shop / Item Exchanger is open (a visit was stopped halfway); the next character
     /// reset closes it first.
     pub merchant_window_open: bool,
     /// Captain Flarg's shop may be open (a sale or a purchase didn't get to close it); the next task
     /// or character reset closes it first.
     pub fishing_shop_open: bool,
+    /// The same for the Christmas Roulette's window.
+    pub roulette_open: bool,
+    /// And for Fischl's shop.
+    pub fischl_shop_open: bool,
+    /// The biome before the one that's about to start.
+    pub ended_biome: Option<String>,
+    /// The last biome that the macro did something for, and when it started (see `missed_biome`).
+    pub handled_biome: Option<(String, DateTime<Utc>)>,
+    /// The craft jobs that were interrupted, or finished on a trip that was.
+    pub craft_progress: HashMap<String, crafting::Progress>,
     /// Captain Flarg's buy button stopped taking clicks, which lasts until Roblox joins a server again.
     pub fishing_shop_stuck: bool,
     /// The relaunch that's due is for Captain Flarg's buy button: shop there again after it. Holds whether
@@ -121,8 +151,12 @@ pub struct SharedState {
     pub shop_after_rejoin: Option<bool>,
     /// A click on Storage Upgrade bought nothing. Not tried again until Roblox joins a server again.
     pub storage_upgrade_stuck: bool,
+    /// The last warning about a full Aura Storage.
+    pub storage_told: crate::automation::storage_count::Told,
     /// When something was last offered at the Grail (see `config::GrailConfig::every_min`).
     pub last_grail_offer: Option<Instant>,
+    /// How the last walks to the Grail went.
+    pub grail_walks: quest_board::GrailWalks,
     /// When Eden's message was last seen in the chat.
     pub eden_seen: Option<Instant>,
     /// When each merchant was last visited (talked to), so one arrival gets one visit.
@@ -131,13 +165,42 @@ pub struct SharedState {
     pub fflag_warnings: Vec<String>,
     pub hosts: hosts::HostsStatus,
     pub started_at: Option<Instant>,
-    pub last_disconnect: Option<(Instant, DisconnectStrength, String)>,
-    pub menu_since: Option<Instant>,
+    /// When the session became what it is, by the Roblox log.
+    pub session_at: Option<DateTime<Utc>>,
+    /// Roblox's log can be read: the session was recognized in it at some point.
+    pub log_known: bool,
+    /// The connection was lost and hasn't come back.
+    pub lost: Option<Lost>,
+    pub relaunch_failed: Option<watchdog::Failed>,
     pub macro_unequip_at: Option<Instant>,
+    /// What was already said about walks with another aura than they were recorded with.
+    pub aura_mismatches: HashSet<String>,
     /// Bumped whenever the engine itself changes the config (calibration picks, presets).
     pub config_rev: u64,
     pub ocr_ok: Option<Result<(), String>>,
     pub bot: crate::discord::bot::BotStatus,
+}
+
+impl SharedState {
+    /// Tasks can be done: Roblox is in the game and connected, and the macro sees it. The session alone isn't enough for that, because it
+    /// stays "in game" when the connection is lost.
+    pub fn playing(&self) -> bool {
+        let lost = self.lost.as_ref().is_some_and(|l| l.strength == DisconnectStrength::Strong);
+        self.session == SessionState::InGame && !self.relaunching && !lost && !self.blind
+    }
+
+    /// The character starts over on another server: outside Limbo, with no window open.
+    pub fn left_server(&mut self) {
+        self.in_limbo = false;
+        self.quest_board_open = false;
+        self.menu_open = false;
+        self.merchant_window_open = false;
+        self.fishing_shop_open = false;
+        self.roulette_open = false;
+        self.fischl_shop_open = false;
+        self.fishing_shop_stuck = false;
+        self.storage_upgrade_stuck = false;
+    }
 }
 
 /// Result of [`Engine::set_setting`].
@@ -181,7 +244,7 @@ pub struct Shared {
     repaint: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     merchant_seen: Mutex<HashMap<String, Instant>>,
     /// When to press the recorder's hotkey (see [`Shared::press_due_clip`]).
-    clip_at: Mutex<Option<Instant>>,
+    clips: Mutex<Clips>,
 }
 
 const LOG_MAX: usize = 2000;
@@ -238,26 +301,14 @@ impl Shared {
     }
 
     pub fn queue_task(&self, kind: TaskKind, manual: bool) {
-        self.queue_task_at(kind, manual, None);
+        self.queue_task_with(kind, manual, None);
     }
 
-    pub fn queue_task_at(&self, kind: TaskKind, manual: bool, not_before: Option<Instant>) {
-        self.queue_task_with(kind, manual, not_before, None);
-    }
-
-    fn queue_task_with(
-        &self,
-        kind: TaskKind,
-        manual: bool,
-        not_before: Option<Instant>,
-        reply: Option<Sender<TaskUpdate>>,
-    ) {
+    fn queue_task_with(&self, kind: TaskKind, manual: bool, reply: Option<Sender<TaskUpdate>>) {
         let prio = kind.cut_in_priority();
         let seq = self.task_seq.fetch_add(1, Ordering::SeqCst);
-        let _ = self.task_tx.send(QueuedTask { kind, manual, not_before, seq, reply });
-        if not_before.is_none() {
-            self.control.raise_pending(prio);
-        }
+        let _ = self.task_tx.send(QueuedTask { kind, manual, seq, reply, paused_in: None });
+        self.control.raise_pending(prio);
         self.control.notify();
     }
 
@@ -279,29 +330,46 @@ impl Shared {
         capture::grab(r).map(|f| f.to_png())
     }
 
-    /// Press the recorder's hotkey once its time has come (after a rare roll). The actor thread calls this
-    /// while it waits, so the keys never mix with a walk's or with typed text.
+    /// Press the recorder's hotkey once its time has come (after a rare roll). The actor thread calls this while it
+    /// waits, so the keys never mix with a walk's or with typed text. Takes [`PRESS`](crate::automation::clip::PRESS).
     pub fn press_due_clip(&self) {
-        {
-            let mut at = self.clip_at.lock();
-            if at.is_none_or(|t| Instant::now() < t) {
-                return;
-            }
-            *at = None;
+        while let Some(wait) = self.clip_step() {
+            std::thread::sleep(wait);
+        }
+    }
+
+    /// Is it time to press the recorder's hotkey?
+    pub fn clip_due(&self) -> bool {
+        self.clips.lock().is_due(Instant::now())
+    }
+
+    /// The next step of pressing the recorder's hotkey, for loops that can't wait for it. Returns how long until the
+    /// one after it, while it's being pressed.
+    pub fn clip_step(&self) -> Option<Duration> {
+        let mut clips = self.clips.lock();
+        if !clips.is_due(Instant::now()) {
+            return None;
         }
         let hotkey = self.config.load().auras.clip.hotkey.clone();
-        let Some(combo) = keys::KeyCombo::parse(&hotkey) else {
-            self.warn(format!("Clip: '{hotkey}' is not a key"));
-            return;
-        };
-        let held = |down| combo.modifiers.iter().map(move |vk| (*vk, down)).collect::<Vec<_>>();
-        input::key_events(&held(true));
-        std::thread::sleep(Duration::from_millis(40));
-        input::tap(combo.key, Duration::from_millis(80));
-        std::thread::sleep(Duration::from_millis(40));
-        input::key_events(&held(false));
-        self.stats.lock().record(Stat::Clip);
-        self.info(format!("Clip: pressed {hotkey}"));
+        let next = clips.next(Instant::now(), &hotkey);
+        drop(clips);
+        match next {
+            Next::Nothing => None,
+            Next::Wait(d) => Some(d),
+            Next::Send { keys, done } => {
+                input::key_events(&keys);
+                if !done {
+                    return Some(Duration::ZERO);
+                }
+                self.stats.lock().record(Stat::Clip);
+                self.info(format!("Clip: pressed {hotkey}"));
+                None
+            }
+            Next::NotAKey => {
+                self.warn(format!("Clip: '{hotkey}' is not a key"));
+                None
+            }
+        }
     }
 
     pub(crate) fn modify_config(&self, f: impl FnOnce(&mut Config)) -> Result<()> {
@@ -325,11 +393,7 @@ pub struct Engine {
 impl Engine {
     /// Load config + stats and start every thread.
     pub fn start() -> Result<Engine> {
-        let config = Config::load().unwrap_or_else(|e| {
-            tracing::error!("config could not be loaded ({e}); using defaults");
-            // Not a new install, so don't ask about the tutorial.
-            Config { offer_tutorial: false, ..Config::first_run() }
-        });
+        let config = Config::load();
         let (task_tx, task_rx) = unbounded();
         let (event_tx, event_rx) = unbounded();
         let listener = Listener::start(config.hotkeys.clone());
@@ -337,6 +401,7 @@ impl Engine {
             config: ArcSwap::from_pointee(config),
             state: RwLock::new(SharedState {
                 active_quests: crate::automation::quest_board::load_active(),
+                chat_closed_by_macro: chat::left_closed(),
                 ..SharedState::default()
             }),
             stats: Mutex::new(Stats::load()),
@@ -359,7 +424,7 @@ impl Engine {
             event_tx: event_tx.clone(),
             repaint: Mutex::new(None),
             merchant_seen: Mutex::new(HashMap::new()),
-            clip_at: Mutex::new(None),
+            clips: Mutex::default(),
         });
         shared.info(format!(
             "{} {} started. Data folder: {}",
@@ -369,13 +434,15 @@ impl Engine {
         ));
 
         let s = shared.clone();
-        spawn("log", move || log_thread(s, event_tx));
+        shared.keep_running("log", "reads the Roblox log", move || log_thread(&s, &event_tx));
         let s = shared.clone();
-        spawn("dispatcher", move || dispatcher_thread(s, event_rx));
+        shared.keep_running("dispatcher", "reacts to the game", move || dispatcher_thread(&s, &event_rx));
         let s = shared.clone();
-        spawn("supervisor", move || supervisor_thread(s));
+        shared.keep_running("supervisor", "watches the game", move || supervisor_thread(&s));
         let s = shared.clone();
-        spawn("actor", move || actor_thread(s, task_rx));
+        shared.keep_running("chat", "reads the chat", move || chat_thread(&s));
+        let s = shared.clone();
+        shared.keep_running(ACTOR, "plays the game", move || actor_thread(&s, &task_rx));
         let s = shared.clone();
         spawn("startup-checks", move || {
             biomes::verify_icons(&s.http);
@@ -388,7 +455,7 @@ impl Engine {
         }
         let engine = Engine { shared };
         let e = engine.clone();
-        spawn("discord-bot", move || crate::discord::bot::run(e));
+        engine.shared.keep_running("discord-bot", "runs the Discord bot", move || crate::discord::bot::run(e.clone()));
         Ok(engine)
     }
 
@@ -448,7 +515,7 @@ impl Engine {
 
     /// Press the recorder's hotkey in a moment, to see whether it saves a clip.
     pub fn test_clip(&self) {
-        *self.shared.clip_at.lock() = Some(Instant::now() + Duration::from_millis(500));
+        self.shared.clips.lock().add(Instant::now() + Duration::from_millis(500));
         self.shared.control.notify();
     }
 
@@ -461,7 +528,7 @@ impl Engine {
     pub fn run_now_tracked(&self, kind: TaskKind) -> Receiver<TaskUpdate> {
         let (tx, rx) = unbounded();
         self.shared.info(format!("Queued: {}", kind.label()));
-        self.shared.queue_task_with(kind, true, None, Some(tx));
+        self.shared.queue_task_with(kind, true, Some(tx));
         rx
     }
 
@@ -557,9 +624,10 @@ impl Engine {
         let Some(info) = calibration::key_info(key) else { return };
         let hk = self.config().hotkeys.pick.clone();
         self.shared.state.write().pick = Some(PickState { key: key.to_string(), kind: info.kind, first: None });
+        let label = info.label;
         self.shared.notice(match info.kind {
-            CalKind::Point => format!("Picking '{key}': hover over it in Roblox and press {hk}."),
-            CalKind::Region => format!("Picking '{key}': hover the TOP-LEFT corner in Roblox and press {hk}."),
+            CalKind::Point => format!("Picking '{label}': point at it in Roblox and press {hk}."),
+            CalKind::Region => format!("Picking '{label}': point at its TOP LEFT corner in Roblox and press {hk}."),
         });
     }
 
@@ -578,12 +646,25 @@ impl Engine {
         let w = window::find_roblox_window().ok_or("Open Roblox first (the preset is applied to its window).")?;
         let client = w.client_rect().ok_or("Could not read the Roblox window size.")?;
         let mon = w.monitor_rect().ok_or("Could not read the monitor.")?;
+        let fit = preset.fit(client, mon, maximized(&w));
+        if let Fit::No(why) = fit {
+            return Err(why.to_string());
+        }
         let mut n = 0;
         self.shared
-            .modify_config(|c| n = c.calibration.apply_preset(preset, (mon.x, mon.y), client))
+            .modify_config(|c| {
+                n = c.calibration.apply_preset(preset, (mon.x, mon.y), client);
+                c.calibration.unchecked = fit == Fit::Roughly;
+            })
             .map_err(|e| e.to_string())?;
+        self.shared.state.write().preset_waits = None;
         self.shared.info(format!("Applied calibration preset '{name}' ({n} points/regions)"));
         Ok(n)
+    }
+
+    /// The user has checked the places of a preset that only roughly suits their window.
+    pub fn places_checked(&self) -> Result<()> {
+        self.shared.modify_config(|c| c.calibration.unchecked = false)
     }
 
     pub fn stop_recording(&self) {
@@ -782,6 +863,35 @@ impl Engine {
 /// How long quitting waits for the Discord bot to close its connection.
 const BOT_CLOSE_WAIT: Duration = Duration::from_secs(3);
 
+/// The thread that plays the game.
+const ACTOR: &str = "actor";
+
+impl Shared {
+    /// Start a thread the macro can't do without. If it crashes, that's reported and it starts again. `part` says what
+    /// it does.
+    fn keep_running(self: &Arc<Self>, name: &'static str, part: &'static str, f: impl Fn() + Send + 'static) {
+        let s = self.clone();
+        let crashed = move |times: usize, wait: Duration| {
+            if name == ACTOR {
+                input::release_all();
+                let mut st = s.state.write();
+                st.current_task = None;
+                st.current_kind = None;
+                st.relaunching = false;
+            }
+            let text = format!(
+                "The part of the macro that {part} crashed. It starts again in {}. The log file has the details.",
+                fmt_duration(wait.as_secs())
+            );
+            s.error(&text);
+            if times <= 3 && s.config.load().webhook.status_messages {
+                s.send_status("Internal error", &text, STATUS_RED, None);
+            }
+        };
+        spawn(name, move || keep_running(crash_pause, crashed, f));
+    }
+}
+
 fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
     let n = name.to_string();
     let _ = std::thread::Builder::new().name(n.clone()).spawn(move || {
@@ -818,6 +928,7 @@ fn start_macro(shared: &Arc<Shared>) {
         RunState::Paused => {
             shared.control.set_state(RunState::Running);
             shared.info("Resumed");
+            catch_up_biome(shared);
             return;
         }
         RunState::Stopped => {}
@@ -833,16 +944,33 @@ fn start_macro(shared: &Arc<Shared>) {
     {
         let mut st = shared.state.write();
         st.started_at = Some(Instant::now());
-        st.last_disconnect = None;
+        st.relaunch_failed = None;
+        // The user may have walked out of Limbo meanwhile.
+        (st.in_limbo, st.limbo_not_before, st.limbo_fails) = (false, None, 0);
     }
     shared.control.set_state(RunState::Running);
     shared.info("Macro started");
     if cfg.webhook.status_messages {
         shared.send_status("Macro started", &format!("{} {}", crate::APP_NAME, crate::APP_VERSION), STATUS_GREEN, None);
     }
-    if !process::roblox_running() && cfg.general.launch_roblox_on_start && cfg.relaunch.enabled {
-        shared.queue_task(TaskKind::Relaunch { reason: "Roblox is not running".into() }, false);
+    if !process::roblox_running() {
+        // Without a link, the watchdog says so.
+        let has_link = links::is_valid(&cfg.general.private_server_link);
+        if cfg.general.launch_roblox_on_start && cfg.relaunch.enabled && has_link {
+            shared.queue_task(TaskKind::Relaunch { reason: "Roblox is not running".into() }, false);
+        }
+        return;
     }
+    let outside = {
+        let st = shared.state.read();
+        st.session == SessionState::Unknown && st.log_known
+    };
+    if outside {
+        let text = "Roblox is open, but not in Sol's RNG. The macro waits until it is.";
+        shared.warn(text);
+        shared.notice(text);
+    }
+    catch_up_biome(shared);
 }
 
 fn toggle_pause(shared: &Arc<Shared>) {
@@ -858,6 +986,7 @@ fn toggle_pause(shared: &Arc<Shared>) {
         RunState::Paused => {
             shared.control.set_state(RunState::Running);
             shared.info("Resumed");
+            catch_up_biome(shared);
         }
         RunState::Stopped => {}
     }
@@ -885,6 +1014,9 @@ pub(crate) fn stop_macro(shared: &Arc<Shared>) {
 fn sync_state(shared: &Shared, interp: &LogInterpreter) {
     let mut st = shared.state.write();
     st.session = interp.session();
+    st.session_at = interp.session_at();
+    st.log_known |= st.session != SessionState::Unknown;
+    st.lost = interp.lost().cloned();
     st.biome = interp.current_biome().map(|(b, t)| (b.to_string(), t));
     match interp.aura_state() {
         Some(a) => {
@@ -899,7 +1031,15 @@ fn sync_state(shared: &Shared, interp: &LogInterpreter) {
     st.job_id = interp.job_id().map(str::to_string);
 }
 
-fn log_thread(shared: Arc<Shared>, tx: Sender<(GameEvent, Option<Vec<u8>>)>) {
+fn count_starts(shared: &Shared, fact: &LogFact) {
+    match fact {
+        LogFact::ClientStarted => shared.state.write().client_starts += 1,
+        LogFact::Joining { .. } => shared.state.write().joins += 1,
+        _ => {}
+    }
+}
+
+fn log_thread(shared: &Arc<Shared>, tx: &Sender<(GameEvent, Option<Vec<u8>>)>) {
     let mut tailer = LogTailer::new(logs_dir());
     let mut interp = LogInterpreter::new(shared.config.load().auras.seed_window_s);
     // Check the process on the first iteration so the GUI does not show "not running" at startup.
@@ -919,27 +1059,33 @@ fn log_thread(shared: Arc<Shared>, tx: Sender<(GameEvent, Option<Vec<u8>>)>) {
         if !batch.backlog.is_empty() {
             for line in &batch.backlog {
                 if let Some(fact) = parse_line(line, ids) {
+                    // The first log on this PC can be of a client that a relaunch just started.
+                    count_starts(shared, &fact);
                     let at = line_timestamp(line).unwrap_or_else(Utc::now);
                     let _ = interp.feed(fact, at);
                 }
             }
-            sync_state(&shared, &interp);
+            sync_state(shared, &interp);
             shared.repaint();
+        }
+        if batch.new_file.is_some() && !shared.state.read().log_known {
+            // Roblox may only have shown its home page since it was started.
+            let known = |line: &str| {
+                matches!(parse_line(line, ids), Some(LogFact::Joining { .. } | LogFact::Rpc { state: Some(_), .. }))
+            };
+            if logs::any_recent_line(&logs_dir(), known) {
+                shared.state.write().log_known = true;
+            }
         }
         let mut changed = false;
         for line in &batch.lines {
             let Some(fact) = parse_line(line, ids) else { continue };
-            match fact {
-                LogFact::ClientStarted => shared.state.write().client_starts += 1,
-                LogFact::Joining { .. } => shared.state.write().joins += 1,
-                _ => {}
-            }
             let at = line_timestamp(line).unwrap_or_else(Utc::now);
-            let events = interp.feed(fact, at);
-            if !events.is_empty() {
-                sync_state(&shared, &interp);
-                changed = true;
-            }
+            let events = interp.feed(fact.clone(), at);
+            sync_state(shared, &interp);
+            // Last: a task that a join ends must find the session as it is now.
+            count_starts(shared, &fact);
+            changed |= !events.is_empty();
             for ev in events {
                 let _ = tx.send((ev, None));
             }
@@ -952,7 +1098,7 @@ fn log_thread(shared: Arc<Shared>, tx: Sender<(GameEvent, Option<Vec<u8>>)>) {
                 for ev in interp.reset(Utc::now()) {
                     let _ = tx.send((ev, None));
                 }
-                sync_state(&shared, &interp);
+                sync_state(shared, &interp);
                 changed = true;
             }
         }
@@ -966,9 +1112,9 @@ fn log_thread(shared: Arc<Shared>, tx: Sender<(GameEvent, Option<Vec<u8>>)>) {
 // ---------------------------------------------------------------------------------------------
 // Dispatcher thread
 
-fn dispatcher_thread(shared: Arc<Shared>, rx: Receiver<(GameEvent, Option<Vec<u8>>)>) {
+fn dispatcher_thread(shared: &Arc<Shared>, rx: &Receiver<(GameEvent, Option<Vec<u8>>)>) {
     while let Ok((ev, png)) = rx.recv() {
-        dispatch(&shared, ev, png);
+        dispatch(shared, ev, png);
     }
 }
 
@@ -983,6 +1129,81 @@ fn in_list(list: &[String], biome: &str) -> bool {
     list.iter().any(|b| biomes::same_biome(b, biome))
 }
 
+/// How the macro came to know of a biome.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BiomeSeen {
+    Starting,
+    /// It was there when a server was joined.
+    AtJoin,
+    /// It was there when the macro was started or resumed.
+    AtStart,
+}
+
+/// The biome that's on now, if nothing was done for it yet: it began while the macro was stopped or paused.
+fn missed_biome(st: &SharedState) -> Option<(String, DateTime<Utc>)> {
+    st.biome.clone().filter(|b| st.playing() && st.handled_biome.as_ref() != Some(b))
+}
+
+/// On Start and Resume: a biome that's already on gets its items, its message and its other tasks too.
+fn catch_up_biome(shared: &Shared) {
+    let Some((biome, at)) = missed_biome(&shared.state.read()) else { return };
+    shared.info(format!("Biome that was already on: {biome}"));
+    on_biome(shared, &shared.config.load_full(), (&biome, at), BiomeSeen::AtStart, None);
+}
+
+/// Do what the settings say for a biome. `before` is the one it followed.
+fn on_biome(shared: &Shared, cfg: &Config, (biome, at): (&str, DateTime<Utc>), when: BiomeSeen, before: Option<&str>) {
+    // Start can be pressed just before its event arrives here.
+    let this = Some((biome.to_string(), at));
+    if std::mem::replace(&mut shared.state.write().handled_biome, this.clone()) == this {
+        return;
+    }
+    let rare = cfg.biomes.is_rare(biome);
+    let announce = match when {
+        BiomeSeen::Starting => true,
+        BiomeSeen::AtJoin => cfg.biomes.announce_present_at_join,
+        BiomeSeen::AtStart => cfg.biomes.announce_present_at_join || rare,
+    };
+    if cfg.biomes.enabled && announce {
+        let rule = cfg.biomes.rule_for(biome);
+        if rare || rule.notify_start {
+            let ping = if rare && cfg.biomes.rare_ping_everyone { Ping::Everyone } else { rule.ping.clone() };
+            let link = link_for(cfg, cfg.biomes.include_link);
+            let shot = if rare && cfg.webhook.screenshot_rare_biomes { shared.client_screenshot() } else { None };
+            let payload = messages::biome_started(biome, at, link.as_deref(), &ping, rare);
+            shared.webhook_send(payload, shot);
+        }
+    }
+    let (in_limbo, quests, last_offer) = {
+        let st = shared.state.read();
+        (st.in_limbo, st.active_quests.clone(), st.last_grail_offer)
+    };
+    // At Start it isn't known where the character is. Leaving Limbo only resets it.
+    let in_limbo = in_limbo || when == BiomeSeen::AtStart;
+    if cfg.general.idle_activity == IdleActivity::Limbo && in_limbo && in_list(&cfg.limbo.exit_biomes, biome) {
+        shared.queue_task(TaskKind::LimboExit { biome: biome.to_string() }, false);
+    } else if !cfg.items.for_biome(biome).is_empty() {
+        shared.queue_task(TaskKind::BiomeItems { biome: biome.to_string() }, false);
+    }
+    let for_quest = quests
+        .iter()
+        .any(|q| q.type_id == "resonance" && q.biome.as_deref().is_some_and(|b| biomes::same_biome(b, biome)));
+    let again = Duration::from_secs(u64::from(cfg.grail.every_min) * 60);
+    let for_buff = cfg.grail.wants(biome) && last_offer.is_none_or(|t| t.elapsed() >= again);
+    if for_quest || for_buff {
+        if shared.state.read().grail_walks.given_up(&quest_board::grail_recording(cfg)) {
+            shared.info(format!("{biome}: nothing is offered, because the 'grail' path doesn't arrive at the Grail"));
+        } else {
+            shared.queue_task(TaskKind::Resonance { biome: biome.to_string() }, false);
+        }
+    }
+    if cfg.auto_roll.enabled
+        && let Some(kind) = auto_roll::on_biome_change(&cfg.auto_roll.off_in_biomes, before, biome)
+    {
+        shared.queue_task(kind, false);
+    }
+}
+
 fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
     let cfg = shared.config.load_full();
     let running = shared.control.state() == RunState::Running;
@@ -993,64 +1214,29 @@ fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
             } else {
                 format!("Biome started: {biome}")
             });
+            let before = shared.state.write().ended_biome.take();
             if !at_join {
                 let mut st = shared.stats.lock();
                 st.record(Stat::Biome(&biome));
                 st.add_history("biome", format!("{biome} started"));
             }
-            if !running {
-                return;
-            }
-            let rare = cfg.biomes.is_rare(&biome);
-            if cfg.biomes.enabled && (!at_join || cfg.biomes.announce_present_at_join) {
-                let rule = cfg.biomes.rule_for(&biome);
-                if rare || rule.notify_start {
-                    let ping = if rare && cfg.biomes.rare_ping_everyone { Ping::Everyone } else { rule.ping.clone() };
-                    let link = link_for(&cfg, cfg.biomes.include_link);
-                    let shot =
-                        if rare && cfg.webhook.screenshot_rare_biomes { shared.client_screenshot() } else { None };
-                    let payload = messages::biome_started(&biome, at, link.as_deref(), &ping, rare);
-                    shared.webhook_send(payload, shot);
-                }
-            }
-            let (in_limbo, quests, last_offer) = {
-                let st = shared.state.read();
-                (st.in_limbo, st.active_quests.clone(), st.last_grail_offer)
-            };
-            if cfg.general.idle_activity == IdleActivity::Limbo && in_limbo && in_list(&cfg.limbo.exit_biomes, &biome) {
-                shared.queue_task(TaskKind::LimboExit { biome: biome.clone() }, false);
-            } else if !cfg.items.for_biome(&biome).is_empty() {
-                shared.queue_task(TaskKind::BiomeItems { biome: biome.clone() }, false);
-            }
-            let for_quest = quests
-                .iter()
-                .any(|q| q.type_id == "resonance" && q.biome.as_deref().is_some_and(|b| biomes::same_biome(b, &biome)));
-            let again = Duration::from_secs(u64::from(cfg.grail.every_min) * 60);
-            let for_buff = cfg.grail.wants(&biome) && last_offer.is_none_or(|t| t.elapsed() >= again);
-            if for_quest || for_buff {
-                shared.queue_task(TaskKind::Resonance { biome: biome.clone() }, false);
-            }
-            if cfg.auto_roll.enabled && !cfg.auto_roll.off_in_biomes.is_empty() {
-                shared.queue_task(TaskKind::AutoRollCheck, false);
+            let when = if at_join { BiomeSeen::AtJoin } else { BiomeSeen::Starting };
+            if running {
+                on_biome(shared, &cfg, (&biome, at), when, before.as_deref());
             }
         }
         GameEvent::BiomeEnded { biome, started, at } => {
             let dur = (at - started).num_seconds().max(0) as u64;
             shared.info(format!("Biome ended: {biome} ({})", fmt_duration(dur)));
+            shared.state.write().ended_biome = Some(biome.clone());
             if !running {
                 return;
             }
             if cfg.biomes.enabled && cfg.biomes.rule_for(&biome).notify_end {
                 shared.webhook_send(messages::biome_ended(&biome, started, at), None);
             }
-            let in_limbo = shared.state.read().in_limbo;
-            if cfg.general.idle_activity == IdleActivity::Limbo && !in_limbo && in_list(&cfg.limbo.exit_biomes, &biome)
-            {
-                let when = Instant::now() + Duration::from_secs(cfg.limbo.reenter_delay_s as u64);
-                shared.queue_task_at(TaskKind::LimboEnter, false, Some(when));
-            }
-            if cfg.auto_roll.enabled && !cfg.auto_roll.off_in_biomes.is_empty() {
-                shared.queue_task(TaskKind::AutoRollCheck, false);
+            if in_list(&cfg.limbo.exit_biomes, &biome) {
+                shared.state.write().limbo_not_before = Some(reenter_at(&cfg));
             }
         }
         GameEvent::AuraChanged { to, seeding, .. } => {
@@ -1070,7 +1256,7 @@ fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
             let rarity = info.and_then(|i| db.effective_rarity(i, biome.as_deref()));
             if clip.enabled && rarity.is_some_and(|r| r >= clip.min_rarity) {
                 shared.info(format!("Clip: {display} was rolled; pressing {} in {} s", clip.hotkey, clip.delay_s));
-                *shared.clip_at.lock() = Some(Instant::now() + Duration::from_secs(u64::from(clip.delay_s)));
+                shared.clips.lock().add(Instant::now() + Duration::from_secs(u64::from(clip.delay_s)));
             }
             if !cfg.auras.enabled {
                 return;
@@ -1101,42 +1287,27 @@ fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
         }
         GameEvent::Session { state, .. } => {
             shared.info(format!("Roblox: {}", state.label()));
-            let mut st = shared.state.write();
-            match state {
-                SessionState::InGame => {
-                    st.last_disconnect = None;
-                    st.menu_since = None;
-                }
-                SessionState::Menu => st.menu_since = Some(Instant::now()),
-                _ => st.menu_since = None,
-            }
         }
         GameEvent::Joining { job_id, .. } => {
             shared.info(format!("Joining server {job_id}"));
-            let mut st = shared.state.write();
-            st.in_limbo = false;
-            st.fishing_shop_stuck = false;
-            st.storage_upgrade_stuck = false;
+            shared.state.write().left_server();
         }
         GameEvent::Disconnect { strength, line, .. } => {
             if strength == DisconnectStrength::Strong {
                 shared.warn(format!("Disconnect: {line}"));
                 shared.stats.lock().record(Stat::Disconnect);
             }
-            let mut st = shared.state.write();
-            if st.last_disconnect.is_none() {
-                st.last_disconnect = Some((Instant::now(), strength, line));
-            }
         }
-        GameEvent::RejoinFailed { line, .. } => {
-            shared.warn(format!("Rejoin failed: {line}"));
-            shared.state.write().last_disconnect = Some((Instant::now(), DisconnectStrength::Strong, line));
-        }
+        GameEvent::RejoinFailed { line, .. } => shared.warn(format!("Rejoin failed: {line}")),
         GameEvent::Merchant { merchant, at, source } => {
+            // Before anything else: an arrival that doesn't count must not hide the one from the chosen source.
+            if !cfg.merchants.source.accepts(source) {
+                return;
+            }
             {
                 let mut seen = shared.merchant_seen.lock();
-                if seen.get(&merchant).is_some_and(|t| t.elapsed() < Duration::from_secs(cfg.merchants.dedupe_s as u64))
-                {
+                let repeat = Duration::from_secs(cfg.merchants.repeat_after_s as u64);
+                if seen.get(&merchant).is_some_and(|t| t.elapsed() < repeat) {
                     return;
                 }
                 seen.insert(merchant.clone(), Instant::now());
@@ -1151,17 +1322,14 @@ fn dispatch(shared: &Arc<Shared>, ev: GameEvent, png: Option<Vec<u8>>) {
             if !running || !cfg.merchants.detect() {
                 return;
             }
-            let source_ok = match cfg.merchants.source {
-                CfgMerchantSource::Both => true,
-                CfgMerchantSource::Logs => source == MerchantSource::Logs,
-                CfgMerchantSource::ChatOcr => source == MerchantSource::ChatOcr,
-            };
-            if !source_ok {
-                return;
-            }
             let ab = &cfg.merchants.auto_buy;
             if ab.enabled {
-                if ab.wants_visit(&merchant) {
+                // The visit itself checks this too, but by then it has interrupted another task.
+                let visited = shared.state.read().merchant_visits.get(&merchant).map(|t| t.elapsed());
+                if let Some(ago) = visited.filter(|t| *t < merchant::REVISIT_AFTER) {
+                    let min = ago.as_secs() / 60;
+                    shared.info(format!("{merchant} was already visited {min} minutes ago, so no visit"));
+                } else if ab.wants_visit(&merchant) {
                     let kind = TaskKind::MerchantVisit { merchant: merchant.clone(), arrived_at: at.timestamp() };
                     shared.queue_task(kind, false);
                 } else {
@@ -1233,130 +1401,107 @@ fn handle_pick(shared: &Arc<Shared>, x: i32, y: i32) {
         return;
     }
     let key = pick.key.clone();
+    let label = calibration::label(&key);
     match pick.kind {
         CalKind::Point => {
             let _ = shared.modify_config(|c| c.calibration.set_point_screen(&key, x, y, client));
-            shared.notice(format!("Saved '{key}'."));
+            shared.notice(format!("Saved '{label}'."));
         }
         CalKind::Region => match pick.first {
             None => {
                 pick.first = Some((x, y));
                 let hk = shared.config.load().hotkeys.pick.clone();
                 shared.state.write().pick = Some(pick);
-                shared.notice(format!("Now hover the BOTTOM-RIGHT corner and press {hk}."));
+                shared.notice(format!("Now point at its BOTTOM RIGHT corner and press {hk}."));
             }
             Some((x0, y0)) => {
                 let r = Rect::new(x0.min(x), y0.min(y), (x - x0).abs().max(1), (y - y0).abs().max(1));
                 let _ = shared.modify_config(|c| c.calibration.set_region_screen(&key, r, client));
-                shared.notice(format!("Saved region '{key}' ({}x{}).", r.w, r.h));
+                shared.notice(format!("Saved '{label}' ({}x{}).", r.w, r.h));
             }
         },
     }
 }
 
-fn supervisor_thread(shared: Arc<Shared>) {
+/// Notice when the desktop stops sharing the screen with the macro, and when it's there again.
+fn check_sight(shared: &Shared, cfg: &Config, sight: &mut watchdog::Sight) {
+    let running = shared.control.state() == RunState::Running;
+    let blind = setup::is_blind(running);
+    if shared.state.read().blind != blind {
+        shared.state.write().blind = blind;
+    }
+    let (title, text, color) = match sight.update(blind && running, Instant::now()) {
+        None => return,
+        Some(watchdog::SightNews::Lost) => (
+            "The macro can't see the screen",
+            "The desktop doesn't share the screen with the macro anymore, so tasks have to wait. The macro asks for it \
+             again by itself if the desktop remembers the permission. Otherwise use the button on the Status page.",
+            STATUS_YELLOW,
+        ),
+        // Or it was stopped.
+        Some(watchdog::SightNews::Back) if blind => return,
+        Some(watchdog::SightNews::Back) => {
+            ("The macro sees the screen again", "The tasks that had to wait go on.", STATUS_GREEN)
+        }
+    };
+    if blind {
+        shared.warn(format!("{title}. {text}"));
+    } else {
+        shared.info(title);
+    }
+    if cfg.webhook.status_messages {
+        shared.send_status(title, text, color, None);
+    }
+}
+
+fn supervisor_thread(shared: &Arc<Shared>) {
     let mut last_watchdog = Instant::now();
-    let mut last_ocr = Instant::now();
     let mut last_save = Instant::now();
     let mut last_stats_hook = Instant::now();
     let mut last_slow = Instant::now() - Duration::from_secs(120);
-    let mut menu_press_for: Option<Instant> = None;
-    let mut roblox_seen = false;
-    let mut arrivals = merchant_ocr::ArrivalTracker::default();
-    let mut last_eden = Instant::now();
-    let mut eden_arrivals = merchant_ocr::ArrivalTracker::default();
-    let mut chat_for: Option<(bool, Option<String>)> = None;
+    let mut last_cleanup: Option<Instant> = None;
+    let mut watchdog = Watchdog::default();
+    let mut first_preset = FirstPreset::default();
+    let mut sight = watchdog::Sight::default();
+    if shared.config.load().calibration.filled_in_small() {
+        shared.warn(
+            "Many places in the calibration are at the very edge of the Roblox window: the preset was probably filled in \
+             while the window was small. The Status page has a button to fill it in again.",
+        );
+    }
+    let mut last_question = Instant::now();
+    let mut question = roll_question::Watch::default();
     loop {
         while let Ok(ev) = shared.listener.events.try_recv() {
             match ev {
-                ListenerEvent::Start => start_macro(&shared),
-                ListenerEvent::Pause => toggle_pause(&shared),
-                ListenerEvent::Stop => stop_macro(&shared),
-                ListenerEvent::Pick { x, y } => handle_pick(&shared, x, y),
+                ListenerEvent::Start => start_macro(shared),
+                ListenerEvent::Pause => toggle_pause(shared),
+                ListenerEvent::Stop => stop_macro(shared),
+                ListenerEvent::Pick { x, y } => handle_pick(shared, x, y),
                 ListenerEvent::RecordStop => shared.record_stop.store(true, Ordering::SeqCst),
             }
         }
         let cfg = shared.config.load_full();
         let running = shared.control.state() == RunState::Running;
 
-        // First-run preset: apply as soon as a Roblox window exists.
-        if let Some(name) = cfg.calibration.pending_preset.clone()
-            && let (Some(w), Some(preset)) = (window::find_roblox_window(), calibration::preset(&name))
-            && let (Some(client), Some(mon)) = (w.client_rect(), w.monitor_rect())
-        {
-            let mut n = 0;
-            if shared.modify_config(|c| n = c.calibration.apply_preset(preset, (mon.x, mon.y), client)).is_ok() {
-                shared.info(format!(
-                    "Applied default calibration preset '{name}' ({n} entries). Verify with the Test buttons."
-                ));
-            }
-        }
-
         if last_watchdog.elapsed() >= Duration::from_secs(1) {
             last_watchdog = Instant::now();
-            if process::roblox_running() {
-                roblox_seen = true;
+            for message in take_broken_files() {
+                shared.warn(message.as_str());
+                shared.state.write().broken_files.push(message);
             }
-            top_up_calibration(&shared, &cfg);
-            if running && cfg.relaunch.enabled {
-                watchdog(&shared, &cfg, &mut menu_press_for, roblox_seen);
-            }
+            first_preset.check(shared, &cfg);
+            top_up_calibration(shared, &cfg);
+            watchdog.check(shared, &cfg);
+            check_sight(shared, &cfg, &mut sight);
         }
 
-        // The chat changes completely with a new server, and lines already in it when the macro
-        // starts are not new arrivals: start over (the first read only takes note of them). A
-        // pause keeps what was seen, so an arrival during the pause is reported on resume.
-        let chat_key = (shared.control.state() != RunState::Stopped, shared.state.read().job_id.clone());
-        if chat_for.as_ref() != Some(&chat_key) {
-            arrivals.reset();
-            eden_arrivals.reset();
-            chat_for = Some(chat_key);
-        }
-        if running
-            && cfg.merchants.detect()
-            && cfg.merchants.source != CfgMerchantSource::Logs
-            && last_ocr.elapsed() >= Duration::from_secs(cfg.merchants.ocr_interval_s.max(3) as u64)
-        {
-            last_ocr = Instant::now();
-            let ok = {
-                let st = shared.state.read();
-                st.session == SessionState::InGame && !st.relaunching
-            };
-            if ok
-                && shared.ocr.status().is_ok()
-                && let Some(client) =
-                    window::find_roblox_window().and_then(|w| w.is_foreground().then(|| w.client_rect()).flatten())
-                && let Some(read) = merchant_ocr::read(&cfg, client, &shared.ocr)
-            {
-                for merchant in arrivals.update(&read.counts, read.visible) {
-                    let _ = shared.event_tx.send((
-                        GameEvent::Merchant {
-                            merchant: merchant.to_string(),
-                            at: Utc::now(),
-                            source: MerchantSource::ChatOcr,
-                        },
-                        Some(read.crop.to_png()),
-                    ));
-                }
-            }
-        }
-
-        let ec = &cfg.limbo.eden;
-        if running && (ec.enabled || ec.sign_contract) && last_eden.elapsed() >= EDEN_CHECK {
-            last_eden = Instant::now();
-            // Only somebody in The Limbo gets the message.
-            let ok = {
-                let st = shared.state.read();
-                st.session == SessionState::InGame && !st.relaunching && st.in_limbo
-            };
-            if ok
-                && shared.ocr.status().is_ok()
-                && let Some(client) =
-                    window::find_roblox_window().and_then(|w| w.is_foreground().then(|| w.client_rect()).flatten())
-                && let Some(read) = eden::read_chat(&cfg, client, &shared.ocr)
-                && !eden_arrivals.update(&read.counts, read.visible).is_empty()
-            {
-                let _ = shared.event_tx.send((GameEvent::Eden { at: Utc::now() }, Some(read.crop.to_png())));
+        if running && last_question.elapsed() >= ROLL_QUESTION_CHECK {
+            last_question = Instant::now();
+            if question.update(roll_question_shown(shared, &cfg), Instant::now()) {
+                shared.warn(format!("{ROLL_QUESTION} The macro leaves that to you."));
+                shared.notice(ROLL_QUESTION);
+                shared.send_status("Equip or Delete?", ROLL_QUESTION, STATUS_YELLOW, shared.client_screenshot());
             }
         }
 
@@ -1395,6 +1540,20 @@ fn supervisor_thread(shared: Arc<Shared>) {
             shared.send_status("Session stats", &desc, STATUS_GREY, None);
         }
 
+        if last_cleanup.is_none_or(|t| t.elapsed() >= Duration::from_secs(24 * 3600)) {
+            last_cleanup = Some(Instant::now());
+            let (shared, keep) = (shared.clone(), (cfg.general.keep_screenshots, cfg.general.keep_reels));
+            std::thread::spawn(move || {
+                let (shots, reels) = cleanup::run(&crate::util::data_subdir("logs"), keep.0, keep.1);
+                if shots + reels > 0 {
+                    shared.info(format!(
+                        "Logs folder: deleted {shots} old screenshots and {reels} old reel recordings (see the General \
+                         page)"
+                    ));
+                }
+            });
+        }
+
         if last_slow.elapsed() >= Duration::from_secs(60) {
             last_slow = Instant::now();
             let warnings = fflags::check_running_client().unwrap_or_default();
@@ -1407,8 +1566,163 @@ fn supervisor_thread(shared: Arc<Shared>) {
     }
 }
 
+/// Reads the chat for merchants and Eden. On a thread of its own, because a reading can take seconds, and the supervisor
+/// has hotkeys to handle.
+fn chat_thread(shared: &Arc<Shared>) {
+    let mut last_ocr = Instant::now();
+    let mut arrivals = merchant_ocr::ArrivalTracker::default();
+    let mut last_eden = Instant::now();
+    let mut eden_arrivals = merchant_ocr::ArrivalTracker::default();
+    let mut chat_for: Option<(bool, Option<String>)> = None;
+    let mut chat_watch = chat::Watch::default();
+    loop {
+        let cfg = shared.config.load_full();
+        let running = shared.control.state() == RunState::Running;
+
+        // The chat changes completely with a new server, and lines already in it when the macro
+        // starts are not new arrivals: start over (the first read only takes note of them). A
+        // pause keeps what was seen, so an arrival during the pause is reported on resume.
+        let chat_key = (shared.control.state() != RunState::Stopped, shared.state.read().job_id.clone());
+        if chat_for.as_ref() != Some(&chat_key) {
+            arrivals.reset();
+            eden_arrivals.reset();
+            chat_for = Some(chat_key);
+        }
+        if running
+            && cfg.merchants.detect()
+            && cfg.merchants.source != CfgMerchantSource::Logs
+            && last_ocr.elapsed() >= Duration::from_secs(cfg.merchants.ocr_interval_s.max(3) as u64)
+        {
+            last_ocr = Instant::now();
+            let ok = {
+                let st = shared.state.read();
+                st.playing()
+            };
+            if ok
+                && shared.ocr.status().is_ok()
+                && let Some(client) =
+                    window::find_roblox_window().and_then(|w| w.is_foreground().then(|| w.client_rect()).flatten())
+                && let Some(read) = merchant_ocr::read(&cfg, client, &shared.ocr)
+            {
+                if chat_watch.update(chat::is_open(&cfg.calibration, client), read.visible, Instant::now()) {
+                    shared.warn(chat::CLOSED);
+                    shared.notice(chat::CLOSED);
+                    shared.send_status("Chat closed", chat::CLOSED, STATUS_YELLOW, shared.client_screenshot());
+                }
+                for merchant in arrivals.update(&read.counts, read.visible, Instant::now()) {
+                    let _ = shared.event_tx.send((
+                        GameEvent::Merchant {
+                            merchant: merchant.to_string(),
+                            at: Utc::now(),
+                            source: MerchantSource::ChatOcr,
+                        },
+                        Some(read.crop.to_png()),
+                    ));
+                }
+            }
+        }
+
+        let ec = &cfg.limbo.eden;
+        if running && (ec.enabled || ec.sign_contract) && last_eden.elapsed() >= EDEN_CHECK {
+            last_eden = Instant::now();
+            // Only somebody in The Limbo gets the message.
+            let ok = {
+                let st = shared.state.read();
+                st.playing() && st.in_limbo
+            };
+            if ok
+                && shared.ocr.status().is_ok()
+                && let Some(client) =
+                    window::find_roblox_window().and_then(|w| w.is_foreground().then(|| w.client_rect()).flatten())
+                && let Some(read) = eden::read_chat(&cfg, client, &shared.ocr)
+                && !eden_arrivals.update(&read.counts, read.visible, Instant::now()).is_empty()
+            {
+                let _ = shared.event_tx.send((GameEvent::Eden { at: Utc::now() }, Some(read.crop.to_png())));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// How often the chat is read for Eden's message, which stays in it for minutes.
 const EDEN_CHECK: Duration = Duration::from_secs(10);
+
+/// How often the screen is checked for the game's question about a rolled aura.
+const ROLL_QUESTION_CHECK: Duration = Duration::from_secs(3);
+const ROLL_QUESTION: &str = "The game asks whether to equip or delete an aura you rolled, because your Aura Storage is \
+                             full. Nothing more is rolled until you answer.";
+
+/// Whether the game asks what to do with a rolled aura. `None` when that can't be said: another window, or
+/// one that a task opened, may be in front of it.
+fn roll_question_shown(shared: &Shared, cfg: &Config) -> Option<bool> {
+    let idle = {
+        let st = shared.state.read();
+        if !st.playing() {
+            return None;
+        }
+        st.current_kind.is_none()
+    };
+    let w = window::find_roblox_window()?;
+    let shown = roll_question::shown(&cfg.calibration, w.client_rect()?)?;
+    (shown || (idle && w.is_foreground())).then_some(shown)
+}
+
+/// Is this window maximized, as far as the system can tell? Tiling compositors on Linux don't call a window that, and
+/// macOS doesn't say.
+fn maximized(w: &window::RobloxWindow) -> bool {
+    w.is_maximized() || !cfg!(windows)
+}
+
+/// Fills in the preset on a new install, once the Roblox window is the size it was made for.
+#[derive(Default)]
+struct FirstPreset {
+    /// The window's place and size, and since when it has been that: Roblox changes it while it starts.
+    steady: Option<(Rect, Instant)>,
+}
+
+impl FirstPreset {
+    fn check(&mut self, shared: &Arc<Shared>, cfg: &Config) {
+        let waits = self.fill_in(shared, cfg);
+        if shared.state.read().preset_waits != waits {
+            shared.state.write().preset_waits = waits;
+            if let Some(why) = waits {
+                shared.warn(format!("The built-in places aren't filled in yet. {why}"));
+            }
+            shared.repaint();
+        }
+    }
+
+    /// Returns what the user has to do first, if anything.
+    fn fill_in(&mut self, shared: &Arc<Shared>, cfg: &Config) -> Option<&'static str> {
+        let preset = calibration::preset(cfg.calibration.pending_preset.as_ref()?)?;
+        let w = window::find_roblox_window()?;
+        let (client, mon) = (w.client_rect()?, w.monitor_rect()?);
+        let since = match self.steady {
+            Some((r, since)) if r == client => since,
+            _ => Instant::now(),
+        };
+        self.steady = Some((client, since));
+        if since.elapsed() < Duration::from_secs(2) {
+            return shared.state.read().preset_waits;
+        }
+        let fit = preset.fit(client, mon, maximized(&w));
+        if let Fit::No(why) = fit {
+            return Some(why);
+        }
+        let mut n = 0;
+        let filled = shared.modify_config(|c| {
+            n = c.calibration.apply_preset(preset, (mon.x, mon.y), client);
+            c.calibration.unchecked = fit == Fit::Roughly;
+        });
+        if filled.is_ok() {
+            let name = preset.name;
+            shared.info(format!(
+                "Applied default calibration preset '{name}' ({n} entries). Verify with the Test buttons."
+            ));
+        }
+        None
+    }
+}
 
 /// Fill in calibration keys that a newer version added to the preset the user applied (e.g. the
 /// v0.4.0 daily quest and NPC dialogue entries). Without this, everyone who calibrated before an
@@ -1419,7 +1733,7 @@ fn top_up_calibration(shared: &Arc<Shared>, cfg: &Config) {
     let Some(w) = window::find_roblox_window() else { return };
     let (Some(client), Some(mon)) = (w.client_rect(), w.monitor_rect()) else { return };
     // In fullscreen, or in the small window Roblox starts with, the preset's places would be off.
-    if !cfg.calibration.fits(client, mon) {
+    if !cfg.calibration.fits(client, mon) || matches!(preset.fit(client, mon, maximized(&w)), Fit::No(_)) {
         return;
     }
     let mut added = Vec::new();
@@ -1428,7 +1742,7 @@ fn top_up_calibration(shared: &Arc<Shared>, cfg: &Config) {
     {
         return;
     }
-    let names: Vec<&str> = added.iter().map(|k| calibration::key_info(k).map_or(*k, |i| i.label)).collect();
+    let names: Vec<&str> = added.iter().map(|k| calibration::label(k)).collect();
     shared.info(format!(
         "Added {} calibration entries that are new in preset '{}': {}. Verify them with the Test buttons.",
         added.len(),
@@ -1437,53 +1751,78 @@ fn top_up_calibration(shared: &Arc<Shared>, cfg: &Config) {
     ));
 }
 
-fn watchdog(shared: &Arc<Shared>, cfg: &Config, menu_press_for: &mut Option<Instant>, roblox_seen: bool) {
-    let (relaunching, session, last_disc, menu_since) = {
-        let st = shared.state.read();
-        (st.relaunching, st.session, st.last_disconnect.clone(), st.menu_since)
-    };
-    let relaunch_prio = (TaskKind::Relaunch { reason: String::new() }).priority();
-    if relaunching || shared.control.pending() >= relaunch_prio {
-        return;
-    }
-    if !process::roblox_running() {
-        if roblox_seen || cfg.general.launch_roblox_on_start {
-            force_relaunch(shared, "Roblox closed");
-        }
-        return;
-    }
-    if let Some((t, strength, line)) = last_disc {
-        if t.elapsed() >= Duration::from_secs(cfg.relaunch.recovery_window_s as u64) && session != SessionState::InGame
-        {
-            let why = match strength {
-                DisconnectStrength::Strong => format!("disconnected ({line})"),
-                DisconnectStrength::Suspicion => format!("no rejoin after '{line}'"),
-            };
-            shared.state.write().last_disconnect = None;
-            force_relaunch(shared, &why);
+/// Carries out what [`watchdog::decide`] says, and remembers what that needs.
+#[derive(Default)]
+struct Watchdog {
+    roblox_seen: bool,
+    /// Since when both Roblox and the macro run, with no relaunch going on.
+    up_since: Option<DateTime<Utc>>,
+    start_pressed: Option<DateTime<Utc>>,
+    /// The last warning, given once until Roblox is in the game again.
+    told: Option<&'static str>,
+}
+
+impl Watchdog {
+    fn check(&mut self, shared: &Arc<Shared>, cfg: &Config) {
+        let running = process::roblox_running();
+        self.roblox_seen |= running;
+        if shared.control.state() != RunState::Running || !cfg.relaunch.enabled {
+            (self.up_since, self.start_pressed, self.told) = (None, None, None);
             return;
         }
-        if session == SessionState::InGame && t.elapsed() > Duration::from_secs(5) {
-            shared.state.write().last_disconnect = None;
+        let relaunch_prio = (TaskKind::Relaunch { reason: String::new() }).priority();
+        if shared.control.pending() >= relaunch_prio || shared.state.read().relaunching {
+            self.up_since = None;
+            return;
         }
-    }
-    if session == SessionState::Menu
-        && let Some(since) = menu_since
-    {
-        let stuck = since.elapsed() >= Duration::from_secs(cfg.relaunch.menu_stuck_s as u64);
-        if stuck && *menu_press_for != Some(since) {
-            *menu_press_for = Some(since);
-            shared.info("Stuck in the main menu; pressing Start");
-            shared.queue_task(TaskKind::PressStart, false);
+        let now = Utc::now();
+        self.up_since = running.then(|| self.up_since.unwrap_or(now));
+        let expected = self.roblox_seen || cfg.general.launch_roblox_on_start;
+        let view = {
+            let mut st = shared.state.write();
+            if running && st.session == SessionState::InGame && st.lost.is_none() {
+                st.relaunch_failed = None;
+                self.told = None;
+            }
+            watchdog::View {
+                now,
+                running: (running || expected).then_some(running),
+                up_since: self.up_since,
+                session: st.session,
+                session_at: st.session_at,
+                log_known: st.log_known,
+                lost: st.lost.clone(),
+                pressed_at: self.start_pressed,
+                has_link: links::is_valid(&cfg.general.private_server_link),
+                failed: st.relaunch_failed,
+            }
+        };
+        match watchdog::decide(&view, &cfg.relaunch) {
+            Action::Wait => {}
+            Action::PressStart => {
+                self.start_pressed = Some(now);
+                shared.info("Stuck in the main menu; pressing Start");
+                shared.queue_task(TaskKind::PressStart, false);
+            }
+            Action::Relaunch(why) => force_relaunch(shared, &why),
+            Action::Warn(text) => {
+                if self.told.replace(text) != Some(text) {
+                    shared.warn(text);
+                    if cfg.webhook.status_messages {
+                        shared.send_status("The macro is waiting", text, STATUS_YELLOW, None);
+                    }
+                }
+            }
         }
     }
 }
 
 fn force_relaunch(shared: &Arc<Shared>, reason: &str) {
     shared.warn(format!("Relaunching: {reason}"));
-    shared.queue_task(TaskKind::Relaunch { reason: reason.to_string() }, false);
-    // Abort whatever the actor is doing (it cannot work without a game).
+    // Abort whatever the actor is doing (it cannot work without a game). This has to come first: a relaunch that had
+    // begun already would be aborted too.
     shared.control.bump_epoch();
+    shared.queue_task(TaskKind::Relaunch { reason: reason.to_string() }, false);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1507,8 +1846,12 @@ const DAILY_REWARD_AFTER_JOIN: Duration = Duration::from_secs(20);
 /// When a trip to the Fishing Shop didn't get everything on today's list, the next one is this long
 /// after it.
 const FISHING_SHOP_RETRY: Duration = Duration::from_secs(60 * 60);
+/// The same for Fischl, in case a visit ends without her knowing (something stopped it).
+const FISCHL_RETRY: Duration = Duration::from_secs(20 * 60);
 /// The same for the Memory Match, when a walk to it didn't end in a game.
 const MEMORY_MATCH_RETRY: Duration = Duration::from_secs(30 * 60);
+/// When it ended in the middle of one.
+const MEMORY_MATCH_GO_ON: Duration = Duration::from_secs(3 * 60);
 
 impl Scheduler {
     fn new() -> Self {
@@ -1534,13 +1877,17 @@ impl Scheduler {
         self.due.insert("quest_board".into(), now + Duration::from_secs(180));
         self.due.insert("auto_roll".into(), now + Duration::from_secs(10));
         self.due.insert("fishing_shop".into(), now + Duration::from_secs(300));
+        self.due.insert("fischl".into(), now + Duration::from_secs(315));
+        self.due.insert("roulette".into(), now + Duration::from_secs(330));
         self.daily_reward_checks.push(now + DAILY_REWARD_AFTER_JOIN);
         for i in 0..cfg.items.interval_rules.len() {
             if let Some((item, nth)) = cfg.items.interval_ref(i) {
                 self.due.insert(item_key(&item, nth), now + Duration::from_secs(5 + 3 * i as u64));
             }
         }
-        self.due.insert("memory_match".into(), now + Duration::from_secs(200));
+        // A board from a stopped game covers the screen.
+        let memory_match = if memory_match::unfinished() { 5 } else { 200 };
+        self.due.insert("memory_match".into(), now + Duration::from_secs(memory_match));
         for i in 0..cfg.workshop.jobs.len() {
             if let Some((recipe, nth)) = cfg.workshop.job_ref(i) {
                 self.due.insert(workshop_key(&recipe, nth), now + Duration::from_secs(270));
@@ -1593,6 +1940,7 @@ impl Scheduler {
             TaskKind::StorageUpgrade,
             &mut self.due,
         );
+        check("roulette".into(), cfg.roulette.enabled, cfg.roulette.every_min, TaskKind::Roulette, &mut self.due);
         check(
             "quest_board".into(),
             cfg.quest_board.enabled,
@@ -1624,6 +1972,15 @@ impl Scheduler {
             *shop_due = now + if go { FISHING_SHOP_RETRY } else { Duration::from_secs(60) };
             if go {
                 out.push(TaskKind::FishingShop);
+            }
+        }
+        // She keeps the time of the next visit herself.
+        let fischl_due = self.due.entry("fischl".into()).or_insert(now + Duration::from_secs(5));
+        if now >= *fischl_due {
+            let go = fischl::due_now(&cfg.fischl);
+            *fischl_due = now + if go { FISCHL_RETRY } else { Duration::from_secs(60) };
+            if go {
+                out.push(TaskKind::Fischl);
             }
         }
         // Twice a day, by a time that's kept across restarts.
@@ -1688,8 +2045,10 @@ impl Scheduler {
             }
             TaskKind::QuestBoard => "quest_board".into(),
             TaskKind::FishingShop => "fishing_shop".into(),
+            TaskKind::Fischl => "fischl".into(),
             TaskKind::StorageUpgrade => "storage_upgrade".into(),
             TaskKind::MemoryMatch => "memory_match".into(),
+            TaskKind::Roulette => "roulette".into(),
             TaskKind::AutoRollCheck => "auto_roll".into(),
             TaskKind::IntervalItem { item, nth } => item_key(item, *nth),
             TaskKind::CraftDue { jobs } => {
@@ -1744,32 +2103,24 @@ fn queue_scheduled(queue: &mut Vec<QueuedTask>, kind: TaskKind) {
         return;
     }
     if !queue.iter().any(|q| q.kind == kind) {
-        queue.push(QueuedTask { kind, manual: false, not_before: None, seq: 0, reply: None });
+        queue.push(QueuedTask { kind, manual: false, seq: 0, reply: None, paused_in: None });
     }
 }
 
 /// Add an action from the Schedule page. `seq`: actions for the same time run in the order of the list.
 fn queue_planned(queue: &mut Vec<QueuedTask>, kind: TaskKind, seq: u64) {
     if !queue.iter().any(|q| q.kind == kind) {
-        queue.push(QueuedTask { kind, manual: false, not_before: None, seq, reply: None });
+        queue.push(QueuedTask { kind, manual: false, seq, reply: None, paused_in: None });
     }
 }
 
-fn pop_task(queue: &mut Vec<QueuedTask>, manual_only: bool) -> Option<QueuedTask> {
-    let now = Instant::now();
-    let idx = queue
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| t.not_before.is_none_or(|nb| nb <= now) && (!manual_only || t.manual))
-        .max_by(|a, b| a.1.cmp(b.1))
-        .map(|(i, _)| i)?;
+fn pop_task(queue: &mut Vec<QueuedTask>, can_run: impl Fn(&QueuedTask) -> bool) -> Option<QueuedTask> {
+    let idx = queue.iter().enumerate().filter(|(_, t)| can_run(t)).max_by(|a, b| a.1.cmp(b.1)).map(|(i, _)| i)?;
     Some(queue.remove(idx))
 }
 
 fn recompute_pending(shared: &Shared, queue: &[QueuedTask]) {
-    let now = Instant::now();
-    let ready = queue.iter().filter(|t| t.not_before.is_none_or(|nb| nb <= now));
-    shared.control.set_pending(ready.map(|t| t.kind.cut_in_priority()).max().unwrap_or(0));
+    shared.control.set_pending(queue.iter().map(|t| t.kind.cut_in_priority()).max().unwrap_or(0));
 }
 
 fn execute(shared: &Arc<Shared>, task: &QueuedTask, fishing_state: &mut FishingState) -> (bool, Option<Abort>) {
@@ -1785,6 +2136,9 @@ fn execute(shared: &Arc<Shared>, task: &QueuedTask, fishing_state: &mut FishingS
         let _ = tx.send(TaskUpdate::Started);
     }
     let mut ctx = Ctx::new(shared.clone(), task.prio(), task.kind.preemptible(), task.manual);
+    if task.kind.enters_game() {
+        ctx = ctx.joining();
+    }
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| tasks::run(&mut ctx, &task.kind)));
     input::release_all();
     let moved = ctx.moved || task.kind.moves_character();
@@ -1801,6 +2155,12 @@ fn execute(shared: &Arc<Shared>, task: &QueuedTask, fishing_state: &mut FishingS
             match &e {
                 Abort::Stopped => shared.info(format!("{label}: stopped")),
                 Abort::Preempted => shared.info(format!("{label}: paused for a higher-priority task")),
+                Abort::Rejoined => {
+                    shared.warn(format!("{label}: given up, because {e}"));
+                    if task.manual {
+                        shared.notice(format!("{label}: given up, because {e}"));
+                    }
+                }
                 Abort::Failed(m) => {
                     shared.warn(format!("{label} failed: {m}"));
                     if task.manual {
@@ -1811,6 +2171,8 @@ fn execute(shared: &Arc<Shared>, task: &QueuedTask, fishing_state: &mut FishingS
             Some(e)
         }
         Err(_) => {
+            // Or the macro would think that it's still relaunching.
+            shared.state.write().relaunching = false;
             shared.error(format!("{label}: internal error (panic)"));
             Some(Abort::Failed("panic".into()))
         }
@@ -1829,41 +2191,73 @@ fn execute(shared: &Arc<Shared>, task: &QueuedTask, fishing_state: &mut FishingS
         if let Some(text) = answer {
             let _ = tx.send(TaskUpdate::Answer(text));
         }
-        let _ = tx.send(TaskUpdate::Finished(abort.clone().map_or(Ok(()), Err)));
+        let goes_on = task.manual && abort == Some(Abort::Preempted);
+        let end = || TaskUpdate::Finished(abort.clone().map_or(Ok(()), Err));
+        let _ = tx.send(if goes_on { TaskUpdate::Paused } else { end() });
     }
     (moved, abort)
 }
 
-fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
+/// Whether a task stays in the queue while the macro is stopped: one started by hand, unless Stop was pressed after
+/// another task had cut it off.
+fn stays_after_stop(task: &QueuedTask, epoch: u64) -> bool {
+    let stopped_since = task.paused_in.is_some_and(|e| e != epoch);
+    if stopped_since && let Some(tx) = &task.reply {
+        let _ = tx.send(TaskUpdate::Finished(Err(Abort::Stopped)));
+    }
+    task.manual && !stopped_since
+}
+
+/// Tasks waited this long for Roblox to be in the game.
+const TASKS_WAIT_WARNING: Duration = Duration::from_secs(5 * 60);
+
+fn actor_thread(shared: &Arc<Shared>, rx: &Receiver<QueuedTask>) {
     let mut queue: Vec<QueuedTask> = Vec::new();
     let mut sched = Scheduler::new();
     let mut fishing_state = FishingState::default();
     let mut idle_dirty = true;
     let mut fish_fail_streak = 0u32;
     let mut planned = schedule::Progress::load();
+    // The last join that was dealt with.
+    let mut seen_join: Option<u32> = None;
+    // Since when tasks wait for Roblox to be in the game, and whether that was reported.
+    let mut waiting_since: Option<(Instant, bool)> = None;
     loop {
         while let Ok(t) = rx.try_recv() {
             if !queue.iter().any(|q| q.kind == t.kind) {
                 queue.push(t);
             }
         }
-        recompute_pending(&shared, &queue);
+        recompute_pending(shared, &queue);
         shared.press_due_clip();
         let cfg = shared.config.load_full();
         match shared.control.state() {
             RunState::Stopped => {
                 sched.reset();
+                seen_join = {
+                    let st = shared.state.read();
+                    st.playing().then_some(st.joins)
+                };
                 fishing_state = FishingState::default();
                 idle_dirty = true;
-                queue.retain(|t| t.manual);
-                if let Some(t) = pop_task(&mut queue, true) {
-                    let _ = execute(&shared, &t, &mut fishing_state);
+                queue.retain(|t| stays_after_stop(t, shared.control.epoch()));
+                if let Some(mut t) = pop_task(&mut queue, |t| t.manual) {
+                    let (_, abort) = execute(shared, &t, &mut fishing_state);
+                    if abort == Some(Abort::Preempted) {
+                        t.paused_in = Some(shared.control.epoch());
+                        queue.push(t);
+                    }
                     continue;
+                }
+                waiting_since = None;
+                if !shared.state.read().craft_progress.is_empty() {
+                    shared.state.write().craft_progress.clear();
                 }
                 shared.control.sleep(Duration::from_millis(300));
                 continue;
             }
             RunState::Paused => {
+                waiting_since = None;
                 shared.control.sleep(Duration::from_millis(300));
                 continue;
             }
@@ -1877,26 +2271,64 @@ fn actor_thread(shared: Arc<Shared>, rx: Receiver<QueuedTask>) {
         for kind in sched.due_tasks(&cfg, shop_stuck) {
             queue_scheduled(&mut queue, kind);
         }
-        if let Some(t) = pop_task(&mut queue, false) {
-            recompute_pending(&shared, &queue);
-            let (moved, abort) = execute(&shared, &t, &mut fishing_state);
+        let (playing, blind, joins) = {
+            let st = shared.state.read();
+            (st.playing(), st.blind, st.joins)
+        };
+        // In the game after a join, whether the macro's or the game's own.
+        if playing && seen_join != Some(joins) {
+            seen_join = Some(joins);
+            sched.joined();
+            idle_dirty = true;
+            fishing_state.moved_away();
+        }
+        // A screen that isn't shared has its own message.
+        if playing || blind || queue.is_empty() {
+            waiting_since = None;
+        } else if waiting_since.get_or_insert_with(|| (Instant::now(), false)).0.elapsed() >= TASKS_WAIT_WARNING
+            && let Some((_, told)) = waiting_since.as_mut()
+            && !std::mem::replace(told, true)
+        {
+            let text = format!("Roblox hasn't been in the game for a while. Tasks waiting for it: {}", queue.len());
+            shared.warn(&text);
+            // With it on, the watchdog reports what it does about it.
+            if cfg.webhook.status_messages && !cfg.relaunch.enabled {
+                shared.send_status("The macro is waiting", &text, STATUS_YELLOW, None);
+            }
+        }
+        if let Some(mut t) = pop_task(&mut queue, |t| t.can_run(playing)) {
+            recompute_pending(shared, &queue);
+            let (moved, abort) = execute(shared, &t, &mut fishing_state);
             if moved {
                 idle_dirty = true;
             }
-            if let Some(Abort::Preempted) = abort {
-                sched.retry_soon(&t.kind);
-                // From the Schedule page, so there's no interval that brings it back.
-                if !t.manual && matches!(t.kind, TaskKind::Crafting | TaskKind::Workshop) {
-                    queue.push(t);
-                    continue;
-                }
+            if matches!(abort, Some(Abort::Failed(_))) && t.kind == TaskKind::MemoryMatch && memory_match::unfinished()
+            {
+                sched.due.insert("memory_match".into(), Instant::now() + MEMORY_MATCH_GO_ON);
             }
-            if abort.is_none() && matches!(t.kind, TaskKind::Relaunch { .. } | TaskKind::PressStart) {
-                sched.joined();
+            // Stopped, but the macro still runs: for a relaunch.
+            let relaunch = abort == Some(Abort::Stopped) && shared.control.state() == RunState::Running;
+            let rejoined = abort == Some(Abort::Rejoined) || relaunch;
+            let preempted = abort == Some(Abort::Preempted);
+            if t.manual {
+                // After a rejoin the user was told to start it again.
+                if preempted {
+                    t.paused_in = Some(shared.control.epoch());
+                    queue.push(t);
+                }
+            } else if preempted || rejoined {
+                let mut kind = t.kind.clone();
+                if let TaskKind::CraftDue { jobs } = &mut kind {
+                    *jobs = crafting::unfinished(&mut shared.state.write().craft_progress, jobs);
+                }
+                sched.retry_soon(&kind);
+                if t.kind.again_when_cut_off() {
+                    queue.push(t);
+                }
             }
             continue;
         }
-        idle_step(&shared, &cfg, &mut fishing_state, &mut idle_dirty, &mut fish_fail_streak);
+        idle_step(shared, &cfg, &mut fishing_state, &mut idle_dirty, &mut fish_fail_streak);
     }
 }
 
@@ -1907,17 +2339,17 @@ fn idle_step(
     idle_dirty: &mut bool,
     fails: &mut u32,
 ) {
-    let (session, in_limbo, relaunching, fishing_quest, biome) = {
+    let (playing, in_limbo, not_before, fishing_quest, biome) = {
         let st = shared.state.read();
         (
-            st.session,
+            st.playing(),
             st.in_limbo,
-            st.relaunching,
+            st.limbo_not_before,
             st.active_quests.iter().any(|q| q.type_id == "fishing"),
             st.biome.as_ref().map(|(b, _)| b.clone()),
         )
     };
-    if session != SessionState::InGame || relaunching {
+    if !playing {
         shared.control.sleep(Duration::from_millis(500));
         return;
     }
@@ -1929,7 +2361,9 @@ fn idle_step(
         IdleActivity::Fishing => {
             shared.state.write().current_task = Some("Fishing".into());
             let mut ctx = Ctx::new(shared.clone(), 10, true, false);
-            let result = (|| {
+            let mut fish = || {
+                ui::close_left_menu(&mut ctx)?;
+                chat::restore(&mut ctx)?;
                 if *idle_dirty || !fishing_state.ready {
                     fishing::setup(&mut ctx, fishing_state)?;
                     *idle_dirty = false;
@@ -1939,7 +2373,9 @@ fn idle_step(
                     fishing::sell_trip(&mut ctx, fishing_state)?;
                 }
                 Ok(())
-            })();
+            };
+            let result = std::panic::catch_unwind(AssertUnwindSafe(&mut fish))
+                .unwrap_or_else(|_| Err(Abort::Failed("internal error. The log file has the details".into())));
             input::release_all();
             shared.state.write().current_task = None;
             match result {
@@ -1957,8 +2393,10 @@ fn idle_step(
             }
         }
         IdleActivity::Limbo => {
-            let blocked = biome.as_deref().is_some_and(|b| in_list(&cfg.limbo.exit_biomes, b));
-            if !in_limbo && !blocked {
+            if biome.as_deref().is_some_and(|b| in_list(&cfg.limbo.exit_biomes, b)) {
+                // Its end can be seen here before its event is handled.
+                shared.state.write().limbo_not_before = Some(reenter_at(cfg));
+            } else if !in_limbo && not_before.is_none_or(|t| Instant::now() >= t) {
                 shared.queue_task(TaskKind::LimboEnter, false);
                 return;
             }
@@ -1966,6 +2404,11 @@ fn idle_step(
         }
         IdleActivity::None => anti_afk_tick(shared, cfg),
     }
+}
+
+/// When to go back to Limbo if the biome it was left for ends now.
+fn reenter_at(cfg: &Config) -> Instant {
+    Instant::now() + Duration::from_secs(u64::from(cfg.limbo.reenter_delay_s))
 }
 
 fn anti_afk_tick(shared: &Arc<Shared>, cfg: &Config) {
@@ -2001,6 +2444,126 @@ pub fn run_hosts_helper(action: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_biome_from_before_start_is_handled_once() {
+        let at = Utc::now();
+        let biome = |name: &str, at| Some((name.to_string(), at));
+        let mut st = SharedState {
+            session: SessionState::InGame,
+            biome: biome("Glitched", at),
+            handled_biome: biome("Normal", at - chrono::Duration::minutes(20)),
+            ..Default::default()
+        };
+        assert_eq!(missed_biome(&st), biome("Glitched", at));
+        st.handled_biome = st.biome.clone();
+        // Stop and Start during the same biome.
+        assert_eq!(missed_biome(&st), None);
+        // The same biome came again.
+        st.biome = biome("Glitched", at + chrono::Duration::minutes(40));
+        assert_eq!(missed_biome(&st), st.biome);
+        // Its event comes when the server is joined.
+        st.session = SessionState::Joining;
+        assert_eq!(missed_biome(&st), None);
+    }
+
+    #[test]
+    fn tasks_wait_until_the_game_is_back() {
+        let task = |kind, manual, seq| QueuedTask { kind, manual, seq, reply: None, paused_in: None };
+        let mut queue = vec![
+            task(TaskKind::FishingShop, false, 1),
+            task(TaskKind::UnequipAura, false, 2),
+            task(TaskKind::PressStart, false, 3),
+            task(TaskKind::QuestBoard, true, 4),
+        ];
+        let mut next = |playing| pop_task(&mut queue, |t| t.can_run(playing)).map(|t| t.kind);
+        assert_eq!(next(false), Some(TaskKind::PressStart));
+        // Run by hand: it has to say why it doesn't work.
+        assert_eq!(next(false), Some(TaskKind::QuestBoard));
+        assert_eq!(next(false), None);
+        assert_eq!(next(true), Some(TaskKind::UnequipAura));
+        assert_eq!(next(true), Some(TaskKind::FishingShop));
+        assert_eq!(next(true), None);
+    }
+
+    #[test]
+    fn a_new_server_has_no_windows_open() {
+        let mut st = SharedState {
+            session: SessionState::InGame,
+            in_limbo: true,
+            quest_board_open: true,
+            merchant_window_open: true,
+            fishing_shop_open: true,
+            roulette_open: true,
+            fischl_shop_open: true,
+            fishing_shop_stuck: true,
+            storage_upgrade_stuck: true,
+            ..Default::default()
+        };
+        st.left_server();
+        assert!(!st.in_limbo && !st.quest_board_open && !st.merchant_window_open && !st.fishing_shop_open);
+        assert!(!st.roulette_open && !st.fischl_shop_open);
+        assert!(!st.fishing_shop_stuck && !st.storage_upgrade_stuck);
+        let mut fishing = FishingState::default();
+        (fishing.casts_since_sell, fishing.ready) = (7, true);
+        fishing.moved_away();
+        assert_eq!((fishing.casts_since_sell, fishing.ready), (7, false));
+    }
+
+    #[test]
+    fn a_stop_ends_a_task_that_waits_to_go_on() {
+        let (tx, rx) = unbounded();
+        let mut task = QueuedTask { kind: TaskKind::Crafting, manual: true, seq: 0, reply: Some(tx), paused_in: None };
+        // Queued by hand while the macro was stopped.
+        assert!(stays_after_stop(&task, 7));
+        task.paused_in = Some(7);
+        assert!(stays_after_stop(&task, 7));
+        assert!(rx.try_recv().is_err());
+        assert!(!stays_after_stop(&task, 8));
+        assert_eq!(rx.try_recv(), Ok(TaskUpdate::Finished(Err(Abort::Stopped))));
+        (task.manual, task.paused_in) = (false, None);
+        assert!(!stays_after_stop(&task, 7));
+    }
+
+    #[test]
+    fn when_tasks_can_be_done() {
+        let lost = |strength| Some(Lost { at: Utc::now(), strength, line: String::new() });
+        let mut st = SharedState { session: SessionState::InGame, ..Default::default() };
+        assert!(st.playing());
+        // Often nothing: the game goes on.
+        st.lost = lost(DisconnectStrength::Suspicion);
+        assert!(st.playing());
+        st.lost = lost(DisconnectStrength::Strong);
+        assert!(!st.playing());
+        st.lost = None;
+        st.relaunching = true;
+        assert!(!st.playing());
+        for session in [SessionState::Unknown, SessionState::Joining, SessionState::Menu] {
+            assert!(!SharedState { session, ..Default::default() }.playing());
+        }
+    }
+
+    #[test]
+    fn a_rejoin_brings_a_task_back_once() {
+        // The interval brings these back, so they mustn't be queued on top of that.
+        for kind in [
+            TaskKind::Dailies,
+            TaskKind::QuestBoard,
+            TaskKind::FishingShop,
+            TaskKind::Fischl,
+            TaskKind::MemoryMatch,
+            TaskKind::Roulette,
+            TaskKind::CraftDue { jobs: vec![("Rage Potion".into(), 0)] },
+            TaskKind::IntervalItem { item: "Lucky Potion".into(), nth: 0 },
+        ] {
+            let mut sched = Scheduler::new();
+            sched.retry_soon(&kind);
+            assert!(!sched.due.is_empty() && !kind.again_when_cut_off(), "{kind:?}");
+        }
+        assert!(TaskKind::MerchantVisit { merchant: "Mari".into(), arrived_at: 0 }.again_when_cut_off());
+        // It may have been used.
+        assert!(!TaskKind::UseItem { item: "Heavenly Potion".into(), amount: 1 }.again_when_cut_off());
+    }
 
     #[test]
     fn interrupted_crafting_is_due_again_right_away() {

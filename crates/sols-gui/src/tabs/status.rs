@@ -14,6 +14,45 @@ pub fn run_now_actions() -> impl Iterator<Item = (&'static str, TaskKind)> {
     shown.filter_map(|(id, label)| Some((*label, run_action(id, "the GUI")?)))
 }
 
+/// What's wrong with the places the preset filled in, if something is.
+fn calibration_notice(app: &mut App, ui: &mut Ui, st: &SharedState) {
+    let config = app.engine.config();
+    let cal = &config.calibration;
+    let small = cal.filled_in_small();
+    if !small && !cal.unchecked && st.preset_waits.is_none() {
+        return;
+    }
+    section_title(ui, "Calibration");
+    let wrapped = |ui: &mut Ui, text: &str| ui.add(egui::Label::new(text).wrap());
+    if let Some(why) = st.preset_waits {
+        wrapped(ui, &format!("The macro doesn't know where the game's buttons are yet. {why}"));
+    } else if small {
+        wrapped(
+            ui,
+            "Many places are at the very edge of the Roblox window, so clicks will miss. The preset was probably filled \
+             in while the window was small. Maximize Roblox, then fill it in again. This also replaces places you \
+             picked yourself.",
+        );
+        if ui.button("Fill in the preset again").clicked() {
+            app.warnings = vec![match app.engine.apply_preset(&cal.preset) {
+                Ok(n) => format!("Applied {n} preset entries."),
+                Err(e) => e,
+            }];
+        }
+    } else {
+        wrapped(
+            ui,
+            "The built-in places were measured on a 1920x1080 monitor, and your Roblox window has another size. Check \
+             them on the Calibration page with the Test buttons, and pick the ones that are off.",
+        );
+        if ui.button("They're right").clicked()
+            && let Err(e) = app.engine.places_checked()
+        {
+            app.warnings = vec![e.to_string()];
+        }
+    }
+}
+
 pub fn ui(app: &mut App, ui: &mut Ui, st: &SharedState) {
     let top = tutorial::top(ui);
     section_title(ui, "Status");
@@ -84,11 +123,13 @@ pub fn ui(app: &mut App, ui: &mut Ui, st: &SharedState) {
         }
     }
 
+    calibration_notice(app, ui, st);
+
     let hk_errors = app.engine.hotkey_errors();
-    if !hk_errors.is_empty() || !st.fflag_warnings.is_empty() {
+    if !hk_errors.is_empty() || !st.fflag_warnings.is_empty() || !st.broken_files.is_empty() {
         section_title(ui, "Warnings");
-        for e in hk_errors.iter().chain(st.fflag_warnings.iter()) {
-            ui.label(e);
+        for e in st.broken_files.iter().chain(hk_errors.iter()).chain(st.fflag_warnings.iter()) {
+            ui.add(egui::Label::new(e).wrap());
         }
     }
 

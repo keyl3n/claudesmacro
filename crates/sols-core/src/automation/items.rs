@@ -3,7 +3,7 @@
 use crate::data::biomes;
 
 use super::ctx::{Ctx, Step};
-use super::ui;
+use super::{anniversary, ui};
 
 /// Use every enabled item set up for `biome`, in order.
 pub fn biome_items(ctx: &mut Ctx, biome: &str) -> Step {
@@ -20,6 +20,10 @@ pub fn biome_items(ctx: &mut Ctx, biome: &str) -> Step {
         {
             ctx.warn(format!("{biome} ended before {} could be used", r.item));
             break;
+        }
+        if let Some(why) = anniversary::objection(&r.item) {
+            ctx.log(format!("Not using {}: {why}", r.item));
+            continue;
         }
         if ui::use_item(ctx, &r.item, r.amount)? {
             used.push(format!("{}x {}", r.amount, r.item));
@@ -44,6 +48,10 @@ pub fn interval_item(ctx: &mut Ctx, item: &str, nth: usize) -> Step {
         if !rule.only_in_biomes.iter().any(|b| biomes::same_biome(b, &cur)) {
             return Ok(());
         }
+    }
+    if let Some(why) = anniversary::objection(&rule.item) {
+        tracing::debug!("not using {}: {why}", rule.item);
+        return Ok(());
     }
     ctx.require_in_game()?;
     ui::use_item(ctx, &rule.item, rule.amount)?;

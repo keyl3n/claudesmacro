@@ -389,6 +389,11 @@
   "native_rarity": null,
   "native_biome": null
  },
+ "Carillon": {
+  "rarity": 1000,
+  "native_rarity": null,
+  "native_biome": null
+ },
  "Carousel": {
   "rarity": null,
   "native_rarity": null,
@@ -774,6 +779,11 @@
   "native_rarity": null,
   "native_biome": null
  },
+ "Eirlys": {
+  "rarity": null,
+  "native_rarity": 279000000,
+  "native_biome": "Aurora"
+ },
  "Eisveil": {
   "rarity": 830000000,
   "native_rarity": 276666666,
@@ -1019,6 +1029,11 @@
   "native_rarity": 10414606,
   "native_biome": "Graveyard"
  },
+ "Gifted": {
+  "rarity": null,
+  "native_rarity": 19000,
+  "native_biome": "Snowy"
+ },
  "Gilded": {
   "rarity": 512,
   "native_rarity": 128,
@@ -1108,6 +1123,11 @@
   "rarity": 10000000,
   "native_rarity": null,
   "native_biome": null
+ },
+ "Guiding Star": {
+  "rarity": null,
+  "native_rarity": 1730000,
+  "native_biome": "Aurora"
  },
  "Hades": {
   "rarity": 6666666,
@@ -1344,6 +1364,11 @@
   "native_rarity": null,
   "native_biome": null
  },
+ "Krampus": {
+  "rarity": null,
+  "native_rarity": 70000000,
+  "native_biome": "Snowy"
+ },
  "Kyawthuite": {
   "rarity": 850000,
   "native_rarity": 425000,
@@ -1534,6 +1559,11 @@
   "native_rarity": null,
   "native_biome": null
  },
+ "Mellow": {
+  "rarity": null,
+  "native_rarity": 880000,
+  "native_biome": "Snowy"
+ },
  "Melodic": {
   "rarity": 11300000,
   "native_rarity": null,
@@ -1637,6 +1667,11 @@
  "Northern": {
   "rarity": null,
   "native_rarity": null,
+  "native_biome": "Aurora"
+ },
+ "Northern Dream": {
+  "rarity": null,
+  "native_rarity": 47000000,
   "native_biome": "Aurora"
  },
  "Nostalgia": {
@@ -2174,6 +2209,11 @@
   "native_rarity": null,
   "native_biome": null
  },
+ "Snow Spirit": {
+  "rarity": null,
+  "native_rarity": 1427001703,
+  "native_biome": "Snowy"
+ },
  "Snowball": {
   "rarity": null,
   "native_rarity": null,
@@ -2612,6 +2652,11 @@
  "Winter Garden": {
   "rarity": null,
   "native_rarity": null,
+  "native_biome": "Aurora"
+ },
+ "Wishing Star": {
+  "rarity": null,
+  "native_rarity": 650000056,
   "native_biome": "Aurora"
  },
  "Withered": {

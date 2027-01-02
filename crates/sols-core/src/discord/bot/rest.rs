@@ -6,6 +6,8 @@ use std::time::Duration;
 use reqwest::blocking::{Client, RequestBuilder, multipart};
 use serde_json::Value;
 
+use crate::discord::webhook::network_error;
+
 const API: &str = "https://discord.com/api/v10";
 /// Discord asks bots for a `DiscordBot (url, version)` user agent.
 const USER_AGENT: &str =
@@ -34,7 +36,7 @@ fn call(make: impl Fn() -> RequestBuilder) -> Result<Value, ApiError> {
     let mut attempt = 0;
     loop {
         attempt += 1;
-        let resp = make().header("User-Agent", USER_AGENT).send().map_err(|e| ApiError::Network(e.to_string()))?;
+        let resp = make().header("User-Agent", USER_AGENT).send().map_err(|e| ApiError::Network(network_error(e)))?;
         let status = resp.status().as_u16();
         if status == 429 && attempt < 3 {
             let header: Option<f64> =

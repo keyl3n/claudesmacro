@@ -26,7 +26,7 @@ use crate::platform::{fuzzy, input};
 use crate::tracking::stats::Stat;
 
 use super::ctx::{Abort, Ctx, Step, fail};
-use super::{dialogue, fishing, ui};
+use super::{dialogue, fishing, storage_upgrade, ui};
 
 pub const TELEPORTER: &str = "Merchant Teleporter";
 
@@ -49,8 +49,12 @@ const NAME_READS: [OcrOptions; 4] = [
 ];
 /// "Stock Left: 3" is green.
 const STOCK: OcrOptions = OcrOptions { scale: 3, color_mask: Some(([150, 255, 140], 70)) };
+const STOCK_READS: [OcrOptions; 3] =
+    [STOCK, OcrOptions { scale: 4, ..STOCK }, OcrOptions { scale: 3, color_mask: None }];
 /// "x18 Points in Total" (purple) and button labels (green, white, red): plain autocontrast.
 const PLAIN: OcrOptions = OcrOptions { scale: 2, color_mask: None };
+const PRICE_READS: [OcrOptions; 4] = [WHITE, PLAIN, OcrOptions { scale: 3, ..WHITE }, OcrOptions { scale: 3, ..PLAIN }];
+const POINTS_READS: [OcrOptions; 3] = [PLAIN, OcrOptions { scale: 3, ..PLAIN }, OcrOptions { scale: 4, ..PLAIN }];
 
 /// Mouse pixels that bring the camera from looking straight down to about level, at camera
 /// sensitivity 1 (about half a degree per pixel).
@@ -58,8 +62,8 @@ const CAMERA_LEVEL_PX: i32 = 130;
 
 /// Shop item buttons per row.
 const TABS: i32 = 5;
-/// Item button clicks per window, at most (rescans after a purchase included).
-const MAX_TAB_CLICKS: u32 = 30;
+/// Item button clicks per window, at most. Five items that all sell out take 34, looking again after each included.
+const MAX_TAB_CLICKS: u32 = 40;
 
 pub const REQUIRED: &[&str] = &[
     "npc_dialogue_box",
@@ -124,10 +128,7 @@ pub fn visit(ctx: &mut Ctx, detected: &str, arrived_at: i64) -> Step {
         ));
         return Ok(());
     }
-    if let Some(k) = REQUIRED.iter().find(|k| !ctx.has_key(k)) {
-        let label = crate::config::calibration::key_info(k).map_or(*k, |i| i.label);
-        return fail(format!("merchant visits need '{label}' calibrated (Calibration page)"));
-    }
+    ctx.require_places(REQUIRED)?;
     ctx.require_in_game()?;
     ctx.focus()?;
     if !ctx.manual {
@@ -143,17 +144,26 @@ pub fn visit(ctx: &mut Ctx, detected: &str, arrived_at: i64) -> Step {
     ctx.status(format!("Merchant visit: getting ready ({who})"));
     get_ready(ctx)?;
     ctx.status(format!("Merchant visit: using the {TELEPORTER}"));
-    if !ui::use_item_checked(ctx, TELEPORTER, 1, true)? {
+    let mut teleported = ui::use_item_checked(ctx, TELEPORTER, 1, true)?;
+    if !teleported {
+        // The merchant is gone in 3 minutes, so one bad look at the inventory shouldn't be the end of it.
+        ctx.log(format!("The {TELEPORTER} wasn't found; looking once more"));
+        teleported = ui::use_item_checked(ctx, TELEPORTER, 1, true)?;
+    }
+    if !teleported {
         let why = format!("No {TELEPORTER} in the inventory, so no visit to {who}");
         ctx.log(format!("{why}; carrying on"));
         post_no_purchase(ctx, &ab, who, &why, None);
         return Ok(());
     }
-    // The teleporter's "There's no merchant spawned." popup only shows for a moment.
-    ctx.sleep_ms(700)?;
-    let no_merchant = game_says_no_merchant(ctx);
-    if !no_merchant {
-        ctx.sleep_ms(1300)?;
+    // The teleporter's "There's no merchant spawned." popup slides in, and only shows for a moment.
+    let mut no_merchant = false;
+    for wait in [700, 500, 500] {
+        ctx.sleep_ms(wait)?;
+        no_merchant = game_says_no_merchant(ctx);
+        if no_merchant {
+            break;
+        }
     }
     if no_merchant {
         let why = format!(
@@ -187,7 +197,7 @@ pub fn visit(ctx: &mut Ctx, detected: &str, arrived_at: i64) -> Step {
     let result = trade(ctx, m, &ab, &mut report);
     // Whatever happened, don't leave the conversation or a window open: they swallow the clicks
     // and keys of every task after this one.
-    if !matches!(result, Err(Abort::Stopped)) {
+    if !matches!(result, Err(Abort::Stopped | Abort::Rejoined)) {
         close_leftover_window(ctx)?;
         dialogue::close_if_open(ctx, m.name)?;
     }
@@ -244,7 +254,7 @@ fn no_answer(ctx: &mut Ctx, ab: &AutoBuyConfig, who: &str, after_teleport: Optio
     let last = ctx.screenshot_png();
     let files = save_shots(&[("after-teleport", &after_teleport), ("no-answer", &last)]);
     // E may have opened a conversation whose name couldn't be read; don't leave it open.
-    let _ = dialogue::close_if_open(ctx, who);
+    let _ = dialogue::sweep(ctx);
     let why = format!("Nobody answered E after the teleport ({who} isn't here, or already left)");
     ctx.log(format!("{why}; carrying on. Screenshots: {files}"));
     post_no_purchase(ctx, ab, who, &why, last.filter(|_| ab.screenshot));
@@ -256,7 +266,7 @@ fn no_answer(ctx: &mut Ctx, ab: &AutoBuyConfig, who: &str, after_teleport: Optio
 fn get_ready(ctx: &mut Ctx) -> Step {
     // A conversation left open (an earlier visit) would swallow E and every click.
     close_leftover_window(ctx)?;
-    dialogue::close_if_open(ctx, "an NPC")?;
+    dialogue::sweep(ctx)?;
     if ctx.has_key("fishing_close_button_pos") && fishing::close_leftover_result(ctx)? {
         ctx.log("Closed a fishing result window first");
     }
@@ -268,11 +278,34 @@ fn get_ready(ctx: &mut Ctx) -> Step {
     ctx.sleep_ms(250)
 }
 
+/// Where the game's warnings pop up: the lower right corner.
+fn popup_rect(client: Rect) -> Rect {
+    let at = |n: i32, percent: i32| n * percent / 100;
+    Rect::new(client.x + at(client.w, 78), client.y + at(client.h, 60), at(client.w, 22), at(client.h, 32))
+}
+
+/// The popup's text is red.
+const POPUP_READS: [OcrOptions; 3] = [
+    OcrOptions { scale: 2, color_mask: Some(([255, 97, 97], 100)) },
+    OcrOptions { scale: 3, color_mask: Some(([255, 97, 97], 100)) },
+    OcrOptions { scale: 3, color_mask: None },
+];
+
 /// The "There's no merchant spawned." popup the teleporter shows when there is none.
 fn game_says_no_merchant(ctx: &mut Ctx) -> bool {
     let Ok(client) = ctx.client() else { return false };
-    let text = ctx.ocr_rect(client, OcrOptions { scale: 1, color_mask: None }).unwrap_or_default();
-    fuzzy::contains_fuzzy(&text, "no merchant spawned", 0.8)
+    let Some(f) = ctx.grab(popup_rect(client)) else { return false };
+    POPUP_READS.iter().any(|&opts| no_merchant_score(&ocr_text(&ctx.shared.ocr, &f, opts)) >= 0.75)
+}
+
+/// How much `text` reads like "There's no merchant spawned. (Event merchant is not counted)". Something bright
+/// behind the popup often hides a part of one sentence, and hardly ever of both.
+fn no_merchant_score(text: &str) -> f64 {
+    let text = text.replace('\n', " ");
+    ["no merchant spawned", "event merchant is not counted"]
+        .iter()
+        .map(|part| fuzzy::partial_ratio(&text, part))
+        .fold(0.0, f64::max)
 }
 
 /// The NPC name in the dialogue box ("Jester"). Windows OCR reads the game's font at one scale
@@ -457,21 +490,36 @@ pub fn window_from_contents(button: &str, points: &str) -> Option<Window> {
 /// Click through the conversation, pick the option that opens `want` ("Open"/"Shop", or the
 /// Jester's "Exchange"), and wait for that window's title. False when it can't be opened.
 fn open_window(ctx: &mut Ctx, m: &MerchantInfo, want: Window) -> Step<bool> {
-    let Some(buttons) = dialogue::wait_options(ctx, 24)? else {
-        ctx.warn(format!("{}'s dialogue options never showed up", m.name));
-        return Ok(false);
+    let wanted = match want {
+        Window::Shop => "Open",
+        Window::Exchanger => "Exchange",
     };
-    let labels = dialogue::option_labels(ctx, &buttons)?;
-    let wanted: &[&str] = match want {
-        Window::Shop => &["Open", "Shop"],
-        Window::Exchanger => &["Exchange"],
+    let mut pages = 1;
+    let (buttons, pick) = loop {
+        let Some(buttons) = dialogue::wait_options(ctx, 24)? else {
+            ctx.warn(format!("{}'s dialogue options never showed up", m.name));
+            return Ok(false);
+        };
+        let labels = dialogue::option_labels(ctx, &buttons)?;
+        match menu_choice(&labels, want) {
+            Choice::Pick(pick) => {
+                ctx.log(format!("{}: options {labels:?} -> {wanted}", m.name));
+                break (buttons, pick);
+            }
+            Choice::GoOn if pages < 4 => {
+                ctx.log(format!("{}: only {labels:?} to click, so the menu is still to come", m.name));
+                dialogue::click_option(ctx, buttons[0])?;
+                ctx.sleep_ms(600)?;
+                pages += 1;
+            }
+            _ => {
+                let shot = ctx.save_shot("merchant", "no-option");
+                ctx.warn(format!("{}: no '{wanted}' option among {labels:?}.{shot}", m.name));
+                dialogue::leave(ctx, m.name)?;
+                return Ok(false);
+            }
+        }
     };
-    let Some(pick) = merchant_option(&labels, want) else {
-        ctx.warn(format!("{}: no '{}' option among {labels:?}", m.name, wanted[0]));
-        dialogue::leave(ctx, m.name)?;
-        return Ok(false);
-    };
-    ctx.log(format!("{}: options {labels:?} -> {}", m.name, wanted[0]));
     dialogue::click_option(ctx, buttons[pick])?;
     let end = Instant::now() + Duration::from_secs(8);
     while Instant::now() < end {
@@ -488,12 +536,33 @@ fn open_window(ctx: &mut Ctx, m: &MerchantInfo, want: Window) -> Step<bool> {
     let shot = ctx.screenshot_png();
     let files = save_shots(&[(if want == Window::Shop { "no-shop" } else { "no-exchanger" }, &shot)]);
     ctx.log(format!(
-        "{}: picked '{}' but no {want:?} window was recognized ({seen}). Screenshot: {files}",
-        m.name, wanted[0]
+        "{}: picked '{wanted}' but no {want:?} window was recognized ({seen}). Screenshot: {files}",
+        m.name
     ));
     // The conversation may still be there (a misclick, more dialogue).
     dialogue::close_if_open(ctx, m.name)?;
     Ok(false)
+}
+
+/// What to click on a page of a merchant's conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Choice {
+    /// The option that opens the window.
+    Pick(usize),
+    /// The page's only button, which leads to the next page.
+    GoOn,
+    /// The menu is there, without the option.
+    Missing,
+}
+
+/// The menu has two options at least. A lone button is a "..." before it, or the text box still sliding in,
+/// whose sides look like one.
+fn menu_choice(labels: &[String], want: Window) -> Choice {
+    match merchant_option(labels, want) {
+        Some(i) => Choice::Pick(i),
+        None if labels.len() == 1 && dialogue::pick_option(labels, &["Leave"]).is_none() => Choice::GoOn,
+        None => Choice::Missing,
+    }
 }
 
 /// Which option opens `want`. Merchants always show Open first; the Jester shows Open, Exchange,
@@ -555,24 +624,67 @@ fn click_tab(ctx: &mut Ctx, slot: i32) -> Step {
     ctx.sleep_ms(350)
 }
 
-fn read_title(ctx: &mut Ctx) -> Step<String> {
+/// The item name the window shows, and which of `names` it can be.
+fn read_title(ctx: &mut Ctx, names: &[&'static str]) -> Step<(String, Vec<&'static str>)> {
     let r = ctx.region("merchant_item_name_region")?;
-    Ok(ctx.ocr_rect(r, WHITE)?.replace('\n', " ").trim().to_string())
+    let mut first = None;
+    // The same reads as for the NPC's name: what one of them gets wrong, another one may not.
+    for opts in NAME_READS {
+        let title = ctx.ocr_rect(r, opts)?.replace('\n', " ").trim().to_string();
+        let found = merchants::find_names(&title, names);
+        if !found.is_empty() {
+            return Ok((title, found));
+        }
+        let empty = title.is_empty();
+        first.get_or_insert(title);
+        if empty {
+            break; // an empty slot
+        }
+    }
+    Ok((first.unwrap_or_default(), Vec::new()))
 }
 
-fn read_price(ctx: &mut Ctx) -> Step<Option<(u64, Option<Currency>)>> {
-    let r = ctx.region("merchant_purchase_button")?;
-    Ok(merchants::parse_price(&ctx.ocr_rect(r, WHITE)?))
+/// The price on the Purchase button. `fits`: whether it's an amount that can be right.
+fn read_price(ctx: &mut Ctx, fits: impl Fn(u64) -> bool) -> Step<Option<(u64, Option<Currency>)>> {
+    read_until(ctx, "merchant_purchase_button", &PRICE_READS, merchants::parse_price, |p| fits(p.0))
 }
 
-fn read_points(ctx: &mut Ctx) -> Step<Option<u64>> {
-    let r = ctx.region("jester_exchange_points_region")?;
-    Ok(merchants::first_number(&ctx.ocr_rect(r, PLAIN)?))
+/// The points in the Item Exchanger. `fits`: whether it's a number that can be right.
+fn read_points(ctx: &mut Ctx, fits: impl Fn(u64) -> bool) -> Step<Option<u64>> {
+    read_until(ctx, "jester_exchange_points_region", &POINTS_READS, merchants::first_number, |n| fits(*n))
 }
 
-fn read_stock(ctx: &mut Ctx) -> Option<u32> {
-    let r = ctx.region("merchant_stock_region").ok()?;
-    merchants::parse_stock(&ctx.ocr_rect(r, STOCK).ok()?)
+fn read_stock(ctx: &mut Ctx) -> Step<Option<u32>> {
+    if !ctx.has_key("merchant_stock_region") {
+        return Ok(None);
+    }
+    read_until(ctx, "merchant_stock_region", &STOCK_READS, merchants::parse_stock, |_| true)
+}
+
+/// Read a number in a calibrated area with one OCR setting after the other until it's one that can be right:
+/// OCR can miss a price or its first digit with one setting and read it with the next. Without such a number
+/// it's the first one that was read.
+fn read_until<T>(
+    ctx: &mut Ctx,
+    key: &str,
+    reads: &[OcrOptions],
+    parse: impl Fn(&str) -> Option<T>,
+    fits: impl Fn(&T) -> bool,
+) -> Step<Option<T>> {
+    let r = ctx.region(key)?;
+    let mut first = None;
+    for (i, &opts) in reads.iter().enumerate() {
+        if i > 0 {
+            ctx.sleep_ms(150)?;
+        }
+        if let Some(n) = parse(&ctx.ocr_rect(r, opts)?) {
+            if fits(&n) {
+                return Ok(Some(n));
+            }
+            first.get_or_insert(n);
+        }
+    }
+    Ok(first)
 }
 
 /// Type `n` into the amount box, then click the item name (only a label) so the box lets go and
@@ -591,23 +703,18 @@ fn set_amount(ctx: &mut Ctx, n: u64) -> Step {
     ctx.sleep_ms(400)
 }
 
-/// Walk the item buttons, calling `handle` for each item not seen yet; `handle` returns true when
-/// it changed the window's contents (bought / exchanged), which restarts the walk from the first
-/// button, since a sold-out item may drop off the row. `scroll`: the row may hold more than 5
-/// items (the Jester's Item Exchanger); look past the first 5 with the mouse wheel.
+/// Walk the Item Exchanger's buttons, calling `handle` for each item not seen yet; `handle` returns true
+/// when it exchanged something, which restarts the walk from the first button, since an item that's all gone
+/// may drop off the row. The row may hold more than 5 items: look past the first 5 with the mouse wheel.
 fn walk_items(
     ctx: &mut Ctx,
     names: &[&'static str],
-    scroll: bool,
     mut handle: impl FnMut(&mut Ctx, &str, Vec<&'static str>) -> Step<bool>,
 ) -> Step {
     let mut seen: Vec<&'static str> = Vec::new();
     let mut clicks = 0;
     for page in 0..4 {
         if page > 0 {
-            if !scroll {
-                break;
-            }
             let (x, y) = ctx.region("merchant_item_tabs_region")?.center();
             input::smooth_move_to(x, y, 4, Duration::from_millis(40));
             // Wheel down: a row that can't scroll hands it to the camera, which only zooms out.
@@ -621,12 +728,11 @@ fn walk_items(
             clicks += 1;
             click_tab(ctx, slot)?;
             slot += 1;
-            let title = read_title(ctx)?;
+            let (title, cands) = read_title(ctx, names)?;
             if title.is_empty() || title == last_title {
                 continue; // an empty slot, or the click didn't change the item
             }
             last_title = title.clone();
-            let cands = merchants::match_names(&title, names);
             if cands.is_empty() {
                 ctx.log(format!("Merchant window: '{title}' isn't in the item list; skipping it"));
                 continue;
@@ -651,11 +757,11 @@ fn walk_items(
 /// Does the window show another item from `names` than `item` now (`item` sold out / was all
 /// exchanged and left the row)? An unreadable name doesn't count.
 fn shows_other_item(ctx: &mut Ctx, item: &str, names: &[&'static str]) -> Step<bool> {
-    let found = merchants::match_names(&read_title(ctx)?, names);
+    let (_, found) = read_title(ctx, names)?;
     Ok(!found.is_empty() && !found.contains(&item))
 }
 
-/// The candidate (see [`merchants::match_names`]) whose catalog price is what the window shows
+/// The candidate (see [`merchants::find_names`]) whose catalog price is what the window shows
 /// for one.
 fn by_price<'a>(
     items: impl Iterator<Item = &'a ShopItem>,
@@ -665,18 +771,107 @@ fn by_price<'a>(
     items.into_iter().find(|i| i.price == unit && currency.is_none_or(|c| c == i.currency))
 }
 
-fn buy_items(ctx: &mut Ctx, m: &'static MerchantInfo, ab: &AutoBuyConfig, report: &mut Report) -> Step {
-    let names: Vec<&'static str> = m.shop.iter().map(|i| i.name).collect();
-    walk_items(ctx, &names, false, |ctx, title, cands| {
-        if !cands.iter().any(|c| ab.buy_rule(m.name, c).is_some()) {
-            ctx.log(format!("{} has {}: not ticked", m.name, cands[0]));
-            return Ok(false);
-        }
-        buy_one(ctx, m, ab, title, &cands, report)
-    })
+/// One of the shop's item buttons.
+#[derive(Debug)]
+struct Offer {
+    slot: i32,
+    title: String,
+    /// The items the title can be; none when it isn't in the item list.
+    cands: Vec<&'static str>,
 }
 
-/// Buy the item the shop shows (one of `cands`). Returns whether something was bought.
+/// An open shop, as far as choosing what to buy next needs it.
+trait ShopRow {
+    /// Click an item button; the item's title and what it can be.
+    fn look(&mut self, slot: i32) -> Step<(String, Vec<&'static str>)>;
+    /// Buy the item that was clicked last.
+    fn buy(&mut self, title: &str, cands: &[&'static str]) -> Step;
+}
+
+/// Look at every item the shop has.
+fn read_row(shop: &mut impl ShopRow) -> Step<Vec<Offer>> {
+    let mut row: Vec<Offer> = Vec::new();
+    for slot in 0..TABS {
+        let (title, cands) = shop.look(slot)?;
+        // An empty slot, or the click didn't change the item.
+        if !title.is_empty() && row.last().is_none_or(|o| o.title != title) {
+            row.push(Offer { slot, title, cands });
+        }
+    }
+    Ok(row)
+}
+
+/// What to buy next: the most important item that wasn't tried yet. `wanted`: the ticked items, the most
+/// important first.
+fn next_offer<'a>(row: &'a [Offer], wanted: &[&str], tried: &[&str]) -> Option<&'a Offer> {
+    let place = |o: &Offer| wanted.iter().position(|w| !tried.contains(w) && o.cands.contains(w));
+    row.iter().filter_map(|o| Some((place(o)?, o))).min_by_key(|(place, _)| *place).map(|(_, o)| o)
+}
+
+/// Buy the `wanted` items of the `row`, the most important first.
+fn buy_in_order(shop: &mut impl ShopRow, mut row: Vec<Offer>, wanted: &[&str]) -> Step {
+    let mut clicks = TABS as u32;
+    let mut tried: Vec<&'static str> = Vec::new();
+    while clicks < MAX_TAB_CLICKS
+        && let Some(offer) = next_offer(&row, wanted, &tried)
+    {
+        clicks += 1;
+        let (title, cands) = shop.look(offer.slot)?;
+        if cands == offer.cands {
+            tried.extend(&cands);
+            shop.buy(&title, &cands)?;
+        } else {
+            // An item that sold out can leave the row, and the ones after it move up.
+            row = read_row(shop)?;
+            clicks += TABS as u32;
+        }
+    }
+    Ok(())
+}
+
+struct OpenShop<'a> {
+    ctx: &'a mut Ctx,
+    m: &'static MerchantInfo,
+    ab: &'a AutoBuyConfig,
+    names: Vec<&'static str>,
+    report: &'a mut Report,
+}
+
+impl ShopRow for OpenShop<'_> {
+    fn look(&mut self, slot: i32) -> Step<(String, Vec<&'static str>)> {
+        click_tab(self.ctx, slot)?;
+        read_title(self.ctx, &self.names)
+    }
+
+    fn buy(&mut self, title: &str, cands: &[&'static str]) -> Step {
+        buy_one(self.ctx, self.m, self.ab, title, cands, self.report)
+    }
+}
+
+fn buy_items(ctx: &mut Ctx, m: &'static MerchantInfo, ab: &AutoBuyConfig, report: &mut Report) -> Step {
+    let wanted = ab.wanted(m.name);
+    let mut shop = OpenShop { ctx, m, ab, names: m.shop.iter().map(|i| i.name).collect(), report };
+    let row = read_row(&mut shop)?;
+    let has: Vec<String> = row
+        .iter()
+        .map(|o| match o.cands.first() {
+            None => format!("'{}' (not in the item list)", o.title),
+            Some(name) if o.cands.iter().any(|c| wanted.contains(c)) => name.to_string(),
+            Some(name) => format!("{name} (not ticked)"),
+        })
+        .collect();
+    let has = if has.is_empty() { "nothing that could be read".to_string() } else { has.join(", ") };
+    shop.ctx.log(format!("{} has {has}", m.name));
+    buy_in_order(&mut shop, row, &wanted)
+}
+
+/// Why the price can't be paid, if that's certain. `have`: what you have of its currency (`None`: unknown).
+fn too_expensive(item: &ShopItem, price: u64, have: Option<u64>) -> Option<String> {
+    let have = have.filter(|have| *have < price)?;
+    Some(format!("it costs {} and you have {}", item.currency.amount(price), crate::util::group_thousands(have)))
+}
+
+/// Buy the item the shop shows (one of `cands`).
 fn buy_one(
     ctx: &mut Ctx,
     m: &'static MerchantInfo,
@@ -684,20 +879,18 @@ fn buy_one(
     title: &str,
     cands: &[&'static str],
     report: &mut Report,
-) -> Step<bool> {
+) -> Step {
     // The price of one tells the item apart from a misread name (e.g. Lucky Potion vs. L).
     set_amount(ctx, 1)?;
-    let Some((unit, currency)) = read_price(ctx)? else {
-        ctx.warn(format!("{}: couldn't read the price of '{title}'; not buying it", m.name));
-        return Ok(false);
+    let known: Vec<&ShopItem> = cands.iter().filter_map(|c| merchants::shop_item(m.name, c)).collect();
+    let Some((unit, currency)) = read_price(ctx, |n| known.iter().any(|i| i.price == n))? else {
+        let shot = ctx.save_shot("merchant", "price");
+        ctx.warn(format!("{}: couldn't read the price of '{title}'; not buying it.{shot}", m.name));
+        return Ok(());
     };
-    let known = cands.iter().filter_map(|c| merchants::shop_item(m.name, c));
-    let Some(item) = by_price(known, unit, currency) else {
-        let expected: Vec<String> = cands
-            .iter()
-            .filter_map(|c| merchants::shop_item(m.name, c))
-            .map(|i| format!("{} {}", i.name, i.currency.amount(i.price)))
-            .collect();
+    let Some(item) = by_price(known.iter().copied(), unit, currency) else {
+        let expected: Vec<String> =
+            known.iter().map(|i| format!("{} {}", i.name, i.currency.amount(i.price))).collect();
         ctx.warn(format!(
             "{}: '{title}' costs {} here, which doesn't match {} (from the wiki); not buying it. The game may have \
              changed the price",
@@ -705,31 +898,33 @@ fn buy_one(
             currency.map_or_else(|| crate::util::group_thousands(unit), |c| c.amount(unit)),
             expected.join(" / ")
         ));
-        return Ok(false);
+        return Ok(());
     };
     let Some(rule) = ab.buy_rule(m.name, item.name) else {
         ctx.log(format!("{} has {}: not ticked", m.name, item.name));
-        return Ok(false);
+        return Ok(());
     };
-    let stock = read_stock(ctx);
+    let stock = read_stock(ctx)?;
     if stock == Some(0) {
         ctx.log(format!("{} has {}, but it's sold out", m.name, item.name));
-        return Ok(false);
+        return Ok(());
     }
     // How many: the rule's amount (at most the stock), or Set to Max.
     let units = if rule.amount == 0 && ctx.has_key("merchant_set_max_button") {
         ctx.click_key("merchant_set_max_button")?;
         ctx.sleep_ms(400)?;
-        match read_price(ctx)? {
-            Some((total, _)) if total >= unit && total.is_multiple_of(unit) => total / unit,
+        let whole = |total: u64| total >= unit && total.is_multiple_of(unit);
+        match read_price(ctx, whole)? {
+            Some((total, _)) if whole(total) => total / unit,
             other => {
+                let shot = ctx.save_shot("merchant", "price");
                 ctx.warn(format!(
-                    "{}: after Set to Max the price reads {:?}, which isn't a whole number of {}; not buying",
+                    "{}: after Set to Max the price reads {:?}, which isn't a whole number of {}; not buying.{shot}",
                     m.name,
                     other.map(|p| p.0),
                     item.name
                 ));
-                return Ok(false);
+                return Ok(());
             }
         }
     } else {
@@ -741,14 +936,14 @@ fn buy_one(
             "{}: the shop wants to sell {units} {} but only {stock:?} are left; not buying",
             m.name, item.name
         ));
-        return Ok(false);
+        return Ok(());
     }
     if units == 0 {
-        return Ok(false);
+        return Ok(());
     }
     if !(rule.amount == 0 && ctx.has_key("merchant_set_max_button")) && units > 1 {
         set_amount(ctx, units)?;
-        match read_price(ctx)? {
+        match read_price(ctx, |total| total == units * unit)? {
             Some((total, _)) if total == units * unit => {}
             other => {
                 ctx.warn(format!(
@@ -758,9 +953,15 @@ fn buy_one(
                     other.map(|p| p.0),
                     units * unit
                 ));
-                return Ok(false);
+                return Ok(());
             }
         }
+    }
+    // Void Coins aren't shown anywhere, and the Points have no place on the Calibration page.
+    let have = if item.currency == Currency::Coins { storage_upgrade::your_coins(ctx)? } else { None };
+    if let Some(why) = too_expensive(item, units * unit, have) {
+        ctx.log(format!("{}: not buying {units}x {}: {why}", m.name, item.name));
+        return Ok(());
     }
     ctx.status(format!("Buying {units}x {} from {}", item.name, m.name));
     ctx.click_key_center("merchant_purchase_button")?;
@@ -779,7 +980,7 @@ fn buy_one(
             let names: Vec<&'static str> = m.shop.iter().map(|i| i.name).collect();
             if shows_other_item(ctx, item.name, &names)? {
                 bought = Some(units);
-            } else if let Some(now) = read_stock(ctx) {
+            } else if let Some(now) = read_stock(ctx)? {
                 last_stock = Some(now);
                 if now < before {
                     bought = Some((before - now) as u64);
@@ -791,7 +992,7 @@ fn buy_one(
                 "{}: clicked Purchase for {units}x {}, but the stock stayed at {before} (not enough {currency_word}?)",
                 m.name, item.name
             ));
-            return Ok(false);
+            return Ok(());
         }
     } else {
         ctx.sleep_ms(1500)?;
@@ -811,7 +1012,7 @@ fn buy_one(
     ctx.log(format!("{}: bought {bought}x {} for {}", m.name, item.name, item.currency.amount(bought * unit)));
     report.bought.push(format!("{bought}x {} ({})", item.name, item.currency.amount(bought * unit)));
     ctx.stat(Stat::MerchantBought(item.name, bought));
-    Ok(true)
+    Ok(())
 }
 
 fn exchange_items(ctx: &mut Ctx, ab: &AutoBuyConfig, report: &mut Report) -> Step {
@@ -819,7 +1020,7 @@ fn exchange_items(ctx: &mut Ctx, ab: &AutoBuyConfig, report: &mut Report) -> Ste
         return fail("exchanging needs the Item Exchanger entries calibrated (Calibration page, Merchants group)");
     }
     let names: Vec<&'static str> = merchants::JESTER_EXCHANGE.iter().map(|i| i.name).collect();
-    walk_items(ctx, &names, true, |ctx, title, cands| {
+    walk_items(ctx, &names, |ctx, title, cands| {
         if !cands.iter().any(|c| ab.jester_exchange.get(*c).is_some_and(|r| r.exchange)) {
             ctx.log(format!("Item Exchanger: {} is not ticked", cands[0]));
             return Ok(false);
@@ -832,7 +1033,8 @@ fn exchange_items(ctx: &mut Ctx, ab: &AutoBuyConfig, report: &mut Report) -> Ste
 fn owned(ctx: &mut Ctx, per: u64) -> Step<Option<u64>> {
     ctx.click_key("jester_exchange_set_max_button")?;
     ctx.sleep_ms(400)?;
-    Ok(read_points(ctx)?.filter(|total| total.is_multiple_of(per)).map(|total| total / per))
+    let whole = |total: u64| total.is_multiple_of(per);
+    Ok(read_points(ctx, whole)?.filter(|total| whole(*total)).map(|total| total / per))
 }
 
 fn exchange_one(
@@ -843,21 +1045,15 @@ fn exchange_one(
     report: &mut Report,
 ) -> Step<bool> {
     set_amount(ctx, 1)?;
-    let Some(per) = read_points(ctx)? else {
+    let known: Vec<&ExchangeItem> = cands.iter().filter_map(|c| merchants::exchange_item(c)).collect();
+    let Some(per) = read_points(ctx, |n| known.iter().any(|i| i.points == n))? else {
         ctx.warn(format!("Item Exchanger: couldn't read the points for '{title}'; not exchanging it"));
         return Ok(false);
     };
-    let Some(item): Option<&ExchangeItem> =
-        cands.iter().filter_map(|c| merchants::exchange_item(c)).find(|i| i.points == per)
-    else {
+    let Some(item) = known.iter().copied().find(|i| i.points == per) else {
         ctx.warn(format!(
             "Item Exchanger: '{title}' gives {per} points each, which doesn't match the wiki's {}; not exchanging it",
-            cands
-                .iter()
-                .filter_map(|c| merchants::exchange_item(c))
-                .map(|i| format!("{} {}", i.name, i.points))
-                .collect::<Vec<_>>()
-                .join(" / ")
+            known.iter().map(|i| format!("{} {}", i.name, i.points)).collect::<Vec<_>>().join(" / ")
         ));
         return Ok(false);
     };
@@ -873,7 +1069,7 @@ fn exchange_one(
     let units = have - rule.keep as u64;
     if units != have {
         set_amount(ctx, units)?;
-        if read_points(ctx)? != Some(units * per) {
+        if read_points(ctx, |n| n == units * per)? != Some(units * per) {
             ctx.warn(format!(
                 "Item Exchanger: typed {units} {} but the points didn't follow; not exchanging",
                 item.name
@@ -911,6 +1107,56 @@ fn send_summary(ctx: &mut Ctx, m: &MerchantInfo, report: Report) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A shop whose sold-out items leave the row, like the game's.
+    struct FakeShop {
+        row: Vec<&'static str>,
+        shown: usize,
+        coins: u64,
+        bought: Vec<&'static str>,
+        looks: u32,
+    }
+
+    impl ShopRow for FakeShop {
+        fn look(&mut self, slot: i32) -> Step<(String, Vec<&'static str>)> {
+            self.looks += 1;
+            self.shown = slot as usize;
+            let title = self.row.get(self.shown).copied().unwrap_or_default();
+            let names: Vec<&'static str> = merchants::MARI_SHOP.iter().map(|i| i.name).collect();
+            Ok((title.to_string(), merchants::find_names(title, &names)))
+        }
+
+        fn buy(&mut self, title: &str, _: &[&'static str]) -> Step {
+            let price = merchants::shop_item("Mari", title).unwrap().price;
+            if price <= self.coins {
+                self.coins -= price;
+                self.bought.push(self.row.remove(self.shown));
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_most_important_items_are_bought_first() {
+        let buy = |row: &[&'static str], coins: u64, wanted: &[&str]| {
+            let mut shop = FakeShop { row: row.to_vec(), shown: 0, coins, bought: Vec::new(), looks: 0 };
+            let row = read_row(&mut shop).unwrap();
+            buy_in_order(&mut shop, row, wanted).unwrap();
+            assert!(shop.looks <= MAX_TAB_CLICKS, "{} clicks", shop.looks);
+            shop.bought
+        };
+        let row = ["Lucky Potion", "Gear A", "Fortune Spoid I", "Void Coin", "Mixed Potion"];
+        let all = ["Void Coin", "Mixed Potion", "Gear A", "Lucky Potion", "Fortune Spoid I"];
+        // In the user's order, although each one that sells out moves the others.
+        assert_eq!(buy(&row, 1_000_000, &all), all);
+        // The Coins go to what matters most, and what can't be paid doesn't stop the rest.
+        assert_eq!(buy(&row, 505_000, &all), ["Void Coin", "Mixed Potion", "Lucky Potion"]);
+        assert_eq!(buy(&row, 20_000, &all), ["Mixed Potion", "Gear A", "Lucky Potion", "Fortune Spoid I"]);
+        // Only what's ticked and there.
+        assert_eq!(buy(&row, 1_000_000, &["Gear B", "Gear A"]), ["Gear A"]);
+        assert!(buy(&row, 1_000_000, &[]).is_empty());
+        assert!(buy(&[], 1_000_000, &all).is_empty());
+    }
 
     #[test]
     fn window_titles() {
@@ -961,6 +1207,32 @@ mod tests {
     }
 
     #[test]
+    fn unaffordable_items_are_left_alone() {
+        let item = merchants::shop_item("Mari", "Void Coin").unwrap();
+        assert_eq!(
+            too_expensive(item, 500_000, Some(295_992)).as_deref(),
+            Some("it costs 500,000 Coins and you have 295,992")
+        );
+        assert_eq!(too_expensive(item, 500_000, Some(500_000)), None);
+        // Without knowing, it's worth a try.
+        assert_eq!(too_expensive(item, 500_000, None), None);
+    }
+
+    /// The first label is what OCR read four times in December 2026, when the visit ended there.
+    #[test]
+    fn a_lone_button_leads_to_the_menu() {
+        let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for want in [Window::Shop, Window::Exchanger] {
+            assert_eq!(menu_choice(&l(&["Plover will outomoticollv reioinu•"]), want), Choice::GoOn);
+            assert_eq!(menu_choice(&l(&["..."]), want), Choice::GoOn);
+            assert_eq!(menu_choice(&l(&["rLeove"]), want), Choice::Missing);
+            assert_eq!(menu_choice(&l(&["Who ore you?", "Leave"]), want), Choice::Missing);
+        }
+        assert_eq!(menu_choice(&l(&["Open"]), Window::Shop), Choice::Pick(0));
+        assert_eq!(menu_choice(&l(&["Open", "Who ore you?", "Leave"]), Window::Shop), Choice::Pick(0));
+    }
+
+    #[test]
     fn price_picks_the_item() {
         let cands = merchants::match_names(
             "Lucky Potion l Rore",
@@ -987,6 +1259,49 @@ mod tests {
             (540, 655),
         )
         .unwrap()
+    }
+
+    /// The popup as OCR read it on live screenshots, and what else can stand in that corner.
+    #[test]
+    fn recognizes_the_no_merchant_popup() {
+        for text in [
+            "Wnrning There's no merchant spawned. (Event merchant is not counted)",
+            "Warning There's no spawned.\n(Event merchant is not counted)",
+            "Worninq Therr•s no merchant (Evenl Inerchtlnt i5 not counted) There's no rnerchont spawned.",
+        ] {
+            assert!(no_merchant_score(text) >= 0.75, "{text}");
+        }
+        for text in [
+            "",
+            "Warning",
+            "Potion Auto Added Your 1 Speed Potion(s) was automatically added to Godly Potion",
+            "Warning Ravage Crimson Sky Precision Strike",
+            "Total 12 buffs 8:46:58 x5000 VIP+ 35d 19:53",
+        ] {
+            assert!(no_merchant_score(text) < 0.5, "{text}");
+        }
+    }
+
+    /// How well the "no merchant" popup is read in each screenshot of a folder (1920x1080, Roblox windowed):
+    /// `POPUP_SHOTS=folder cargo test -- --ignored popup_folder --nocapture`.
+    #[test]
+    #[ignore]
+    fn popup_folder() {
+        let Ok(dir) = std::env::var("POPUP_SHOTS") else { return };
+        let ocr = OcrService::start();
+        std::thread::sleep(Duration::from_secs(2));
+        for path in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if !name.starts_with("merchant") {
+                continue;
+            }
+            let Some(f) = crate::platform::capture::frame_from_png(&std::fs::read(&path).unwrap(), (0, 0)) else {
+                continue;
+            };
+            let corner = f.crop(popup_rect(f.rect)).unwrap();
+            let scores = POPUP_READS.map(|opts| no_merchant_score(&ocr_text(&ocr, &corner, opts)));
+            println!("{scores:.2?} {name}");
+        }
     }
 
     /// The preset's Merchants regions read on real screenshots with Windows OCR (needs the English
@@ -1016,11 +1331,14 @@ mod tests {
         let title = read(&shop, "merchant_item_name_region", WHITE);
         let names: Vec<&str> = merchants::MARI_SHOP.iter().map(|i| i.name).collect();
         assert_eq!(merchants::match_names(&title, &names)[0], "Fortune Spoid II");
-        assert_eq!(merchants::parse_stock(&read(&shop, "merchant_stock_region", STOCK)), Some(3));
-        assert_eq!(
-            merchants::parse_price(&read(&shop, "merchant_purchase_button", WHITE)),
-            Some((6000, Some(Currency::Coins)))
-        );
+        // Every setting that's tried has to be able to read them.
+        for opts in STOCK_READS {
+            assert_eq!(merchants::parse_stock(&read(&shop, "merchant_stock_region", opts)), Some(3), "{opts:?}");
+        }
+        for opts in PRICE_READS {
+            let price = merchants::parse_price(&read(&shop, "merchant_purchase_button", opts));
+            assert_eq!(price, Some((6000, Some(Currency::Coins))), "{opts:?}");
+        }
         let row = dlg.crop(preset("npc_dialogue_options_region")).unwrap();
         let buttons = dialogue::option_buttons(&row);
         let labels: Vec<String> = buttons

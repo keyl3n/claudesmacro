@@ -16,8 +16,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
     KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC_EX, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE,
     MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_MOVE_NOCOALESCE, MOUSEEVENTF_RIGHTDOWN,
-    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, MapVirtualKeyW, SendInput,
-    VIRTUAL_KEY, VkKeyScanW,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, MapVirtualKeyW, SendInput, ToUnicode,
+    VIRTUAL_KEY, VK_SHIFT, VkKeyScanW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
@@ -116,15 +116,34 @@ pub fn ctrl(vk: u16) {
     key_up(VK_LCONTROL);
 }
 
-/// Type text: mapped characters as real key presses (with Shift), others as Unicode events.
+/// The key that types a character, and whether it needs Shift. `scan` is what `VkKeyScanW` says: the key in the low
+/// byte, and Shift (1), Ctrl (2), Alt (4) and others in the high one. `None` when it takes AltGr (Ctrl and Alt) or
+/// isn't on the keyboard.
+fn plain_key(scan: i16) -> Option<(u16, bool)> {
+    let [key, modifiers] = scan.to_le_bytes();
+    matches!(modifiers, 0 | 1).then_some((u16::from(key), modifiers == 1))
+}
+
+/// Does this key type nothing by itself, but an accent onto the next letter? On many layouts ^ and ' do.
+fn is_dead_key(vk: u16, shift: bool) -> bool {
+    /// Leave the keyboard's state as it is.
+    const NO_CHANGE: u32 = 1 << 2;
+    let mut keys = [0u8; 256];
+    keys[usize::from(VK_SHIFT.0)] = if shift { 0x80 } else { 0 };
+    let mut out = [0u16; 8];
+    unsafe {
+        let scan = MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_EX);
+        ToUnicode(u32::from(vk), scan, Some(&keys), &mut out, NO_CHANGE) < 0
+    }
+}
+
+/// Type text: characters with a key of their own as real key presses (with Shift), others as Unicode events.
 pub fn type_text(text: &str, per_char: Duration) {
     for ch in text.chars() {
         let mut buf = [0u16; 2];
         let units = ch.encode_utf16(&mut buf);
-        let mapped = if units.len() == 1 { unsafe { VkKeyScanW(units[0]) } } else { -1 };
-        if mapped != -1 {
-            let vk = (mapped & 0xFF) as u16;
-            let shift = (mapped >> 8) & 1 != 0;
+        let key = if units.len() == 1 { plain_key(unsafe { VkKeyScanW(units[0]) }) } else { None };
+        if let Some((vk, shift)) = key.filter(|&(vk, shift)| !is_dead_key(vk, shift)) {
             if shift {
                 key_down(VK_LSHIFT);
                 sleep_ms(10);
@@ -282,6 +301,25 @@ pub fn release_all() {
 
 #[cfg(test)]
 mod tests {
+    use super::{is_dead_key, plain_key};
+
+    #[test]
+    fn only_keys_without_altgr_are_pressed() {
+        assert_eq!(plain_key(0x0041), Some((0x41, false)));
+        assert_eq!(plain_key(0x0141), Some((0x41, true)));
+        // "@" on a German keyboard is AltGr+Q, "[" AltGr+8.
+        assert_eq!(plain_key(0x0651), None);
+        assert_eq!(plain_key(0x0638), None);
+        // AltGr and Shift, and a character that no key has.
+        assert_eq!(plain_key(0x0751), None);
+        assert_eq!(plain_key(-1), None);
+    }
+
+    #[test]
+    fn letters_and_digits_are_no_dead_keys() {
+        assert!((0x30..=0x39).chain(0x41..=0x5A).all(|vk| !is_dead_key(vk, false)));
+    }
+
     #[test]
     fn normalization_is_monotonic_and_in_range() {
         let (vx, vy, vw, vh) = super::virtual_screen();

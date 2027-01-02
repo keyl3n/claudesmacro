@@ -13,6 +13,7 @@
 use std::time::Duration;
 
 use crate::config::calibration::Rect;
+use crate::data::anniversary::{self, Anniversary};
 use crate::data::recipes::{GODLY_NAME, GodlyPotion};
 use crate::platform::capture::{self, Frame};
 use crate::platform::fuzzy;
@@ -20,7 +21,7 @@ use crate::platform::input;
 use crate::platform::ocr::OcrOptions;
 
 use super::ctx::{Abort, Ctx, Step, fail};
-use super::{aura_storage, ui};
+use super::{aura_storage, storage_count, ui};
 
 /// Wheel notches per burst while scrolling to the top (see the module docs).
 const BURST: i32 = 3;
@@ -76,13 +77,14 @@ pub(super) fn close_auras(ctx: &mut Ctx) -> Step {
     close(ctx, &AURAS)
 }
 
-/// Close the Aura Storage and the inventory if something left them open. This goes before every camera
-/// zoom: the wheel scrolls their lists instead, and neither a search nor opening them again scrolls them
-/// back up, so the first slot wouldn't show the first item anymore.
+/// Close the Aura Storage and the inventory if something left them open. This goes before using an item,
+/// because the inventory's button also closes it, and before every camera zoom: the wheel scrolls their lists
+/// instead, and neither a search nor opening them again scrolls them back up, so the first slot wouldn't show
+/// the first item anymore.
 pub(super) fn close_leftovers(ctx: &mut Ctx) -> Step {
     for w in [&AURAS, &INVENTORY] {
         if ctx.has_key(w.close) && is_open(ctx, w)? == Some(true) {
-            ctx.log(format!("The {} was left open; closing it before zooming the camera", w.name));
+            ctx.log(format!("The {} was left open; closing it first", w.name));
             close(ctx, w)?;
         }
     }
@@ -116,6 +118,8 @@ pub fn search_text(term: &str, exact: bool) -> String {
     if GodlyPotion::from_name(term).is_some() {
         // The game lists all three as "Godly Potion"; the macro's names with "(Zeus)" find nothing.
         GODLY_NAME.to_string()
+    } else if Anniversary::from_name(term).is_some() {
+        ui::exact_search(anniversary::GAME_NAME)
     } else if term.is_empty() {
         String::new()
     } else if exact {
@@ -137,11 +141,7 @@ pub fn inventory(ctx: &mut Ctx, search: &str, exact: bool) -> Step {
 }
 
 fn shoot(ctx: &mut Ctx, w: &Window, search: &str) -> Step {
-    for key in [w.menu, w.tab, w.home_tab, w.search, w.list, w.close] {
-        if !ctx.has_key(key) {
-            return fail(format!("the {} screenshot needs '{key}' calibrated", w.name));
-        }
-    }
+    ctx.require_places(&[w.menu, w.tab, w.home_tab, w.search, w.list, w.close])?;
     ctx.require_in_game()?;
     ctx.focus()?;
     ctx.status(format!("Taking a screenshot of the {}", w.name));
@@ -151,7 +151,7 @@ fn shoot(ctx: &mut Ctx, w: &Window, search: &str) -> Step {
         // Show what the window looked like when it went wrong.
         ctx.screenshot = ctx.screenshot_png();
     }
-    if matches!(r, Err(Abort::Stopped)) {
+    if matches!(r, Err(Abort::Stopped | Abort::Rejoined)) {
         return r;
     }
     if !search.is_empty() {
@@ -167,11 +167,7 @@ fn shoot(ctx: &mut Ctx, w: &Window, search: &str) -> Step {
 }
 
 fn inside(ctx: &mut Ctx, w: &Window, search: &str) -> Step {
-    // Clicked twice like in item use: the first click on a freshly opened window can go missing.
-    ctx.click_key(w.tab)?;
-    ctx.sleep_ms(250)?;
-    ctx.click_key(w.tab)?;
-    ctx.sleep_ms(300)?;
+    show_tab(ctx, w.tab)?;
     set_search(ctx, w, search)?;
     ctx.sleep_ms(500)?;
     let list = ctx.region(w.list)?;
@@ -188,6 +184,15 @@ fn inside(ctx: &mut Ctx, w: &Window, search: &str) -> Step {
         }
         None => fail("taking the screenshot failed"),
     }
+}
+
+/// Show a tab of the open window. Clicked twice like in item use: the first click on a freshly opened window can go
+/// missing.
+pub(super) fn show_tab(ctx: &mut Ctx, tab: &str) -> Step {
+    ctx.click_key(tab)?;
+    ctx.sleep_ms(250)?;
+    ctx.click_key(tab)?;
+    ctx.sleep_ms(300)
 }
 
 /// Clear the search box and type `text` (nothing for an empty search).
@@ -278,6 +283,9 @@ fn open(ctx: &mut Ctx, w: &Window) -> Step {
 }
 
 fn close(ctx: &mut Ctx, w: &Window) -> Step {
+    if w.menu == AURAS.menu {
+        storage_count::note(ctx)?;
+    }
     for _ in 0..2 {
         ctx.click_key(w.close)?;
         ctx.sleep_ms(500)?;
@@ -391,6 +399,7 @@ mod tests {
         assert_eq!(search_text("lucky potion", true), "^lucky potion$");
         assert_eq!(search_text("   ", true), "");
         assert_eq!(search_text("Godly Potion (Hades)", true), "Godly Potion");
+        assert_eq!(search_text("??? (3rd Anniversary, gold)", false), "^[?][?][?]$");
         let re = regex::Regex::new(&format!("(?i){}", search_text("lucky potion", true))).unwrap();
         assert!(re.is_match("Lucky Potion"));
         assert!(!re.is_match("Lucky Potion XL"));

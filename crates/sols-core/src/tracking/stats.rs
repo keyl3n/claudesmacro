@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use crate::util::{atomic_write, data_dir, unix_now};
+use crate::util::{atomic_write, data_dir, load_saved, unix_now};
 
 const HISTORY_MAX: usize = 200;
 
@@ -19,6 +19,7 @@ pub struct Counters {
     pub fish_sell_trips: u64,
     /// Items bought with Fish Points at Captain Flarg's Fishing Shop.
     pub fishing_shop_bought: BTreeMap<String, u64>,
+    pub fischl_bought: BTreeMap<String, u64>,
     /// Aura Storage upgrades bought with Coins.
     pub storage_upgrades: u64,
     pub items_used: BTreeMap<String, u64>,
@@ -42,6 +43,9 @@ pub struct Counters {
     pub workshop: BTreeMap<String, u64>,
     pub memory_games: u64,
     pub memory_pairs: u64,
+    pub roulette_spins: u64,
+    /// What the Christmas Roulette gave.
+    pub roulette_won: BTreeMap<String, u64>,
     pub grail_offers: u64,
     pub codes_redeemed: u64,
     pub eden_seen: u64,
@@ -55,7 +59,7 @@ impl Counters {
     }
 
     /// The totals shown on the Stats page and by the Discord bot's `/stats` (uptime is separate).
-    pub fn totals(&self) -> [(&'static str, u64); 29] {
+    pub fn totals(&self) -> [(&'static str, u64); 31] {
         [
             ("Biomes seen", self.biomes.values().sum()),
             ("Merchants", self.merchants.values().sum()),
@@ -63,6 +67,7 @@ impl Counters {
             ("Fish caught", self.fish_caught),
             ("Sell trips", self.fish_sell_trips),
             ("Bought from Captain Flarg", self.fishing_shop_bought.values().sum()),
+            ("Bought from Fischl", self.fischl_bought.values().sum()),
             ("Storage upgrades", self.storage_upgrades),
             ("Items used", self.items_used.values().sum()),
             ("Quests accepted", self.quests_accepted),
@@ -82,6 +87,7 @@ impl Counters {
             ("Recipes worked on at Jake's", self.workshop.values().sum()),
             ("Memory Match games", self.memory_games),
             ("Memory Match pairs", self.memory_pairs),
+            ("Christmas Roulette spins", self.roulette_spins),
             ("Grail offerings", self.grail_offers),
             ("Codes redeemed", self.codes_redeemed),
             ("Eden seen", self.eden_seen),
@@ -119,6 +125,7 @@ pub enum Stat<'a> {
     FishCaught(u64),
     FishSellTrip,
     FishingShopBought(&'a str, u64),
+    FischlBought(&'a str, u64),
     StorageUpgrade,
     ItemUsed(&'a str, u64),
     QuestAccepted,
@@ -138,6 +145,8 @@ pub enum Stat<'a> {
     WorkshopRecipe(&'a str),
     /// A finished game and the pairs found in it.
     MemoryMatch(u64),
+    /// A spin and what came of it, if that could be read.
+    RouletteSpin(Option<(&'a str, u64)>),
     GrailOffer,
     CodeRedeemed,
     EdenSeen,
@@ -151,7 +160,7 @@ impl Stats {
     }
 
     pub fn load() -> Stats {
-        std::fs::read_to_string(Self::path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        load_saved(&Self::path()).or_default()
     }
 
     pub fn save(&self) {
@@ -174,6 +183,7 @@ impl Stats {
                 Stat::FishCaught(n) => c.fish_caught += n,
                 Stat::FishSellTrip => c.fish_sell_trips += 1,
                 Stat::FishingShopBought(i, n) => Counters::bump(&mut c.fishing_shop_bought, i, *n),
+                Stat::FischlBought(i, n) => Counters::bump(&mut c.fischl_bought, i, *n),
                 Stat::StorageUpgrade => c.storage_upgrades += 1,
                 Stat::ItemUsed(i, n) => Counters::bump(&mut c.items_used, i, *n),
                 Stat::QuestAccepted => c.quests_accepted += 1,
@@ -194,6 +204,12 @@ impl Stats {
                 Stat::MemoryMatch(pairs) => {
                     c.memory_games += 1;
                     c.memory_pairs += pairs;
+                }
+                Stat::RouletteSpin(won) => {
+                    c.roulette_spins += 1;
+                    if let Some((what, n)) = won {
+                        Counters::bump(&mut c.roulette_won, what, *n);
+                    }
                 }
                 Stat::GrailOffer => c.grail_offers += 1,
                 Stat::CodeRedeemed => c.codes_redeemed += 1,

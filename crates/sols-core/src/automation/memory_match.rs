@@ -10,9 +10,9 @@
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::config::MemoryMatchConfig;
@@ -22,9 +22,9 @@ use crate::platform::capture::Frame;
 use crate::platform::fuzzy;
 use crate::platform::ocr::OcrOptions;
 use crate::tracking::stats::Stat;
-use crate::util::{atomic_write, data_dir, data_subdir, fmt_duration, unix_now};
+use crate::util::{atomic_write, data_dir, data_subdir, fmt_duration, load_saved, unix_now};
 
-use super::ctx::{Ctx, Step, fail};
+use super::ctx::{Abort, Ctx, Step, fail};
 use super::memory_cards::{CARDS, Card, Side, card_rect};
 use super::{paths, ui};
 
@@ -48,50 +48,85 @@ const UNREAD_COOLDOWN_S: i64 = 60 * 60;
 // ---------------------------------------------------------------------------------------------
 // When the stand opens again
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// Kept in `data/memory_match.json`, so it also counts after a restart.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct State {
-    /// Unix seconds.
+    /// When the stand opens again, in Unix seconds.
     next_at: i64,
+    /// How often the game that was started last was worked on without getting to its end. 0: it's finished.
+    unfinished: u32,
+}
+
+/// A board that can't be finished in this many tries is given up.
+const MAX_TRIES: u32 = 3;
+
+impl State {
+    /// The macro is about to play: a new game, or one that's still on the screen.
+    fn begin(&mut self, now: i64) {
+        if self.can_go_on() {
+            self.unfinished += 1;
+        } else {
+            *self = State { next_at: now + COOLDOWN_S, unfinished: 1 };
+        }
+    }
+
+    /// Played to its end, or its board is gone.
+    fn end(&mut self) {
+        self.unfinished = 0;
+    }
+
+    /// The stand says that it opens again in `left` seconds, so no game can be going on.
+    fn closed(&mut self, now: i64, left: Option<i64>) {
+        // The stand counts in whole minutes.
+        self.next_at = now + left.unwrap_or(UNREAD_COOLDOWN_S) + 60;
+        self.unfinished = 0;
+    }
+
+    fn can_go_on(&self) -> bool {
+        (1..MAX_TRIES).contains(&self.unfinished)
+    }
+
+    fn opens_in(&self, now: i64) -> Option<Duration> {
+        // A time further away than the stand's own can only come from a clock that was wrong.
+        let left = self.next_at - now;
+        (1..=COOLDOWN_S + 600).contains(&left).then(|| Duration::from_secs(left.unsigned_abs()))
+    }
 }
 
 fn state_path() -> PathBuf {
     data_dir().join("memory_match.json")
 }
 
-/// The saved time, read from the file once.
-fn saved() -> &'static AtomicI64 {
-    static NEXT_AT: OnceLock<AtomicI64> = OnceLock::new();
-    NEXT_AT.get_or_init(|| {
-        let state: Option<State> =
-            std::fs::read_to_string(state_path()).ok().and_then(|t| serde_json::from_str(&t).ok());
-        AtomicI64::new(state.unwrap_or_default().next_at)
-    })
+/// The saved state, read from the file once.
+fn saved() -> &'static Mutex<State> {
+    static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(load_saved(&state_path()).or_default()))
 }
 
-fn next_at() -> i64 {
-    let next_at = saved().load(Ordering::Relaxed);
-    // A time further away than the stand's own can only come from a clock that was wrong.
-    if next_at > unix_now() + COOLDOWN_S + 600 { 0 } else { next_at }
-}
-
-fn set_next_at(next_at: i64) {
-    saved().store(next_at, Ordering::Relaxed);
-    if let Ok(json) = serde_json::to_string(&State { next_at })
+fn update(change: impl FnOnce(&mut State)) {
+    let mut state = saved().lock();
+    change(&mut state);
+    if let Ok(json) = serde_json::to_string(&*state)
         && let Err(e) = atomic_write(&state_path(), json.as_bytes())
     {
         tracing::warn!("saving the next Memory Match failed: {e}");
     }
 }
 
-/// Is the stand open again?
+/// Is the stand open again, or a game waiting to be finished?
 pub fn due_now(cfg: &MemoryMatchConfig) -> bool {
-    cfg.enabled && opens_in().is_none()
+    cfg.enabled && (opens_in().is_none() || unfinished())
+}
+
+/// A game was started and stopped in the middle. Its board covers the screen until it's finished.
+pub fn unfinished() -> bool {
+    saved().lock().can_go_on()
 }
 
 /// How long until the stand opens again, as far as the macro knows.
 pub fn opens_in() -> Option<Duration> {
-    u64::try_from(next_at() - unix_now()).ok().filter(|s| *s > 0).map(Duration::from_secs)
+    saved().lock().opens_in(unix_now())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -423,7 +458,13 @@ fn play_board(ctx: &mut Ctx, board: Rect) -> Step<Option<Frame>> {
     let skip: Vec<Card> =
         rewards().into_iter().filter(|r| ctx.cfg.memory_match.skip.contains(&r.name)).map(|r| r.card).collect();
     let mut memory: Memory<Card> = Memory::new();
+    // The first card of a turn that was stopped halfway.
+    let mut turned = None;
     if let Some(sides) = sides(ctx, board) {
+        if !sides.contains(&Side::Covered) {
+            return Ok(ctx.grab(board));
+        }
+        turned = sides.iter().position(|s| *s == Side::Open);
         for (i, _) in sides.iter().enumerate().filter(|(_, s)| **s == Side::Matched) {
             memory.cards[i] = Known::Matched;
         }
@@ -431,7 +472,7 @@ fn play_board(ctx: &mut Ctx, board: Rect) -> Step<Option<Frame>> {
     for turns in 1..=MAX_TURNS {
         let found = PAIRS - memory.unmatched().count() / 2;
         ctx.status(format!("Playing Memory Match: turn {turns}, {found} of {PAIRS} pairs"));
-        let Some(first) = memory.first() else { break };
+        let Some(first) = turned.take().or_else(|| memory.first()) else { break };
         look(ctx, board, first, &mut memory, &skip)?;
         let Some(second) = memory.second(first) else { break };
         look(ctx, board, second, &mut memory, &skip)?;
@@ -464,37 +505,51 @@ fn look(ctx: &mut Ctx, board: Rect, i: usize, memory: &mut Memory<Card>, skip: &
     Ok(())
 }
 
-/// Click Close under the finished board until it's gone.
-fn close_board(ctx: &mut Ctx, board: Rect) -> Step {
+/// Click Close under the finished board until it's gone. Returns whether it is.
+fn close_board(ctx: &mut Ctx, board: Rect) -> Step<bool> {
     for _ in 0..5 {
         ctx.click_key(CLOSE)?;
         ctx.sleep_ms(800)?;
         if sides(ctx, board).is_none() {
-            return Ok(());
+            return Ok(true);
         }
     }
     let shot = ctx.save_shot("memory-match", "not-closed");
-    ctx.warn(format!("The finished Memory Match is still open.{shot}"));
-    Ok(())
+    ctx.warn(format!("The Memory Match is still open.{shot}"));
+    Ok(false)
 }
 
 /// Walk to the stand and play, if it's open.
 pub fn play(ctx: &mut Ctx) -> Step {
-    if let Some(key) = REQUIRED.iter().find(|k| !ctx.has_key(k)) {
-        return fail(format!("the Memory Match needs '{key}' calibrated (Calibration page)"));
-    }
+    ctx.require_places(REQUIRED)?;
     ctx.require_in_game()?;
     ctx.focus()?;
     let board = ctx.region(BOARD)?;
     // A game that was stopped in the middle is still on screen.
-    if sides(ctx, board).is_none() {
+    let mut on_screen = sides(ctx, board).is_some();
+    if unfinished() {
+        for _ in 0..3 {
+            if on_screen {
+                break;
+            }
+            ctx.sleep_ms(500)?;
+            on_screen = sides(ctx, board).is_some();
+        }
+        if !on_screen {
+            update(State::end);
+            if !ctx.manual && opens_in().is_some() {
+                ctx.log("The Memory Match that was stopped isn't on the screen anymore");
+                return Ok(());
+            }
+        }
+    }
+    if !on_screen {
         ui::prelude(ctx)?;
         paths::play_named(ctx, "memory_match")?;
         ctx.sleep_ms(400)?;
         if let Stand::Closed(left) = open_stand(ctx)? {
             let wait = left.unwrap_or(UNREAD_COOLDOWN_S);
-            // The stand counts in whole minutes.
-            set_next_at(unix_now() + wait + 60);
+            update(|st| st.closed(unix_now(), left));
             ctx.log(format!("The Memory Match opens again in {}", fmt_duration(wait.unsigned_abs())));
             ctx.click_key(CANCEL)?;
             return ctx.sleep_ms(400);
@@ -505,10 +560,25 @@ pub fn play(ctx: &mut Ctx) -> Step {
         if sides(ctx, board).is_none() {
             start(ctx, board)?;
         }
-        set_next_at(unix_now() + COOLDOWN_S);
-        let finished = play_board(ctx, board)?;
-        close_board(ctx, board)?;
-        Ok(finished)
+        update(|st| st.begin(unix_now()));
+        let mut played = play_board(ctx, board);
+        if let Err(Abort::Failed(e)) = &played {
+            ctx.warn(format!("Memory Match: {e} Going on with the cards that are left"));
+            played = play_board(ctx, board);
+        }
+        match played {
+            // Still on the screen when the macro is started again.
+            Err(Abort::Stopped) => {}
+            // Another server: the board is gone.
+            Err(Abort::Rejoined) => update(State::end),
+            _ => {
+                // An unfinished board may not close. Then it's tried again soon.
+                if close_board(ctx, board)? || played.is_ok() {
+                    update(State::end);
+                }
+            }
+        }
+        played
     })?;
     report(ctx, finished);
     Ok(())
@@ -537,6 +607,35 @@ fn report(ctx: &mut Ctx, finished: Option<Frame>) {
 mod tests {
     use super::super::memory_cards::tests as boards;
     use super::*;
+
+    #[test]
+    fn a_stopped_game_is_gone_on_with() {
+        let mut st = State::default();
+        assert!(st.opens_in(1000).is_none() && !st.can_go_on());
+        st.begin(1000);
+        assert_eq!(st.opens_in(1000), Some(Duration::from_secs(COOLDOWN_S as u64)));
+        assert!(st.can_go_on());
+        // Going on doesn't move the stand's time, and ends after three tries.
+        st.begin(2000);
+        assert!(st.can_go_on());
+        st.begin(3000);
+        assert_eq!(st, State { next_at: 1000 + COOLDOWN_S, unfinished: 3 });
+        assert!(!st.can_go_on());
+        // The next game.
+        st.begin(1000 + COOLDOWN_S);
+        assert_eq!(st, State { next_at: 1000 + 2 * COOLDOWN_S, unfinished: 1 });
+        st.end();
+        assert!(!st.can_go_on());
+        st.begin(100_000);
+        assert_eq!(st, State { next_at: 100_000 + COOLDOWN_S, unfinished: 1 });
+        // The board was gone after all.
+        st.closed(200_000, Some(3600));
+        assert_eq!(st, State { next_at: 203_660, unfinished: 0 });
+        // Set by a wrong clock.
+        assert_eq!(State { next_at: 200_000 + 2 * COOLDOWN_S, unfinished: 0 }.opens_in(200_000), None);
+        // The file of an older version.
+        assert_eq!(serde_json::from_str::<State>(r#"{"next_at":5}"#).unwrap(), State { next_at: 5, unfinished: 0 });
+    }
 
     /// Play a made-up board the way [`play_board`] does. Returns the rewards found and the turns used.
     fn simulate(board: &[u32; CARDS], skip: &[u32], chances: u32) -> (Vec<u32>, u32) {

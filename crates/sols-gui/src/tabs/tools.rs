@@ -8,23 +8,30 @@ use sols_core::util::{fmt_duration, group_thousands};
 
 use crate::app::App;
 use crate::tutorial::{self, Spot};
-use crate::widgets::{help, section_title};
+use crate::widgets::{ask_first, help, section_title};
 
 pub fn paths(app: &mut App, ui: &mut Ui) {
     section_title(ui, "Paths");
     help(
         ui,
-        "A path is a recording of the keys you press while walking from spawn. Recording starts with the same \
-         reset + camera alignment the macro uses before every walk, so stand still until the status says RECORDING, \
-         then walk and press the stop hotkey. The equipped aura is saved with the recording, and a walk warns in the \
-         log when a different aura is equipped (movement auras change walk speed). The fishing paths \
-         have defaults, made at VIP speed. The walk from Captain Flarg to the fishing spot is the only one that \
-         doesn't reset you: it starts where you stand, so play \"Spawn -> Captain Flarg\" first.",
+        "A path is a recording of the keys you press on the way to a place. The macro presses them again with the same \
+         timing. Before every walk it takes off your aura, resets your character \
+         and aligns the camera. It does the same before a recording, so stand still until the status says \
+         RECORDING, then walk and press the stop hotkey.",
+    );
+    help(
+        ui,
+        "Paths with the status \"default\" come with the macro and were made at VIP speed. Two don't start at the \
+         spawn: the one to Eden starts where you arrive in Limbo, and \"Captain Flarg -> fishing spot\" starts where \
+         you stand, so play \"Spawn -> Captain Flarg\" before it.",
     );
     ui.horizontal(|ui| {
         ui.label("Playback speed multiplier");
         ui.add(egui::DragValue::new(&mut app.draft.paths.speed_multiplier).range(0.25..=4.0).speed(0.01));
-        help(ui, "(1.0 = as recorded; non-VIP characters walking VIP paths are slowed automatically)");
+        help(
+            ui,
+            "(1.0 = as recorded, more = keys are held longer. Without VIP, VIP paths are stretched by themselves.)",
+        );
     });
     help(
         ui,
@@ -32,6 +39,13 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
          another way (the Quest Board can only be opened facing the other way). It is saved into the recording, so \
          change it before recording. About 360 px = half a turn at Roblox camera sensitivity 1; use Test to check \
          (it resets your character and turns the camera without recording).",
+    );
+    ui.checkbox(&mut app.draft.paths.record_from_above, "Record from above");
+    help(
+        ui,
+        "For long walks and walks with jumps. The camera looks straight down while you record, and the macro remembers \
+         every place where you stand still for a second. When it walks, it stops there, corrects its position and repeats \
+         a jump that failed. Not inside caves or buildings, where the ceiling is in the way.",
     );
     let top = tutorial::top(ui);
     egui::Grid::new("path_slots").num_columns(7).striped(true).show(ui, |ui| {
@@ -59,7 +73,10 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
                 Some(p) => format!("recorded ({:.1}s)", p.duration_s()),
                 None => "missing".into(),
             };
-            ui.label(status);
+            match paths::name_problem(file) {
+                Some(why) => ui.label("can't be a file name").on_hover_text(why),
+                None => ui.label(status),
+            };
             // Only non-zero turns are stored, so just looking at the page never changes the config.
             let turns = &mut app.draft.paths.camera_turn_px;
             let mut turn = turns.get(*slot).copied().unwrap_or(0);
@@ -76,6 +93,7 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
                 app.engine.run_now(TaskKind::RecordPath {
                     name: file.clone(),
                     camera_turn_px: turn,
+                    from_above: app.draft.paths.record_from_above,
                     start: path_start(slot),
                 });
             }
@@ -93,6 +111,7 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
     });
     tutorial::mark(ui, Spot::PathTable, top);
 
+    let top = tutorial::top(ui);
     section_title(ui, "Saved paths");
     let saved = paths::list();
     if saved.is_empty() {
@@ -101,16 +120,32 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
     let mut delete = None;
     for name in &saved {
         ui.horizontal(|ui| {
-            let info = paths::load(name).map(|p| {
+            let path = paths::load(name);
+            let with_aura = path.as_ref().is_some_and(|p| p.recorded_aura.as_deref().is_some_and(|a| a != paths::NO_AURA));
+            let info = path.map(|p| {
                 let aura = match p.recorded_aura.as_deref() {
                     Some(paths::NO_AURA) => ", no aura".to_string(),
                     Some(a) => format!(", aura \"{a}\""),
                     None => String::new(),
                 };
-                format!("{} events, {:.1}s, {}{aura}", p.events.len(), p.duration_s(), p.created)
+                let stops = if p.stops.is_empty() { String::new() } else { format!(", from above with {} stops", p.stops.len()) };
+                format!("{} events, {:.1}s, {}{aura}{stops}", p.events.len(), p.duration_s(), p.created)
             });
             ui.label(format!("{name}  ({})", info.unwrap_or_default()));
-            if ui.small_button("Delete").clicked() {
+            if with_aura
+                && ui
+                    .small_button("Works without an aura")
+                    .on_hover_text(
+                        "The macro unequips your aura before a walk. Press this if the walk arrives anyway, and the log \
+                         stops mentioning the aura it was recorded with.",
+                    )
+                    .clicked()
+                && let Err(e) = paths::works_without_aura(name)
+            {
+                app.warnings = vec![format!("{e:#}")];
+            }
+            let question = "It can't be brought back.";
+            if ask_first(ui, &mut app.asking, &format!("path {name}"), "Delete", question) {
                 delete = Some(name.clone());
             }
         });
@@ -120,12 +155,18 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
     }
     ui.horizontal(|ui| {
         ui.add(egui::TextEdit::singleline(&mut app.new_path_name).desired_width(140.0).hint_text("new path name"));
-        if ui.button("Record new").clicked() && !app.new_path_name.trim().is_empty() {
+        let name = app.new_path_name.trim();
+        let problem = paths::name_problem(name);
+        if ui.add_enabled(problem.is_none(), egui::Button::new("Record new")).clicked() {
             app.engine.run_now(TaskKind::RecordPath {
-                name: app.new_path_name.trim().to_string(),
+                name: name.to_string(),
                 camera_turn_px: 0,
+                from_above: app.draft.paths.record_from_above,
                 start: PathStart::Spawn,
             });
+        }
+        if let Some(why) = problem.filter(|_| !name.is_empty()) {
+            ui.weak(format!("The name doesn't work: {why}."));
         }
     });
     ui.horizontal(|ui| {
@@ -143,6 +184,7 @@ pub fn paths(app: &mut App, ui: &mut Ui) {
             }
         }
     });
+    tutorial::mark(ui, Spot::SavedPaths, top);
 }
 
 pub fn calibration(app: &mut App, ui: &mut Ui, st: &SharedState) {
@@ -152,9 +194,10 @@ pub fn calibration(app: &mut App, ui: &mut Ui, st: &SharedState) {
     section_title(ui, "Calibration");
     help(
         ui,
-        "Points are stored relative to the Roblox window, so moving the window is fine. Pick: hover the spot in Roblox \
-         and press the pick hotkey (regions: top-left corner, then bottom-right). Test: moves the cursor there. \
-         Changes here are saved immediately.",
+        "Where the game's buttons and texts are in the Roblox window. Moving the window is fine, another size isn't. \
+         Test: shows you the place with the mouse. Pick: point at the right spot in Roblox and press the pick hotkey \
+         (areas: top left corner, then bottom right). OCR: shows what the macro reads there. Changes are saved right \
+         away.",
     );
     ui.horizontal(|ui| {
         egui::ComboBox::from_id_salt("preset").width(260.0).selected_text(app.preset.as_str()).show_ui(ui, |ui| {
@@ -175,7 +218,7 @@ pub fn calibration(app: &mut App, ui: &mut Ui, st: &SharedState) {
     tutorial::mark(ui, Spot::Preset, top);
     if let Some(p) = &st.pick {
         ui.horizontal(|ui| {
-            ui.strong(format!("Picking '{}' - press {} in Roblox", p.key, live.hotkeys.pick));
+            ui.strong(format!("Picking '{}' - press {} in Roblox", calibration::label(&p.key), live.hotkeys.pick));
             if ui.button("Cancel").clicked() {
                 app.engine.cancel_pick();
             }
@@ -260,10 +303,14 @@ pub fn stats(app: &mut App, ui: &mut Ui) {
     map_list(ui, "Auras", &c.auras_by_name);
     map_list(ui, "Items used", &c.items_used);
     map_list(ui, "Bought from Captain Flarg", &c.fishing_shop_bought);
+    map_list(ui, "Bought from Fischl", &c.fischl_bought);
     ui.add_space(8.0);
-    if ui.button("Reset lifetime stats").clicked() {
-        app.engine.reset_stats();
-    }
+    ui.horizontal(|ui| {
+        let question = "Every counter and the history are cleared for good.";
+        if ask_first(ui, &mut app.asking, "stats", "Reset lifetime stats", question) {
+            app.engine.reset_stats();
+        }
+    });
 }
 
 pub fn logs(app: &mut App, ui: &mut Ui) {

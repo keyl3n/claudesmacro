@@ -1,7 +1,5 @@
 //! Task kinds, priorities and dispatch.
 
-use std::time::Instant;
-
 use crossbeam_channel::Sender;
 
 use crate::config::{PathStart, path_start};
@@ -9,8 +7,8 @@ use crate::events::SessionState;
 
 use super::ctx::{Abort, Ctx, Step, fail};
 use super::{
-    auto_roll, crafting, dailies, dialogue, eden, fishing, fishing_shop, items, limbo, memory_match, merchant, paths,
-    quest_board, redeem, relaunch, storage_upgrade, storage_view, ui, workshop,
+    auto_roll, chat, crafting, dailies, dialogue, eden, fischl, fishing, fishing_shop, items, limbo, memory_match,
+    merchant, paths, quest_board, redeem, relaunch, roulette, storage_upgrade, storage_view, ui, workshop,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -46,6 +44,8 @@ pub enum TaskKind {
     QuestBoard,
     /// Walk to Captain Flarg and buy what's on today's list (see `automation::fishing_shop`).
     FishingShop,
+    /// Walk to Fischl and buy what's on the list (see `automation::fischl`).
+    Fischl,
     /// Buy Aura Storage upgrades with Coins (see `automation::storage_upgrade`).
     StorageUpgrade,
     Resonance {
@@ -72,6 +72,8 @@ pub enum TaskKind {
     },
     /// Play the Memory Match stand (see `automation::memory_match`).
     MemoryMatch,
+    /// Spin the Christmas Roulette (see `automation::roulette`).
+    Roulette,
     /// Walk to Eden in The Limbo. `appeared_at` is unix seconds, 0 when started by hand (then only the walk).
     Eden {
         appeared_at: i64,
@@ -85,6 +87,10 @@ pub enum TaskKind {
         quest: String,
     },
     AutoRollCheck,
+    /// A biome started in which Auto Roll has to be off. The same as the check, but it can't wait.
+    AutoRollOff {
+        biome: String,
+    },
     AntiAfk,
     UseItem {
         item: String,
@@ -109,6 +115,8 @@ pub enum TaskKind {
         name: String,
         /// Camera turn after the alignment (see `ui::turn_camera`); saved into the path file.
         camera_turn_px: i32,
+        /// See [`paths::record`].
+        from_above: bool,
         start: PathStart,
     },
     /// Camera alignment + turn without recording, to check which way a recording would face.
@@ -142,7 +150,7 @@ impl TaskKind {
             // The window covers the middle of the screen, so it goes before other UI work.
             TaskKind::DailyReward => 65,
             TaskKind::IntervalItem { .. } => 60,
-            TaskKind::AutoRollCheck => 55,
+            TaskKind::AutoRollCheck | TaskKind::AutoRollOff { .. } => 55,
             TaskKind::RecordPath { .. }
             | TaskKind::PlayPath { .. }
             | TaskKind::TestCamera { .. }
@@ -158,10 +166,12 @@ impl TaskKind {
             | TaskKind::SeasonPass
             | TaskKind::QuestBoard
             | TaskKind::FishingShop
+            | TaskKind::Fischl
             | TaskKind::StorageUpgrade
             | TaskKind::Delivery { .. }
             | TaskKind::DailyQuest { .. }
             | TaskKind::MemoryMatch
+            | TaskKind::Roulette
             | TaskKind::Crafting
             | TaskKind::CraftDue { .. }
             | TaskKind::Workshop
@@ -172,10 +182,13 @@ impl TaskKind {
 
     /// What this task counts as while it waits for a running one: a preemptible task yields when this is
     /// above its own priority. The storage screenshots are first in line once the running task is done, but
-    /// only fishing and anti-AFK stop for them: crafting cut off for a picture would start over.
+    /// only fishing and anti-AFK stop for them: crafting cut off for a picture would walk back to the cauldron.
+    /// The same goes for the regular look at Auto Roll.
     pub fn cut_in_priority(&self) -> u8 {
         match self {
-            TaskKind::AuraStorageShot { .. } | TaskKind::InventoryShot { .. } => TaskKind::Crafting.priority(),
+            TaskKind::AuraStorageShot { .. } | TaskKind::InventoryShot { .. } | TaskKind::AutoRollCheck => {
+                TaskKind::Crafting.priority()
+            }
             _ => self.priority(),
         }
     }
@@ -193,10 +206,12 @@ impl TaskKind {
                 | TaskKind::SeasonPass
                 | TaskKind::QuestBoard
                 | TaskKind::FishingShop
+                | TaskKind::Fischl
                 | TaskKind::StorageUpgrade
                 | TaskKind::Delivery { .. }
                 | TaskKind::DailyQuest { .. }
                 | TaskKind::MemoryMatch
+                | TaskKind::Roulette
                 | TaskKind::Crafting
                 | TaskKind::CraftDue { .. }
                 | TaskKind::Workshop
@@ -222,10 +237,12 @@ impl TaskKind {
             TaskKind::DailyReward => "Claim daily login reward".into(),
             TaskKind::QuestBoard => "Quest board".into(),
             TaskKind::FishingShop => "Buy from Captain Flarg".into(),
+            TaskKind::Fischl => "Buy from Fischl".into(),
             TaskKind::StorageUpgrade => "Buy storage upgrades".into(),
             TaskKind::Resonance { biome } if biome.is_empty() => "Offer at the Grail".into(),
             TaskKind::Resonance { biome } => format!("Offer at the Grail ({biome})"),
             TaskKind::MemoryMatch => "Memory Match".into(),
+            TaskKind::Roulette => "Christmas Roulette".into(),
             TaskKind::Eden { .. } => "Walk to Eden".into(),
             TaskKind::RedeemCodes { codes } => format!("Redeem {}", codes.join(", ")),
             TaskKind::Workshop => "Jake's Workshop".into(),
@@ -239,6 +256,7 @@ impl TaskKind {
             }
             TaskKind::DailyQuest { quest } => format!("Daily quest: {quest}"),
             TaskKind::AutoRollCheck => "Auto Roll check".into(),
+            TaskKind::AutoRollOff { biome } => format!("Auto Roll off ({biome})"),
             TaskKind::AntiAfk => "Anti-AFK".into(),
             TaskKind::UseItem { item, amount } => format!("Use {amount}x {item}"),
             TaskKind::AuraStorageShot { special, search, exact } => {
@@ -256,6 +274,28 @@ impl TaskKind {
             TaskKind::ResetCharacter => "Reset character".into(),
             TaskKind::CloseQuestBoard => "Close quest board".into(),
         }
+    }
+
+    /// Gets Roblox (back) into the game, so it can't wait for that.
+    pub fn enters_game(&self) -> bool {
+        matches!(self, TaskKind::Relaunch { .. } | TaskKind::PressStart)
+    }
+
+    /// Goes back into the queue when it was cut off: by another task, a relaunch, or the game joining a server again.
+    /// The scheduler brings the interval tasks back itself (see `Scheduler::retry_soon`). Tasks that use an item or a
+    /// code aren't in the list, because it may be used already.
+    pub fn again_when_cut_off(&self) -> bool {
+        matches!(
+            self,
+            TaskKind::UnequipAura
+                | TaskKind::AutoRollOff { .. }
+                | TaskKind::MerchantVisit { .. }
+                | TaskKind::Resonance { .. }
+                | TaskKind::Delivery { .. }
+                | TaskKind::DailyQuest { .. }
+                | TaskKind::Crafting
+                | TaskKind::Workshop
+        )
     }
 
     /// Whether an NPC conversation or a fishing result window left open would be in this task's way.
@@ -277,10 +317,12 @@ impl TaskKind {
             TaskKind::MerchantVisit { .. }
                 | TaskKind::QuestBoard
                 | TaskKind::FishingShop
+                | TaskKind::Fischl
                 | TaskKind::Resonance { .. }
                 | TaskKind::Delivery { .. }
                 | TaskKind::DailyQuest { .. }
                 | TaskKind::MemoryMatch
+                | TaskKind::Roulette
                 | TaskKind::Eden { .. }
                 | TaskKind::Crafting
                 | TaskKind::CraftDue { .. }
@@ -299,11 +341,13 @@ impl TaskKind {
                 | TaskKind::LimboEnter
                 | TaskKind::QuestBoard
                 | TaskKind::FishingShop
+                | TaskKind::Fischl
                 | TaskKind::Resonance { .. }
                 | TaskKind::Delivery { .. }
                 | TaskKind::DailyQuest { .. }
                 | TaskKind::MerchantVisit { .. }
                 | TaskKind::MemoryMatch
+                | TaskKind::Roulette
                 | TaskKind::Eden { .. }
                 | TaskKind::Crafting
                 | TaskKind::CraftDue { .. }
@@ -332,6 +376,8 @@ fn search_label(search: &str, exact: bool) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub enum TaskUpdate {
     Started,
+    /// Another task cut in. `Started` follows again when it goes on.
+    Paused,
     /// The picture the task took (Aura Storage / inventory screenshots), sent just before `Finished`.
     Screenshot(Vec<u8>),
     /// What came of it in words (redeemed codes), sent just before `Finished`.
@@ -344,12 +390,19 @@ pub enum TaskUpdate {
 pub struct QueuedTask {
     pub kind: TaskKind,
     pub manual: bool,
-    pub not_before: Option<Instant>,
     pub seq: u64,
     pub reply: Option<Sender<TaskUpdate>>,
+    /// Started by hand and cut off by another task: the epoch in which that was. It doesn't go on after a Stop.
+    pub paused_in: Option<u64>,
 }
 
 impl QueuedTask {
+    /// Whether it can run now. While Roblox isn't in the game (`playing`), tasks keep their place in the queue;
+    /// those started by hand still run, and say what's wrong.
+    pub fn can_run(&self, playing: bool) -> bool {
+        playing || self.manual || self.kind.enters_game()
+    }
+
     pub fn prio(&self) -> u8 {
         self.kind.priority()
     }
@@ -372,16 +425,20 @@ impl Ord for QueuedTask {
     }
 }
 
-/// Execute a task, with no NPC conversation or fishing result window open before it and no
-/// conversation left open after it.
+/// Execute a task, with no NPC conversation or fishing result window open before it (and the chat open again if
+/// the macro had closed it), and no conversation left open after it.
 pub fn run(ctx: &mut Ctx, kind: &TaskKind) -> Step {
     if kind.needs_clear_screen() && ctx.session() == SessionState::InGame {
-        allow_failure(dialogue::close_if_open(ctx, "an NPC"))?;
+        allow_failure(dialogue::sweep(ctx))?;
         allow_failure(fishing::clear_screen(ctx))?;
+        allow_failure(ui::close_left_menu(ctx))?;
+        allow_failure(roulette::close_leftover(ctx))?;
+        allow_failure(fischl::close_leftover(ctx))?;
+        allow_failure(chat::restore(ctx))?;
     }
     let result = run_kind(ctx, kind);
     if kind.may_start_dialogue() && matches!(result, Ok(()) | Err(Abort::Failed(_))) {
-        allow_failure(ctx.critical(|ctx| dialogue::close_if_opens(ctx, "an NPC", 1500)))?;
+        allow_failure(ctx.critical(|ctx| dialogue::sweep_if_opens(ctx, 1500)))?;
     }
     result
 }
@@ -409,6 +466,7 @@ fn run_kind(ctx: &mut Ctx, kind: &TaskKind) -> Step {
         TaskKind::DailyReward => dailies::claim_daily_reward(ctx),
         TaskKind::QuestBoard => quest_board::run(ctx),
         TaskKind::FishingShop => fishing_shop::visit(ctx),
+        TaskKind::Fischl => fischl::visit(ctx),
         TaskKind::StorageUpgrade => storage_upgrade::visit(ctx),
         TaskKind::CloseQuestBoard => {
             ctx.require_in_game()?;
@@ -422,10 +480,11 @@ fn run_kind(ctx: &mut Ctx, kind: &TaskKind) -> Step {
         TaskKind::Workshop => workshop::run(ctx),
         TaskKind::WorkshopDue { jobs } => workshop::run_due(ctx, jobs),
         TaskKind::MemoryMatch => memory_match::play(ctx),
+        TaskKind::Roulette => roulette::visit(ctx),
         TaskKind::Eden { appeared_at } => eden::visit(ctx, *appeared_at),
         TaskKind::RedeemCodes { codes } => redeem::run(ctx, codes),
         TaskKind::DailyQuest { quest } => dailies::work(ctx, quest),
-        TaskKind::AutoRollCheck => auto_roll::check(ctx),
+        TaskKind::AutoRollCheck | TaskKind::AutoRollOff { .. } => auto_roll::check(ctx),
         TaskKind::AntiAfk => ui::anti_afk(ctx),
         TaskKind::UseItem { item, amount } => {
             ctx.require_in_game()?;
@@ -444,7 +503,9 @@ fn run_kind(ctx: &mut Ctx, kind: &TaskKind) -> Step {
             paths::go_to_start(ctx, path_start(name))?;
             paths::play_named(ctx, name)
         }
-        TaskKind::RecordPath { name, camera_turn_px, start } => paths::record(ctx, name, *camera_turn_px, *start),
+        TaskKind::RecordPath { name, camera_turn_px, from_above, start } => {
+            paths::record(ctx, name, *camera_turn_px, *from_above, *start)
+        }
         TaskKind::TestCamera { turn_px } => {
             ctx.require_in_game()?;
             ui::prelude(ctx)?;
@@ -459,6 +520,46 @@ fn run_kind(ctx: &mut Ctx, kind: &TaskKind) -> Step {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The README says in which order tasks run.
+    #[test]
+    fn the_readme_has_the_right_task_order() {
+        let readme = include_str!("../../../../README.md").replace("\r\n", "\n");
+        let order = readme.split_once("**Task order**").unwrap().1.split_once("When nothing is due").unwrap().0;
+        let biome = || "Starfall".to_string();
+        let groups: [(&str, &[TaskKind]); 12] = [
+            ("relaunch", &[TaskKind::Relaunch { reason: String::new() }]),
+            ("Limbo", &[TaskKind::LimboEnter, TaskKind::LimboExit { biome: biome() }]),
+            ("Eden", &[TaskKind::Eden { appeared_at: 0 }]),
+            ("biome items", &[TaskKind::BiomeItems { biome: biome() }]),
+            ("the Grail", &[TaskKind::Resonance { biome: biome() }]),
+            ("merchants", &[TaskKind::MerchantVisit { merchant: "Mari".into(), arrived_at: 0 }]),
+            ("aura unequip", &[TaskKind::UnequipAura]),
+            ("daily login reward", &[TaskKind::DailyReward]),
+            ("interval items", &[]),
+            ("Auto Roll", &[TaskKind::AutoRollCheck]),
+            ("codes", &[]),
+            (
+                "crafting",
+                &[
+                    TaskKind::Crafting,
+                    TaskKind::QuestBoard,
+                    TaskKind::MemoryMatch,
+                    TaskKind::Roulette,
+                    TaskKind::Fischl,
+                    TaskKind::StorageUpgrade,
+                ],
+            ),
+        ];
+        let (mut at, mut above) = (0, u8::MAX);
+        for (name, kinds) in groups {
+            at += order[at..].find(name).unwrap_or_else(|| panic!("{name} isn't in its place in the README"));
+            for kind in kinds {
+                assert!(kind.priority() < above, "{name}");
+            }
+            above = kinds.iter().map(TaskKind::priority).min().unwrap_or(above);
+        }
+    }
 
     #[test]
     fn storage_screenshots_wait_for_the_running_task() {

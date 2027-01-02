@@ -36,6 +36,23 @@ pub fn ping_editor(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug,
     }
 }
 
+/// A button for something that can't be undone: the first click only asks. `asking` holds the `id` of the button that
+/// asks at the moment. True once it's confirmed.
+pub fn ask_first(ui: &mut Ui, asking: &mut Option<String>, id: &str, button: &str, question: &str) -> bool {
+    if asking.as_deref() != Some(id) {
+        if ui.button(button).clicked() {
+            *asking = Some(id.to_string());
+        }
+        return false;
+    }
+    ui.label(question);
+    let yes = ui.button(format!("Yes, {}", button.to_lowercase())).clicked();
+    if yes || ui.button("No").clicked() {
+        *asking = None;
+    }
+    yes
+}
+
 /// Checkbox list of every known biome, editing a Vec of names.
 pub fn biome_checklist(ui: &mut Ui, list: &mut Vec<String>) {
     ui.horizontal_wrapped(|ui| {
@@ -173,9 +190,20 @@ pub fn move_item<T>(items: &mut Vec<T>, from: usize, to: usize) {
     items.insert(to, item);
 }
 
+/// A table cell in a [`drag_list`] row, whose columns don't line up by themselves.
+pub fn cell<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> R) {
+    let size = egui::vec2(width, ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_width(width);
+        add(ui);
+    });
+}
+
+pub const DRAG_HANDLE_WIDTH: f32 = 10.0;
+
 /// Six dots to grab a row by.
 fn drag_handle(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 18.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(DRAG_HANDLE_WIDTH, 18.0), egui::Sense::hover());
     let color =
         if ui.rect_contains_pointer(rect) { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() };
     for col in [-1.0, 1.0] {
@@ -197,7 +225,7 @@ pub fn section_title(ui: &mut Ui, text: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{csv_editor, drag_list, move_item};
+    use super::{ask_first, csv_editor, drag_list, move_item};
 
     /// Drag row `from`'s handle to `to_y` with simulated mouse input; returns the new order.
     fn drag(from: usize, to_y: impl Fn(&[egui::Rect]) -> f32) -> String {
@@ -287,6 +315,45 @@ mod tests {
         // A comma at the end isn't an entry yet.
         assert_eq!(typed[4], ["Hell"]);
         assert_eq!(type_list(&["Hell"], ",Null,").last().unwrap(), &["Hell", "Null"]);
+    }
+
+    /// Click these places one after another (from the left edge of the row); returns whether the last one confirmed.
+    fn click_asking_button(places: &[f32]) -> (bool, Option<String>) {
+        let ctx = egui::Context::default();
+        let (mut asking, mut confirmed) = (None, false);
+        let mut frame = |events: Vec<egui::Event>| {
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
+                ui.horizontal(|ui| confirmed = ask_first(ui, &mut asking, "a", "Delete", "Really?"));
+            });
+            out.textures_delta.clear();
+            confirmed
+        };
+        frame(vec![]);
+        let mut last = false;
+        for &x in places {
+            let pos = egui::pos2(x, 12.0);
+            last = false;
+            for pressed in [true, false] {
+                let button = egui::PointerButton::Primary;
+                let click = egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+                last |= frame(vec![egui::Event::PointerMoved(pos), click]);
+            }
+            frame(vec![]);
+        }
+        (last, asking)
+    }
+
+    #[test]
+    fn a_button_asks_before_it_deletes() {
+        // "Delete", which becomes "Really? [Yes, delete] [No]".
+        let (delete, yes, no) = (20.0, 90.0, 158.0);
+        assert_eq!(click_asking_button(&[delete]), (false, Some("a".into())));
+        // A double click isn't an answer.
+        assert_eq!(click_asking_button(&[delete, delete]), (false, Some("a".into())));
+        assert_eq!(click_asking_button(&[delete, yes]), (true, None));
+        assert_eq!(click_asking_button(&[delete, no]), (false, None));
+        assert_eq!(click_asking_button(&[yes]), (false, None));
     }
 
     #[test]

@@ -71,6 +71,11 @@ pub fn deep_links(link: &str) -> Vec<String> {
     links_for(link, cfg!(target_os = "linux"))
 }
 
+/// Can Roblox be started into a server with this link?
+pub fn is_valid(link: &str) -> bool {
+    parse_link(link).is_some()
+}
+
 fn links_for(link: &str, sober: bool) -> Vec<String> {
     let Some(parsed) = parse_link(link) else {
         return Vec::new();

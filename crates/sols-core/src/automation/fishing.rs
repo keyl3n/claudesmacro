@@ -23,15 +23,21 @@ use crate::util::group_thousands;
 
 use super::ctx::{Abort, Ctx, Step, fail};
 use super::fishing_vision::{self as vision, Dialog};
-use super::{fishing_shop, paths, ui};
+use super::{fishing_shop, paths, roll_question, ui};
 
 #[derive(Default)]
 pub struct FishingState {
     pub casts_since_sell: u32,
     pub ready: bool,
-    pub consecutive_misses: u32,
     /// When a diagnostic screenshot was last saved, per reason (one per reason per 30 min).
     shots: HashMap<&'static str, Instant>,
+}
+
+impl FishingState {
+    /// The character isn't at the water anymore. The fish are still there.
+    pub fn moved_away(&mut self) {
+        self.ready = false;
+    }
 }
 
 /// Calibration entries fishing can't run without (see [`Spots::read`]).
@@ -130,11 +136,15 @@ pub fn close_leftover_result(ctx: &mut Ctx) -> Step<bool> {
 fn wait_result(ctx: &mut Ctx, at: &Spots) -> Step<bool> {
     ctx.critical(|ctx| {
         let end = Instant::now() + Duration::from_secs(5);
+        // The Fish button has to stay for a second: in Snowy, something else looked like it for a moment.
+        let mut fish_since: Option<Instant> = None;
         while Instant::now() < end {
             if result_x(at.close).is_some() {
                 return Ok(true);
             }
-            if dialog(at.cast) == Dialog::Fish {
+            if dialog(at.cast) != Dialog::Fish {
+                fish_since = None;
+            } else if fish_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(1) {
                 return Ok(false);
             }
             ctx.sleep_ms(100)?;
@@ -244,7 +254,7 @@ fn not_at_water(ctx: &Ctx, cast: (i32, i32), shot: &str) -> String {
 /// water catches the E/clicks meant for the fishing spot), leave that conversation and look again.
 fn find_dialog_uncovered(ctx: &mut Ctx, cast: (i32, i32), close: Option<(i32, i32)>, ms: u64) -> Step<Dialog> {
     let d = find_dialog(ctx, cast, close, ms)?;
-    if d == Dialog::Hidden && super::dialogue::close_if_open(ctx, "an NPC")? {
+    if d == Dialog::Hidden && super::dialogue::sweep(ctx)? {
         ctx.log("Fishing: an NPC conversation was covering the fishing dialog; left it");
         ctx.sleep_ms(400)?;
         return find_dialog(ctx, cast, close, ms);
@@ -255,6 +265,10 @@ fn find_dialog_uncovered(ctx: &mut Ctx, cast: (i32, i32), close: Option<(i32, i3
 /// Walk to the fishing spot (if configured) and check that the Fishing dialog is there.
 pub fn setup(ctx: &mut Ctx, st: &mut FishingState) -> Step {
     ctx.require_in_game()?;
+    if roll_question::prompt_open(ctx) {
+        st.ready = false;
+        return fail("the game's 'Storage Full' prompt covers the Fish button. Answer it to go on fishing");
+    }
     let close = ctx.point_opt("fishing_close_button_pos");
     if ctx.cfg.fishing.walk_to_spot {
         // A result window left open survives the reset and would hide the dialog at the water.
@@ -315,6 +329,7 @@ fn wait_bite(ctx: &mut Ctx, st: &mut FishingState, cfg: &FishingConfig, at: &Spo
     let mut icon_without_bar: Option<Instant> = None;
     loop {
         ctx.checkpoint()?;
+        ctx.shared.press_due_clip();
         if let Some(f) = capture::grab(rect)
             && vision::reel_icon(&f, at.icon).is_some()
         {
@@ -336,7 +351,6 @@ fn wait_bite(ctx: &mut Ctx, st: &mut FishingState, cfg: &FishingConfig, at: &Spo
         let waited = start.elapsed();
         if waited >= Duration::from_secs(cfg.pathing_failsafe_s.max(10) as u64) {
             st.ready = false;
-            st.consecutive_misses += 1;
             return fail(format!("no bite for {}s; walking back to the fishing spot", waited.as_secs()));
         }
         if Instant::now() >= next_dialog_check {
@@ -482,6 +496,8 @@ fn reel(ctx: &mut Ctx, cfg: &FishingConfig, at: &Spots, record: bool) -> Step<Re
     let mut next_keep = start;
     while Instant::now() < deadline {
         ctx.checkpoint()?;
+        // Step by step: the tip can't wait.
+        ctx.shared.clip_step();
         let Some(f) = capture::grab(rect) else {
             std::thread::sleep(Duration::from_millis(5));
             continue;
@@ -531,6 +547,7 @@ fn reel(ctx: &mut Ctx, cfg: &FishingConfig, at: &Spots, record: bool) -> Step<Re
         }
         std::thread::sleep(Duration::from_millis(2));
     }
+    ctx.shared.press_due_clip();
     out.lifted = control.lifted;
     out.unseen = control.unseen;
     Ok(out)
@@ -624,10 +641,7 @@ pub fn cycle(ctx: &mut Ctx, st: &mut FishingState) -> Step<bool> {
     }
     if caught {
         st.casts_since_sell += 1;
-        st.consecutive_misses = 0;
         ctx.stat(Stat::FishCaught(1));
-    } else {
-        st.consecutive_misses += 1;
     }
 
     // The result window stays until its X is clicked. When another task is waiting, this stops at
@@ -668,11 +682,7 @@ pub(super) fn pick_shop_option(ctx: &mut Ctx) -> Step {
 
 /// Reset, walk to Captain Flarg, sell, buy what's on today's list, walk back.
 pub fn sell_trip(ctx: &mut Ctx, st: &mut FishingState) -> Step {
-    for k in SELL_REQUIRED {
-        if !ctx.has_key(k) {
-            return fail(format!("selling needs '{k}' calibrated"));
-        }
-    }
+    ctx.require_places(SELL_REQUIRED)?;
     ctx.status("Fishing: selling at Captain Flarg");
     if ctx.cfg.webhook.status_messages {
         ctx.webhook_status(
@@ -734,7 +744,8 @@ impl SaleWatch {
     }
 }
 
-/// Sell every fish in Captain Flarg's shop, which has to be open. Needs the [`SELL_REQUIRED`] entries.
+/// Sell every fish in Captain Flarg's shop, which has to be open: Sell All sells one kind of fish, so it's
+/// clicked for the first fish again and again. Needs the [`SELL_REQUIRED`] entries.
 pub(super) fn sell_fish(ctx: &mut Ctx) -> Step {
     let before = fishing_shop::points_shown(ctx)?;
     let mut watch = SaleWatch { last: before, ..SaleWatch::default() };
@@ -742,7 +753,7 @@ pub(super) fn sell_fish(ctx: &mut Ctx) -> Step {
         ctx.click_key("fishing_shop_sell_tab")?;
         ctx.sleep_ms(500)?;
     }
-    for _ in 0..ctx.cfg.fishing.sells_per_visit.max(1) {
+    for _ in 0..ctx.cfg.fishing.sell_all_rounds.max(1) {
         ctx.click_key("fishing_shop_first_fish")?;
         ctx.sleep_ms(250)?;
         ctx.click_key("fishing_shop_sell_all_button")?;
@@ -758,9 +769,6 @@ pub(super) fn sell_fish(ctx: &mut Ctx) -> Step {
         }
         if watch.over(fishing_shop::glance_at_points(ctx)?) {
             break;
-        }
-        if !ctx.cfg.fishing.sell_all {
-            continue;
         }
     }
     ctx.sold_fish = true;

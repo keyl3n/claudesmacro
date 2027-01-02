@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use crate::config::Config;
-use crate::config::calibration::Rect;
+use crate::config::calibration::{self, Rect};
 use crate::engine::Shared;
 use crate::events::SessionState;
 use crate::platform::capture::{self, Frame};
@@ -22,6 +22,8 @@ pub enum Abort {
     Stopped,
     /// A higher-priority task is waiting.
     Preempted,
+    /// The game joined a server again, so nothing is where the task left it.
+    Rejoined,
     Failed(String),
 }
 
@@ -30,6 +32,7 @@ impl std::fmt::Display for Abort {
         match self {
             Abort::Stopped => write!(f, "stopped"),
             Abort::Preempted => write!(f, "preempted by a higher-priority task"),
+            Abort::Rejoined => write!(f, "the game joined a server again in the middle of it"),
             Abort::Failed(m) => write!(f, "{m}"),
         }
     }
@@ -41,6 +44,11 @@ pub fn fail<T>(msg: impl Into<String>) -> Step<T> {
     Err(Abort::Failed(msg.into()))
 }
 
+/// Whether the game joined a server since a task started (see `Ctx::joins`).
+fn rejoined(at_start: Option<u32>, now: u32) -> bool {
+    at_start.is_some_and(|n| n != now)
+}
+
 pub struct Ctx {
     pub shared: Arc<Shared>,
     /// Config snapshot taken when the task started.
@@ -48,6 +56,8 @@ pub struct Ctx {
     epoch: u64,
     prio: u8,
     preemptible: bool,
+    /// How often the game had joined a server when the task started. `None`: the task gets it to join one.
+    joins: Option<u32>,
     critical: u32,
     /// Manual "Run now"/test tasks also run while the macro is stopped.
     pub manual: bool,
@@ -66,12 +76,14 @@ impl Ctx {
     pub fn new(shared: Arc<Shared>, prio: u8, preemptible: bool, manual: bool) -> Self {
         let cfg = shared.config.load_full();
         let epoch = shared.control.epoch();
+        let joins = Some(shared.state.read().joins);
         Self {
             shared,
             cfg,
             epoch,
             prio,
             preemptible,
+            joins,
             critical: 0,
             manual,
             win: None,
@@ -82,6 +94,12 @@ impl Ctx {
         }
     }
 
+    /// For the tasks that get Roblox into the game: a join doesn't end them.
+    pub fn joining(mut self) -> Self {
+        self.joins = None;
+        self
+    }
+
     fn epoch_ok(&self) -> Step {
         if self.shared.control.epoch() != self.epoch {
             return Err(Abort::Stopped);
@@ -89,7 +107,7 @@ impl Ctx {
         Ok(())
     }
 
-    /// Stop / pause / preemption check. Call between steps.
+    /// Stop / pause / rejoin / preemption check. Call between steps.
     pub fn checkpoint(&mut self) -> Step {
         self.epoch_ok()?;
         loop {
@@ -109,13 +127,16 @@ impl Ctx {
                 }
             }
         }
+        if rejoined(self.joins, self.shared.state.read().joins) {
+            return Err(Abort::Rejoined);
+        }
         if self.critical == 0 && self.preemptible && self.shared.control.pending() > self.prio {
             return Err(Abort::Preempted);
         }
         Ok(())
     }
 
-    /// Run `f` without preemption (Stop/Pause still apply).
+    /// Run `f` without preemption (Stop, Pause and a rejoin still apply).
     pub fn critical<T>(&mut self, f: impl FnOnce(&mut Self) -> Step<T>) -> Step<T> {
         self.critical += 1;
         let r = f(self);
@@ -242,12 +263,17 @@ impl Ctx {
         self.cfg.calibration.is_set(key)
     }
 
+    /// Fail if one of these places isn't set, and say which.
+    pub fn require_places(&self, keys: &[&str]) -> Step {
+        match keys.iter().find(|k| !self.has_key(k)) {
+            Some(key) => fail(calibration::not_set(key)),
+            None => Ok(()),
+        }
+    }
+
     pub fn point(&mut self, key: &str) -> Step<(i32, i32)> {
         let client = self.client()?;
-        self.cfg
-            .calibration
-            .point(key, client)
-            .ok_or_else(|| Abort::Failed(format!("'{key}' is not calibrated (Calibration tab)")))
+        self.cfg.calibration.point(key, client).ok_or_else(|| Abort::Failed(calibration::not_set(key)))
     }
 
     pub fn point_opt(&mut self, key: &str) -> Option<(i32, i32)> {
@@ -257,10 +283,7 @@ impl Ctx {
 
     pub fn region(&mut self, key: &str) -> Step<Rect> {
         let client = self.client()?;
-        self.cfg
-            .calibration
-            .region(key, client)
-            .ok_or_else(|| Abort::Failed(format!("'{key}' is not calibrated (Calibration tab)")))
+        self.cfg.calibration.region(key, client).ok_or_else(|| Abort::Failed(calibration::not_set(key)))
     }
 
     fn after_input(&self) {
@@ -270,6 +293,9 @@ impl Ctx {
     pub fn click_xy(&mut self, x: i32, y: i32) -> Step {
         self.checkpoint()?;
         self.ensure_focus()?;
+        if super::roll_question::is_at(self, x, y) {
+            return fail("the game is asking whether to equip or delete an aura you rolled, right where to click");
+        }
         input::click(x, y, Duration::from_millis(40));
         self.after_input();
         self.sleep_ms(80 + self.cfg.general.click_delay_ms as u64)
@@ -294,6 +320,27 @@ impl Ctx {
         input::tap(vk, Duration::from_millis(hold_ms));
         self.after_input();
         Ok(())
+    }
+
+    /// Tap keys that belong together, each followed by a wait (ms). Not even Stop comes in between, so keep it short.
+    pub fn tap_together(&mut self, keys: &[(&str, u64)]) -> Step {
+        let mut codes = Vec::new();
+        for (name, wait) in keys {
+            let vk = keys::vk_from_name(name).ok_or_else(|| Abort::Failed(format!("unknown key '{name}'")))?;
+            codes.push((vk, Duration::from_millis(*wait)));
+        }
+        self.checkpoint()?;
+        self.ensure_focus()?;
+        let w = self.window()?;
+        for (i, (vk, wait)) in codes.into_iter().enumerate() {
+            if i > 0 && !w.is_foreground() {
+                return fail("another window came to the front between two key presses");
+            }
+            input::tap(vk, Duration::from_millis(60));
+            std::thread::sleep(wait);
+        }
+        self.after_input();
+        self.checkpoint()
     }
 
     pub fn ctrl_a(&mut self) -> Step {
@@ -344,6 +391,11 @@ impl Ctx {
     /// log line.
     pub fn save_shot(&mut self, name: &str, why: &str) -> String {
         let Some(png) = self.screenshot_png() else { return String::new() };
+        self.save_png(&png, name, why)
+    }
+
+    /// [`Ctx::save_shot`] for a picture taken before.
+    pub fn save_png(&self, png: &[u8], name: &str, why: &str) -> String {
         let file = format!("{name}-{}-{why}.png", chrono::Local::now().format("%Y%m%d-%H%M%S"));
         let path = crate::util::data_subdir("logs").join(file);
         match std::fs::write(&path, png) {
@@ -355,5 +407,18 @@ impl Ctx {
     pub fn webhook_status(&mut self, title: &str, desc: &str, color: u32, screenshot: bool) {
         let png = if screenshot { self.screenshot_png() } else { None };
         self.shared.send_status(title, desc, color, png);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_join_ends_a_task() {
+        assert!(!rejoined(Some(2), 2));
+        assert!(rejoined(Some(2), 3));
+        // A relaunch, which waits for the join.
+        assert!(!rejoined(None, 3));
     }
 }

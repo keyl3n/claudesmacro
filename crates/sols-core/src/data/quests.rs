@@ -6,6 +6,8 @@ use std::sync::OnceLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use super::game_text::fix_k;
+
 /// What the macro does with a quest of this type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum QuestAction {
@@ -25,6 +27,8 @@ pub enum QuestHandler {
     Resonance,
     /// Deliver items to an NPC.
     Delivery,
+    /// Talk to Jester, which every visit to him does.
+    Jester,
     /// Cannot be automated (kill players, story/NPC visits).
     Never,
 }
@@ -130,14 +134,16 @@ pub const QUEST_TYPES: &[QuestType] = &[
         default_action: QuestAction::Dismiss,
     },
     QuestType {
+        id: "find_jester",
+        label: "Finding a person (talk to Jester)",
+        patterns: &[r"\bfinding\s*[ao]\s*person\b"],
+        handler: QuestHandler::Jester,
+        default_action: QuestAction::Accept,
+    },
+    QuestType {
         id: "npc_visit",
-        label: "NPC / location visits (Finding a person, Hidden cave...)",
-        patterns: &[
-            r"\bfinding\s*a\s*person\b",
-            r"\bto\s*the\s*temple\b",
-            r"\bhidden\s*cave\b",
-            r"\brumors?\s*about\s*a\s*witch\b",
-        ],
+        label: "NPC / location visits (Hidden cave, To the temple...)",
+        patterns: &[r"\bto\s*the\s*temple\b", r"\bhidden\s*cave\b", r"\brumors?\s*about\s*a\s*witch\b"],
         handler: QuestHandler::Never,
         default_action: QuestAction::Dismiss,
     },
@@ -183,7 +189,7 @@ fn compiled() -> &'static Vec<(usize, Vec<Regex>)> {
 
 /// Classify an OCR'd quest name (whitespace is collapsed first).
 pub fn classify(name: &str) -> &'static QuestType {
-    let text = name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let text = fix_k(name).split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
     for (i, res) in compiled() {
         if res.iter().any(|r| r.is_match(&text)) {
             return &QUEST_TYPES[*i];
@@ -192,14 +198,14 @@ pub fn classify(name: &str) -> &'static QuestType {
     &UNKNOWN
 }
 
-/// Lowercase letters/digits only ("Hell Breol<through" -> "hellbreolthrough").
+/// Lowercase letters/digits only ("Hell Breol<through" -> "hellbreokthrough").
 fn compact(s: &str) -> String {
-    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+    fix_k(s).chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
 /// Board quest names the macro knows, used to snap OCR-damaged names back to the real one.
 /// Player Hunt / NPC / tutorial names vary or aren't listed; those keep their OCR text.
-fn known_names() -> &'static Vec<String> {
+pub fn known_names() -> &'static Vec<String> {
     static N: OnceLock<Vec<String>> = OnceLock::new();
     N.get_or_init(|| {
         let mut v: Vec<String> = [
@@ -219,6 +225,9 @@ fn known_names() -> &'static Vec<String> {
             "Delivery III",
             "Delivery IV",
             "Delivery V",
+            "A symbol of luck #1",
+            "A symbol of luck #2",
+            "Finding a person",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -256,7 +265,17 @@ pub fn canonical_name(ocr: &str) -> Option<&'static str> {
             second = s;
         }
     }
-    if best_score >= 0.999 || (best_score >= MIN_SCORE && best_score - second >= MIN_MARGIN) { best } else { None }
+    if best_score >= 0.999 || (best_score >= MIN_SCORE && best_score - second >= MIN_MARGIN) {
+        return best;
+    }
+    // A message such as "Potion Auto Added" lies over the title. OCR often reads the game's "a" as "o".
+    let blurred = |s: &str| compact(s).replace('a', "o");
+    let text = blurred(text.as_str());
+    known_names()
+        .iter()
+        .filter(|n| text.len() >= blurred(n).len() + 8 && text.contains(&blurred(n)))
+        .max_by_key(|n| n.len())
+        .map(String::as_str)
 }
 
 /// Roman-numeral tier from a quest name ("Delivery IV" -> "IV").
@@ -338,6 +357,25 @@ mod tests {
         assert_eq!(classify("Legendary Hunt").id, "legendary_hunt");
         assert_eq!(classify("Legendary Fisher").id, "fishing");
         assert_eq!(classify("???").id, "unknown");
+    }
+
+    /// Names from 13 days of logs that weren't recognized.
+    #[test]
+    fn names_from_the_live_logs() {
+        for (read, name, id) in [
+            ("Finding o person", "Finding a person", "find_jester"),
+            ("A symbol of lucl< #2", "A symbol of luck #2", "lucky_clover"),
+            ("A symbol of luck #1", "A symbol of luck #1", "lucky_clover"),
+            ("Gond5torm Breol<through", "Sand Storm Breakthrough", "breakthrough"),
+            ("nurrq Alito Added A symbol of lucl< #2 wus outornutict111V added", "A symbol of luck #2", "lucky_clover"),
+            ("Aljrn Alito Arlrlerl Finding o person", "Finding a person", "find_jester"),
+        ] {
+            assert_eq!(canonical_name(read), Some(name));
+            assert_eq!(classify(read).id, id);
+            assert_eq!(classify(name).id, id);
+        }
+        assert_eq!(canonical_name("A symbol"), None);
+        assert_eq!(classify("Rumors about a witch").id, "npc_visit");
     }
 
     #[test]

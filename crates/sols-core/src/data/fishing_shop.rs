@@ -1,7 +1,13 @@
 //! What Captain Flarg's Fishing Shop sells on its Buy tab, read off the shop itself (December 2026;
 //! the wiki lists the same items and prices), and how its numbers are read.
 
+use super::game_text::digit;
 use super::merchants::first_number;
+
+/// How many kinds of fish there are, which is also the most Sell All has to be clicked to sell everything: it
+/// sells all fish of one kind. Common 15, uncommon 17, rare 12, legendary 12 (wiki "Fishing", January 2027).
+/// Trash isn't a fish to sell: the game pays Coins for it right away.
+pub const KINDS_OF_FISH: u32 = 56;
 
 /// Most units one purchase can buy. Larger amounts take several.
 pub const MAX_PER_PURCHASE: u32 = 1_000;
@@ -92,16 +98,9 @@ pub fn parse_points(text: &str) -> Option<u64> {
         .map(|g| {
             g.chars()
                 .map(|c| match c {
-                    '0'..='9' => Some(c.to_string()),
-                    'o' | 'O' => Some("0".into()),
-                    'l' | 'I' | 'i' | 'T' => Some("1".into()),
-                    'a' => Some("3".into()),
-                    's' | 'S' => Some("5".into()),
-                    'B' | 'ø' | 'Ø' => Some("8".into()),
-                    'g' => Some("9".into()),
                     'u' => Some("11".into()),
                     'n' => Some("71".into()),
-                    _ => None,
+                    c => digit(c).map(String::from),
                 })
                 .collect::<Option<String>>()
         })

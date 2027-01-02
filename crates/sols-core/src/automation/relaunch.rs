@@ -6,6 +6,7 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
+use chrono::Utc;
 use parking_lot::Mutex;
 
 use crate::config::calibration::Rect;
@@ -14,7 +15,9 @@ use crate::events::SessionState;
 use crate::platform::{capture, listener};
 use crate::roblox::{launcher, links, process};
 use crate::tracking::stats::Stat;
+use crate::watchdog::{Failed, pause_after};
 
+use super::control::RunState;
 use super::ctx::{Abort, Ctx, Step, fail};
 
 fn internet_ok(ctx: &Ctx) -> bool {
@@ -27,8 +30,17 @@ fn internet_ok(ctx: &Ctx) -> bool {
         .unwrap_or(false)
 }
 
-fn in_game(ctx: &Ctx) -> bool {
-    ctx.session() == SessionState::InGame
+/// In the game, after a join that came later than the `before`th one (`None`: any join will do).
+///
+/// Right after Roblox was closed and started again, the session can still be the old client's: the log thread only
+/// notices every 5 seconds whether Roblox runs.
+fn joined(before: Option<u32>, joins: u32, session: SessionState) -> bool {
+    session == SessionState::InGame && before.is_none_or(|n| joins != n)
+}
+
+fn in_game(ctx: &Ctx, before: Option<u32>) -> bool {
+    let st = ctx.shared.state.read();
+    joined(before, st.joins, st.session)
 }
 
 /// Is the green Start button visible near its calibrated point (FishSol probes ~0x82FF95)?
@@ -85,13 +97,13 @@ fn try_window_mode(ctx: &mut Ctx) -> Step {
     }
 }
 
-/// Wait for the game to start by itself, then click Start until in game.
-fn get_into_game(ctx: &mut Ctx, timeout: Duration) -> Step<bool> {
+/// Wait for the game to start by itself, then click Start until in game (see [`joined`] for `before`).
+fn get_into_game(ctx: &mut Ctx, before: Option<u32>, timeout: Duration) -> Step<bool> {
     let start = Instant::now();
     let auto_wait = Duration::from_secs(ctx.cfg.relaunch.start_wait_s as u64);
     ctx.status("Waiting for the game to start");
     while start.elapsed() < auto_wait {
-        if in_game(ctx) {
+        if in_game(ctx, before) {
             return Ok(true);
         }
         ctx.sleep_ms(500)?;
@@ -100,7 +112,7 @@ fn get_into_game(ctx: &mut Ctx, timeout: Duration) -> Step<bool> {
     try_window_mode(ctx)?;
     let mut clicks = 0;
     while start.elapsed() < timeout {
-        if in_game(ctx) {
+        if in_game(ctx, before) {
             return Ok(true);
         }
         if ctx.has_key("reconnect_start_button") {
@@ -114,7 +126,7 @@ fn get_into_game(ctx: &mut Ctx, timeout: Duration) -> Step<bool> {
             }
             clicks += 1;
         } else if clicks == 0 {
-            ctx.warn("'reconnect_start_button' is not calibrated; using UI navigation keys instead");
+            ctx.warn("The Start button on the title screen isn't set (Calibration page, General group). Using UI navigation keys instead");
             clicks += 1;
         }
         // Last resort every ~40 s: UI navigation (backslash) to the Play button.
@@ -126,13 +138,13 @@ fn get_into_game(ctx: &mut Ctx, timeout: Duration) -> Step<bool> {
             }
         }
         for _ in 0..8 {
-            if in_game(ctx) {
+            if in_game(ctx, before) {
                 return Ok(true);
             }
             ctx.sleep_ms(500)?;
         }
     }
-    Ok(in_game(ctx))
+    Ok(in_game(ctx, before))
 }
 
 /// Sober handles the link it was started with right after it finishes starting, and joins within a
@@ -197,21 +209,20 @@ fn form(url: &str) -> &str {
     url.split(['?', '&']).next().unwrap_or(url)
 }
 
-/// The client is alive but stuck on the title screen.
+/// The client is alive but stuck on the title screen. If it stays there, the watchdog relaunches.
 pub fn press_start_in_place(ctx: &mut Ctx) -> Step {
-    if in_game(ctx) {
+    if in_game(ctx, None) {
         return Ok(());
     }
     if ctx.window().is_err() {
         return fail("Roblox window not found");
     }
-    if get_into_game(ctx, Duration::from_secs(60))? {
+    if get_into_game(ctx, None, Duration::from_secs(60))? {
         ctx.log("Back in game after pressing Start");
         ctx.moved = true;
         Ok(())
     } else {
-        ctx.shared.queue_task(super::TaskKind::Relaunch { reason: "stuck in the main menu".into() }, false);
-        fail("still in the main menu after 60 s; relaunching")
+        fail("still in the main menu after 60 s")
     }
 }
 
@@ -219,7 +230,7 @@ pub fn relaunch(ctx: &mut Ctx, reason: &str) -> Step {
     let link = ctx.cfg.general.private_server_link.clone();
     let deep = links::deep_links(&link);
     if deep.is_empty() {
-        return fail("cannot relaunch: set a valid private server link (General tab)");
+        return fail("cannot relaunch: set a valid private server link (General page)");
     }
     ctx.shared.state.write().relaunching = true;
     let result = (|| -> Step {
@@ -243,11 +254,7 @@ pub fn relaunch(ctx: &mut Ctx, reason: &str) -> Step {
             ctx.sleep_ms(15_000)?;
         }
         close_roblox(ctx)?;
-        {
-            let mut st = ctx.shared.state.write();
-            st.in_limbo = false;
-            st.fishing_shop_open = false;
-        }
+        ctx.shared.state.write().left_server();
         let mut forms = deep.clone();
         if let Some(i) = LAST_GOOD.lock().as_ref().and_then(|good| forms.iter().position(|u| u == good)) {
             let good = forms.remove(i);
@@ -312,10 +319,10 @@ pub fn relaunch(ctx: &mut Ctx, reason: &str) -> Step {
                     SoberLink::Closed => return fail("Sober closed before it joined the server"),
                 }
             }
-            launched = Some(url.clone());
+            launched = Some((url.clone(), before.1));
             break;
         }
-        let Some(url) = launched else {
+        let Some((url, joins)) = launched else {
             // A Sober that ignored its link was closed, so the watchdog starts it again later.
             return fail(if started {
                 "Sober started but didn't join the server from any form of the private server link"
@@ -323,7 +330,7 @@ pub fn relaunch(ctx: &mut Ctx, reason: &str) -> Step {
                 "Roblox did not start after launching the private server link"
             });
         };
-        if !get_into_game(ctx, total)? {
+        if !get_into_game(ctx, Some(joins), total)? {
             return fail("could not get past the title screen");
         }
         *LAST_GOOD.lock() = Some(url);
@@ -336,6 +343,7 @@ pub fn relaunch(ctx: &mut Ctx, reason: &str) -> Step {
     };
     match &result {
         Ok(()) => {
+            ctx.shared.state.write().relaunch_failed = None;
             ctx.stat(Stat::Relaunch);
             ctx.moved = true;
             ctx.log("Rejoined the private server");
@@ -350,11 +358,39 @@ pub fn relaunch(ctx: &mut Ctx, reason: &str) -> Step {
             }
         }
         Err(Abort::Failed(e)) => {
+            let times = {
+                let mut st = ctx.shared.state.write();
+                let times = st.relaunch_failed.map_or(0, |f| f.times) + 1;
+                st.relaunch_failed = Some(Failed { times, last: Utc::now() });
+                times
+            };
+            let mut text = e.clone();
+            if ctx.cfg.relaunch.enabled && ctx.shared.control.state() == RunState::Running {
+                let pause = pause_after(times, &ctx.cfg.relaunch).num_seconds().max(0) as u64;
+                let next = format!("Next try in {}", crate::util::fmt_duration(pause));
+                ctx.log(&next);
+                text = format!("{text}\n{next}.");
+            }
             if ctx.cfg.webhook.status_messages {
-                ctx.webhook_status("Relaunch failed", e, STATUS_RED, false);
+                ctx.webhook_status("Relaunch failed", &text, STATUS_RED, false);
             }
         }
         Err(_) => {}
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_old_clients_session_is_no_join() {
+        assert!(!joined(Some(3), 3, SessionState::InGame));
+        assert!(!joined(Some(3), 4, SessionState::Joining));
+        assert!(joined(Some(3), 4, SessionState::InGame));
+        // Pressing Start in a client that's already on the server.
+        assert!(joined(None, 3, SessionState::InGame));
+        assert!(!joined(None, 3, SessionState::Menu));
+    }
 }

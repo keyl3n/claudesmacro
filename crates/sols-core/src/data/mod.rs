@@ -1,9 +1,12 @@
 //! Static Sol's RNG knowledge used by the macro.
 
+pub mod anniversary;
 pub mod auras;
 pub mod biomes;
 pub mod daily_quests;
+pub mod fischl;
 pub mod fishing_shop;
+pub mod game_text;
 pub mod items;
 pub mod merchants;
 pub mod quests;

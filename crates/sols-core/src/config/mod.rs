@@ -14,8 +14,9 @@ use serde::{Deserialize, Serialize};
 pub use calibration::Calibration;
 
 use crate::automation::schedule;
+use crate::data::{biomes, daily_quests, fischl, fishing_shop, merchants, quests};
 use crate::platform::keys::{self, KeyCombo};
-use crate::data::{biomes, daily_quests, fishing_shop, merchants, quests};
+use crate::util::{Saved, load_saved};
 
 /// Who to mention in a Discord message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -85,6 +86,9 @@ pub struct GeneralConfig {
     pub launch_roblox_on_start: bool,
     /// Look for a newer version of ClaudesMacro on every startup.
     pub check_updates: bool,
+    /// How many screenshots of problems and recordings of lost fish stay in the logs folder (0: all).
+    pub keep_screenshots: u32,
+    pub keep_reels: u32,
 }
 
 impl Default for GeneralConfig {
@@ -100,6 +104,8 @@ impl Default for GeneralConfig {
             anti_afk: AntiAfkConfig::default(),
             launch_roblox_on_start: true,
             check_updates: true,
+            keep_screenshots: 200,
+            keep_reels: 20,
         }
     }
 }
@@ -224,6 +230,18 @@ pub enum MerchantSource {
     Both,
 }
 
+impl MerchantSource {
+    /// Whether arrivals noticed that way count.
+    pub fn accepts(self, seen_in: crate::events::MerchantSource) -> bool {
+        use crate::events::MerchantSource as Seen;
+        match self {
+            Self::Both => true,
+            Self::Logs => seen_in == Seen::Logs,
+            Self::ChatOcr => seen_in == Seen::ChatOcr,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct MerchantRule {
@@ -268,6 +286,9 @@ pub struct AutoBuyConfig {
     pub screenshot: bool,
     /// Merchant -> item -> rule (every item each merchant can stock).
     pub items: BTreeMap<String, BTreeMap<String, BuyRule>>,
+    /// Merchant -> everything they can stock, the most important first: what to buy first when they have several
+    /// ticked items.
+    pub order: BTreeMap<String, Vec<String>>,
     /// Item -> what to exchange at the Jester for points, before buying from him.
     pub jester_exchange: BTreeMap<String, ExchangeRule>,
 }
@@ -279,6 +300,7 @@ impl Default for AutoBuyConfig {
             webhook_summary: true,
             screenshot: false,
             items: BTreeMap::new(),
+            order: BTreeMap::new(),
             jester_exchange: BTreeMap::new(),
         };
         c.normalize();
@@ -287,15 +309,30 @@ impl Default for AutoBuyConfig {
 }
 
 impl AutoBuyConfig {
-    /// One rule per item the merchants can stock (and nothing else).
+    /// One rule and one place in the order per item the merchants can stock (and nothing else).
     fn normalize(&mut self) {
-        self.items.retain(|m, _| merchants::lookup(m).is_some_and(|i| i.name == m.as_str()));
+        let known = |m: &str| merchants::lookup(m).is_some_and(|i| i.name == m);
+        self.items.retain(|m, _| known(m));
+        self.order.retain(|m, _| known(m));
         for m in merchants::MERCHANTS {
             let rules = self.items.entry(m.name.to_string()).or_default();
             rules.retain(|item, _| m.shop.iter().any(|i| i.name == item.as_str()));
             for i in m.shop {
                 rules.entry(i.name.to_string()).or_default();
             }
+            // Until the user changes it, and for items a later version adds: the most expensive first. Those come
+            // less often, and cheap ones bought first could leave too little for them.
+            let mut by_price: Vec<&merchants::ShopItem> = m.shop.iter().collect();
+            by_price.sort_by_key(|i| std::cmp::Reverse(i.price));
+            let order = self.order.entry(m.name.to_string()).or_default();
+            let mut names: Vec<&str> = Vec::new();
+            let chosen = order.iter().filter_map(|n| m.shop.iter().find(|i| i.name.eq_ignore_ascii_case(n.trim())));
+            for i in chosen.chain(by_price) {
+                if !names.contains(&i.name) {
+                    names.push(i.name);
+                }
+            }
+            *order = names.into_iter().map(String::from).collect();
         }
         self.jester_exchange.retain(|item, _| merchants::exchange_item(item).is_some());
         for i in merchants::JESTER_EXCHANGE {
@@ -305,6 +342,12 @@ impl AutoBuyConfig {
 
     pub fn buy_rule(&self, merchant: &str, item: &str) -> Option<&BuyRule> {
         self.items.get(merchant)?.get(item).filter(|r| r.buy)
+    }
+
+    /// The ticked items of a merchant, the most important first.
+    pub fn wanted(&self, merchant: &str) -> Vec<&str> {
+        let order = self.order.get(merchant).into_iter().flatten();
+        order.map(String::as_str).filter(|item| self.buy_rule(merchant, item).is_some()).collect()
     }
 
     pub fn wants_to_buy(&self, merchant: &str) -> bool {
@@ -335,8 +378,12 @@ pub struct MerchantConfig {
     pub ocr_interval_s: u32,
     /// Chat OCR: fuzzy match threshold (0..1).
     pub ocr_threshold: f32,
-    /// Ignore repeat detections of the same merchant within this many seconds.
-    pub dedupe_s: u32,
+    /// Ignore repeat detections of the same merchant within this many seconds. Merchants come at least 15
+    /// minutes apart.
+    pub repeat_after_s: u32,
+    /// The same setting up to v1.4.0, when its default of 600 was too short; moved by [`Config::normalize`].
+    #[serde(rename = "dedupe_s", skip_serializing)]
+    pub legacy_dedupe_s: Option<u32>,
     pub auto_buy: AutoBuyConfig,
 }
 
@@ -357,7 +404,8 @@ impl Default for MerchantConfig {
             include_link: true,
             ocr_interval_s: 10,
             ocr_threshold: 0.80,
-            dedupe_s: 600,
+            repeat_after_s: 900,
+            legacy_dedupe_s: None,
             auto_buy: AutoBuyConfig::default(),
         }
     }
@@ -601,6 +649,25 @@ impl Default for MemoryMatchConfig {
     }
 }
 
+/// Spinning the Christmas Roulette for Snowflakes (see `automation::roulette`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RouletteConfig {
+    pub enabled: bool,
+    pub every_min: f32,
+    /// Spins per visit, 0 = until the Snowflakes are used up.
+    pub max_spins: u32,
+    /// Post what was won to the webhook.
+    pub webhook_result: bool,
+}
+
+impl Default for RouletteConfig {
+    fn default() -> Self {
+        // Snowflakes for about three spins come in within two hours.
+        Self { enabled: false, every_min: 120.0, max_spins: 0, webhook_result: true }
+    }
+}
+
 /// Offering biome items at the Grail of Resonance (see `quest_board::resonance`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -730,6 +797,114 @@ impl Default for ScheduleConfig {
     }
 }
 
+/// What to pay with at Fischl's, who takes Coins as well as Points.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PayWith {
+    /// The better deal, by [`FischlConfig::coins_per_point`]. The other one if there isn't enough for that.
+    #[default]
+    Cheaper,
+    Coins,
+    Points,
+    /// Points only if there aren't enough Coins.
+    CoinsFirst,
+    /// Coins only if there aren't enough Points.
+    PointsFirst,
+}
+
+impl PayWith {
+    pub const ALL: [Self; 5] = [Self::Cheaper, Self::Coins, Self::Points, Self::CoinsFirst, Self::PointsFirst];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cheaper => "The better deal",
+            Self::Coins => "Only Coins",
+            Self::Points => "Only Points",
+            Self::CoinsFirst => "Coins, or else Points",
+            Self::PointsFirst => "Points, or else Coins",
+        }
+    }
+}
+
+/// Whether to buy one of Fischl's items.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct FischlRule {
+    pub buy: bool,
+    pub pay_with: PayWith,
+}
+
+/// Buying from Fischl once a day (see `automation::fischl`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct FischlConfig {
+    pub enabled: bool,
+    /// How many Coins a Point is worth to you, for [`PayWith::Cheaper`].
+    pub coins_per_point: u64,
+    /// Never go below these.
+    pub keep_coins: u64,
+    pub keep_points: u64,
+    /// Post what was bought to the webhook.
+    pub webhook_summary: bool,
+    /// Attach a screenshot of the shop to that message.
+    pub screenshot: bool,
+    /// Item -> rule (everything she can have).
+    pub items: BTreeMap<String, FischlRule>,
+    /// Everything she can have, the most important first: what to buy first.
+    pub order: Vec<String>,
+}
+
+impl Default for FischlConfig {
+    fn default() -> Self {
+        let mut c = Self {
+            enabled: false,
+            coins_per_point: 250,
+            keep_coins: 0,
+            keep_points: 0,
+            webhook_summary: true,
+            screenshot: false,
+            items: BTreeMap::new(),
+            order: Vec::new(),
+        };
+        c.normalize();
+        c
+    }
+}
+
+impl FischlConfig {
+    /// One rule and one place in the order per item she can have (and nothing else).
+    fn normalize(&mut self) {
+        self.items.retain(|name, _| fischl::lookup(name).is_some());
+        for i in fischl::ITEMS {
+            self.items.entry(i.name.to_string()).or_default();
+        }
+        // Like the merchants': until the user changes it, the most expensive ones come first.
+        let mut by_price: Vec<&fischl::FischlItem> = fischl::ITEMS.iter().collect();
+        by_price.sort_by_key(|i| std::cmp::Reverse(i.coins));
+        let chosen = self.order.iter().filter_map(|n| fischl::lookup(n.trim()));
+        let mut names: Vec<&str> = Vec::new();
+        for i in chosen.chain(by_price) {
+            if !names.contains(&i.name) {
+                names.push(i.name);
+            }
+        }
+        self.order = names.into_iter().map(String::from).collect();
+    }
+
+    /// The rule for an item that's ticked.
+    pub fn rule(&self, item: &str) -> Option<FischlRule> {
+        self.items.get(item).copied().filter(|r| r.buy)
+    }
+
+    /// The ticked items, the most important first.
+    pub fn wanted(&self) -> Vec<&str> {
+        self.order.iter().map(String::as_str).filter(|i| self.rule(i).is_some()).collect()
+    }
+
+    pub fn wants_to_buy(&self) -> bool {
+        self.items.values().any(|r| r.buy)
+    }
+}
+
 /// What to buy of one item at Captain Flarg's Fishing Shop.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
@@ -796,8 +971,11 @@ pub struct FishingConfig {
     pub walk_to_spot: bool,
     pub sell_enabled: bool,
     pub casts_before_sell: u32,
-    pub sells_per_visit: u32,
-    pub sell_all: bool,
+    /// How many times to select the first fish and click Sell All, at most: once per kind of fish.
+    pub sell_all_rounds: u32,
+    /// The same setting up to v1.4.0, when its default of 15 left fish unsold; moved by [`Config::normalize`].
+    #[serde(rename = "sells_per_visit", skip_serializing)]
+    pub legacy_sells_per_visit: Option<u32>,
     /// Shortest time between two clicks while reeling. Each click pushes the bar's tip right, so
     /// clicking faster than the game shows the result overshoots the target zone.
     pub reel_click_gap_ms: u32,
@@ -818,8 +996,8 @@ impl Default for FishingConfig {
             walk_to_spot: true,
             sell_enabled: true,
             casts_before_sell: 15,
-            sells_per_visit: 15,
-            sell_all: true,
+            sell_all_rounds: fishing_shop::KINDS_OF_FISH,
+            legacy_sells_per_visit: None,
             reel_click_gap_ms: 70,
             reel_max_s: 20.0,
             bite_timeout_s: 31,
@@ -862,6 +1040,8 @@ pub struct StorageUpgradeConfig {
     pub min_coins: u64,
     /// Never go below this many Coins.
     pub keep_coins: u64,
+    /// Go below it when the storage is full.
+    pub spend_kept_when_full: bool,
     /// The most one upgrade may cost (0 = any price).
     pub max_price: u64,
     /// Post what was bought to the webhook.
@@ -878,6 +1058,7 @@ impl Default for StorageUpgradeConfig {
             max_per_visit: 1,
             min_coins: 0,
             keep_coins: 0,
+            spend_kept_when_full: false,
             max_price: 0,
             webhook_summary: true,
             screenshot: false,
@@ -1055,6 +1236,7 @@ pub struct RelaunchConfig {
     pub start_timeout_s: u32,
     /// Wait this long for a new RobloxPlayerBeta.exe after launching the link.
     pub process_timeout_s: u32,
+    /// Wait this long after a relaunch failed. Longer after each further one (see `watchdog::pause_after`).
     pub cooldown_s: u32,
     /// Seconds in the main menu before the Start button is pressed for us.
     pub menu_stuck_s: u32,
@@ -1129,6 +1311,8 @@ pub const PATH_SLOTS: &[(&str, &str)] = &[
     ("jake", "Spawn -> Jake"),
     ("obby", "Spawn -> through the obby to the finish (daily quest)"),
     ("memory_match", "Spawn -> Memory Match stand"),
+    ("christmas_roulette", "Spawn -> Christmas Roulette"),
+    ("fischl", "Spawn -> Fischl"),
     ("eden", "Limbo: where you arrive -> Eden"),
 ];
 
@@ -1165,6 +1349,9 @@ pub struct PathsConfig {
     /// alignment when that slot is recorded. Missing = no turn. The turn is stored in the path
     /// file, so changing this only affects new recordings.
     pub camera_turn_px: BTreeMap<String, i32>,
+    /// New recordings are made with the camera looking straight down, so that the macro can check its position on
+    /// the way.
+    pub record_from_above: bool,
 }
 
 /// At the default alignment the Quest Board cannot be opened; facing the other way it can.
@@ -1177,6 +1364,7 @@ impl Default for PathsConfig {
             slots: PATH_SLOTS.iter().map(|(s, _)| (s.to_string(), s.to_string())).collect(),
             speed_multiplier: 1.0,
             camera_turn_px: [("quest_board".to_string(), QUEST_BOARD_DEFAULT_TURN_PX)].into(),
+            record_from_above: false,
         }
     }
 }
@@ -1200,6 +1388,8 @@ pub struct Config {
     pub quest_board: QuestBoardConfig,
     pub grail: GrailConfig,
     pub memory_match: MemoryMatchConfig,
+    pub roulette: RouletteConfig,
+    pub fischl: FischlConfig,
     pub crafting: CraftingConfig,
     pub workshop: WorkshopConfig,
     pub schedule: ScheduleConfig,
@@ -1219,17 +1409,15 @@ impl Config {
     }
 
     /// Load `data/config.json`, or defaults (first run) with the default calibration preset queued.
-    pub fn load() -> Result<Config> {
-        let path = Self::path();
-        match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                let mut cfg: Config =
-                    serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+    pub fn load() -> Config {
+        match load_saved::<Config>(&Self::path()) {
+            Saved::Read(mut cfg) => {
                 cfg.normalize();
-                Ok(cfg)
+                cfg
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::first_run()),
-            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+            Saved::Missing => Self::first_run(),
+            // Not a new install, so don't ask about the tutorial.
+            Saved::Broken => Config { offer_tutorial: false, ..Self::first_run() },
         }
     }
 
@@ -1279,7 +1467,14 @@ impl Config {
         for m in merchants::MERCHANTS {
             self.merchants.rules.entry(m.name.to_string()).or_default();
         }
+        if let Some(s) = self.merchants.legacy_dedupe_s.take().filter(|s| *s != 600) {
+            self.merchants.repeat_after_s = s;
+        }
         self.merchants.auto_buy.normalize();
+        self.fischl.normalize();
+        if let Some(n) = self.fishing.legacy_sells_per_visit.take().filter(|n| *n != 15) {
+            self.fishing.sell_all_rounds = n;
+        }
         self.fishing.auto_buy.normalize();
         for q in quests::QUEST_TYPES {
             self.quest_board.actions.entry(q.id.to_string()).or_insert(q.default_action);
@@ -1372,7 +1567,15 @@ impl Config {
                 Some(combo) if self.hotkeys.uses(&combo) => {
                     out.push("Auras: the clip hotkey is one of the macro's own hotkeys (General page).".into())
                 }
-                Some(_) => {}
+                Some(combo) => {
+                    if let Some(what) = combo.in_roblox() {
+                        let key = self.auras.clip.hotkey.trim();
+                        out.push(format!(
+                            "Auras: the clip hotkey {key} also {what}. Choose another one here and in the recorder, \
+                             for example Alt+F10."
+                        ));
+                    }
+                }
             }
         }
         if self.grail.enabled && self.grail.biomes.is_empty() {
@@ -1459,6 +1662,49 @@ mod tests {
     }
 
     #[test]
+    fn merchant_items_have_an_order() {
+        let load = |json: &str| {
+            let mut cfg: Config = serde_json::from_str(json).unwrap();
+            cfg.normalize();
+            cfg.merchants.auto_buy
+        };
+        // The most expensive first until the user changes it.
+        let d = load("{}");
+        assert_eq!(d.order["Mari"][..3], ["Void Coin", "Lucky Penny", "Gear A"]);
+        for m in merchants::MERCHANTS {
+            assert_eq!(d.order[m.name].len(), m.shop.len());
+        }
+        // What the user put first stays first, unknown and repeated names go, and the rest follows.
+        let ab = load(
+            r#"{"merchants":{"auto_buy":{
+            "items":{"Mari":{"Gear B":{"buy":true},"Void Coin":{"buy":true},"Lucky Potion":{"buy":true}}},
+            "order":{"Mari":["Gear B","Rainbow Syrup"," lucky potion","Gear B"],"Nobody":["Gear A"]}}}}"#,
+        );
+        assert_eq!(ab.order["Mari"][..3], ["Gear B", "Lucky Potion", "Void Coin"]);
+        assert_eq!(ab.order["Mari"].len(), merchants::MARI_SHOP.len());
+        assert!(!ab.order.contains_key("Nobody"));
+        assert_eq!(ab.wanted("Mari"), ["Gear B", "Lucky Potion", "Void Coin"]);
+        assert!(ab.wanted("Rin").is_empty() && ab.wanted("Nobody").is_empty());
+    }
+
+    #[test]
+    fn fischl_has_one_rule_and_place_per_item() {
+        let json = r#"{"fischl":{"order":["Rage Potion","Gone Potion","Rage Potion"],"items":{
+            "Rage Potion":{"buy":true,"pay_with":"Points"},"Mixed Potion":{"buy":true},"Gone Potion":{"buy":true}}}}"#;
+        let mut cfg: Config = serde_json::from_str(json).unwrap();
+        cfg.normalize();
+        let f = &cfg.fischl;
+        assert_eq!((f.items.len(), f.order.len()), (fischl::ITEMS.len(), fischl::ITEMS.len()));
+        // The user's own order first, then the most expensive ones.
+        assert_eq!(f.order[..3], ["Rage Potion", "Pump King's Blood", "Oblivion Potion"]);
+        assert_eq!(f.wanted(), ["Rage Potion", "Mixed Potion"]);
+        assert_eq!(f.rule("Rage Potion").map(|r| r.pay_with), Some(PayWith::Points));
+        assert_eq!(f.rule("Mixed Potion").map(|r| r.pay_with), Some(PayWith::Cheaper));
+        assert!(f.rule("Lucky Potion").is_none() && f.rule("Gone Potion").is_none());
+        assert!(f.wants_to_buy() && !FischlConfig::default().wants_to_buy());
+    }
+
+    #[test]
     fn fishing_shop_has_one_rule_per_item() {
         let mut cfg: Config = serde_json::from_str(
             r#"{"fishing":{"casts_before_sell":180,"auto_buy":{"enabled":true,"items":{
@@ -1520,6 +1766,49 @@ mod tests {
         let mut again: Config = serde_json::from_str(&json).unwrap();
         again.normalize();
         assert_eq!(again, cfg);
+    }
+
+    #[test]
+    fn merchants_count_only_from_the_chosen_source() {
+        use crate::events::MerchantSource as Seen;
+        let accepted = |s: MerchantSource| [Seen::Logs, Seen::ChatOcr].map(|seen| s.accepts(seen));
+        assert_eq!(accepted(MerchantSource::Logs), [true, false]);
+        assert_eq!(accepted(MerchantSource::ChatOcr), [false, true]);
+        assert_eq!(accepted(MerchantSource::Both), [true, true]);
+    }
+
+    #[test]
+    fn the_old_repeat_filter_is_replaced_unless_it_was_changed() {
+        let load = |json: &str| {
+            let mut cfg: Config = serde_json::from_str(json).unwrap();
+            cfg.normalize();
+            cfg
+        };
+        assert_eq!(load(r#"{"merchants":{"dedupe_s":600}}"#).merchants.repeat_after_s, 900);
+        assert_eq!(load(r#"{"merchants":{"dedupe_s":120}}"#).merchants.repeat_after_s, 120);
+        assert_eq!(load("{}").merchants.repeat_after_s, 900);
+        // 600 can still be chosen.
+        let json = serde_json::to_string(&load(r#"{"merchants":{"repeat_after_s":600}}"#)).unwrap();
+        assert!(!json.contains("dedupe_s"));
+        assert_eq!(load(&json).merchants.repeat_after_s, 600);
+    }
+
+    #[test]
+    fn the_old_sell_limit_is_replaced_unless_it_was_changed() {
+        let load = |json: &str| {
+            let mut cfg: Config = serde_json::from_str(json).unwrap();
+            cfg.normalize();
+            cfg
+        };
+        let rounds = |json: &str| load(json).fishing.sell_all_rounds;
+        assert_eq!(rounds("{}"), fishing_shop::KINDS_OF_FISH);
+        // "Use Sell All" is gone; a file that still has it loads.
+        assert_eq!(rounds(r#"{"fishing":{"sells_per_visit":15,"sell_all":true}}"#), fishing_shop::KINDS_OF_FISH);
+        assert_eq!(rounds(r#"{"fishing":{"sells_per_visit":30}}"#), 30);
+        // 15 can still be chosen.
+        let json = serde_json::to_string(&load(r#"{"fishing":{"sell_all_rounds":15}}"#)).unwrap();
+        assert!(!json.contains("sells_per_visit"));
+        assert_eq!(rounds(&json), 15);
     }
 
     #[test]
@@ -1606,5 +1895,15 @@ mod tests {
         assert!(cfg.biomes.rule_for("WINDY").notify_start);
         assert_eq!(cfg.quest_board.action_for("player_hunt"), quests::QuestAction::Dismiss);
         assert_eq!(cfg.merchants.asset_ids.get("18247420806").map(String::as_str), Some("Jester"));
+    }
+
+    #[test]
+    fn a_clip_hotkey_that_roblox_uses() {
+        let mut cfg = Config::default();
+        cfg.auras.clip.enabled = true;
+        for (hotkey, warns) in [("F9", true), ("F11", true), ("F10", false), ("Alt+F10", false), ("Alt+F9", false)] {
+            cfg.auras.clip.hotkey = hotkey.into();
+            assert_eq!(cfg.validate().iter().any(|w| w.contains("clip hotkey")), warns, "{hotkey}");
+        }
     }
 }

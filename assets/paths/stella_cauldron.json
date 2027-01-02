@@ -1,0 +1,361 @@
+{
+ "version": 1,
+ "name": "stella_cauldron",
+ "vip": true,
+ "created": "ClaudesMacro v2.0.0 default",
+ "note": "Spawn -> Stella's cauldron, over the bridge and through her cave (after reset + camera/zoom normalization, VIP speed, no aura). Tested in the game on 2027-01-01.",
+ "camera_turn_px": 360,
+ "recorded_aura": "_None_",
+ "events": [
+  {
+   "t": 0.0,
+   "type": "key_down",
+   "key": "w"
+  },
+  {
+   "t": 2.403926,
+   "type": "key_up",
+   "key": "w"
+  },
+  {
+   "t": 2.947912,
+   "type": "key_down",
+   "key": "d"
+  },
+  {
+   "t": 5.809861,
+   "type": "key_up",
+   "key": "d"
+  },
+  {
+   "t": 5.951904,
+   "type": "key_down",
+   "key": "w"
+  },
+  {
+   "t": 8.104836,
+   "type": "key_up",
+   "key": "w"
+  },
+  {
+   "t": 8.497907,
+   "type": "key_down",
+   "key": "d"
+  },
+  {
+   "t": 9.827817,
+   "type": "key_up",
+   "key": "d"
+  },
+  {
+   "t": 10.104816,
+   "type": "key_down",
+   "key": "w"
+  },
+  {
+   "t": 11.057652,
+   "type": "key_up",
+   "key": "w"
+  },
+  {
+   "t": 11.342822,
+   "type": "key_down",
+   "key": "a"
+  },
+  {
+   "t": 12.134803,
+   "type": "key_up",
+   "key": "a"
+  },
+  {
+   "t": 12.413799,
+   "type": "key_down",
+   "key": "s"
+  },
+  {
+   "t": 13.896783,
+   "type": "key_up",
+   "key": "s"
+  },
+  {
+   "t": 14.10987,
+   "type": "key_down",
+   "key": "w"
+  },
+  {
+   "t": 15.245745,
+   "type": "key_down",
+   "key": "space"
+  },
+  {
+   "t": 15.338766,
+   "type": "key_up",
+   "key": "space"
+  },
+  {
+   "t": 16.75477,
+   "type": "key_up",
+   "key": "w"
+  },
+  {
+   "t": 16.934768,
+   "type": "key_down",
+   "key": "d"
+  },
+  {
+   "t": 18.519729,
+   "type": "key_up",
+   "key": "d"
+  },
+  {
+   "t": 18.688057,
+   "type": "key_down",
+   "key": "w"
+  },
+  {
+   "t": 19.401707,
+   "type": "key_down",
+   "key": "space"
+  },
+  {
+   "t": 19.496692,
+   "type": "key_up",
+   "key": "space"
+  },
+  {
+   "t": 20.381698,
+   "type": "key_up",
+   "key": "w"
+  },
+  {
+   "t": 20.776691,
+   "type": "key_down",
+   "key": "d"
+  },
+  {
+   "t": 21.30668,
+   "type": "key_up",
+   "key": "d"
+  },
+  {
+   "t": 21.563682,
+   "type": "key_down",
+   "key": "w"
+  },
+  {
+   "t": 23.025633,
+   "type": "key_up",
+   "key": "w"
+  },
+  {
+   "t": 23.201664,
+   "type": "key_down",
+   "key": "d"
+  },
+  {
+   "t": 25.090634,
+   "type": "key_up",
+   "key": "d"
+  },
+  {
+   "t": 25.21862,
+   "type": "key_down",
+   "key": "w"
+  },
+  {
+   "t": 25.625638,
+   "type": "key_up",
+   "key": "w"
+  },
+  {
+   "t": 25.854637,
+   "type": "key_down",
+   "key": "d"
+  },
+  {
+   "t": 26.051614,
+   "type": "key_up",
+   "key": "d"
+  },
+  {
+   "t": 26.293627,
+   "type": "key_down",
+   "key": "w"
+  },
+  {
+   "t": 27.305572,
+   "type": "key_up",
+   "key": "w"
+  },
+  {
+   "t": 27.554833,
+   "type": "key_down",
+   "key": "d"
+  },
+  {
+   "t": 28.603577,
+   "type": "key_up",
+   "key": "d"
+  },
+  {
+   "t": 28.803611,
+   "type": "key_down",
+   "key": "w"
+  },
+  {
+   "t": 30.262731,
+   "type": "key_up",
+   "key": "w"
+  },
+  {
+   "t": 30.750552,
+   "type": "key_down",
+   "key": "a"
+  },
+  {
+   "t": 32.065538,
+   "type": "key_up",
+   "key": "a"
+  },
+  {
+   "t": 32.318542,
+   "type": "key_down",
+   "key": "w"
+  },
+  {
+   "t": 32.884531,
+   "type": "key_down",
+   "key": "space"
+  },
+  {
+   "t": 32.975557,
+   "type": "key_up",
+   "key": "space"
+  },
+  {
+   "t": 33.701536,
+   "type": "key_up",
+   "key": "w"
+  },
+  {
+   "t": 33.958517,
+   "type": "key_down",
+   "key": "a"
+  },
+  {
+   "t": 36.005481,
+   "type": "key_up",
+   "key": "a"
+  },
+  {
+   "t": 36.312486,
+   "type": "key_down",
+   "key": "w"
+  },
+  {
+   "t": 38.040461,
+   "type": "key_down",
+   "key": "space"
+  },
+  {
+   "t": 38.153529,
+   "type": "key_up",
+   "key": "space"
+  },
+  {
+   "t": 39.170455,
+   "type": "key_up",
+   "key": "w"
+  },
+  {
+   "t": 39.625457,
+   "type": "key_down",
+   "key": "d"
+  },
+  {
+   "t": 39.635446,
+   "type": "key_down",
+   "key": "space"
+  },
+  {
+   "t": 39.88346,
+   "type": "key_up",
+   "key": "space"
+  },
+  {
+   "t": 40.036429,
+   "type": "key_up",
+   "key": "d"
+  },
+  {
+   "t": 40.859424,
+   "type": "key_down",
+   "key": "d"
+  },
+  {
+   "t": 41.209417,
+   "type": "key_down",
+   "key": "space"
+  },
+  {
+   "t": 41.296438,
+   "type": "key_up",
+   "key": "space"
+  },
+  {
+   "t": 41.813434,
+   "type": "key_up",
+   "key": "d"
+  },
+  {
+   "t": 42.290432,
+   "type": "key_down",
+   "key": "space"
+  },
+  {
+   "t": 42.304439,
+   "type": "key_down",
+   "key": "w"
+  },
+  {
+   "t": 42.525425,
+   "type": "key_up",
+   "key": "space"
+  },
+  {
+   "t": 42.686416,
+   "type": "key_up",
+   "key": "w"
+  },
+  {
+   "t": 43.294406,
+   "type": "key_down",
+   "key": "d"
+  },
+  {
+   "t": 45.739416,
+   "type": "key_up",
+   "key": "d"
+  },
+  {
+   "t": 46.027384,
+   "type": "key_down",
+   "key": "w"
+  },
+  {
+   "t": 48.116865,
+   "type": "key_up",
+   "key": "w"
+  },
+  {
+   "t": 49.60432,
+   "type": "key_down",
+   "key": "d"
+  },
+  {
+   "t": 50.379315,
+   "type": "key_up",
+   "key": "d"
+  }
+ ]
+}

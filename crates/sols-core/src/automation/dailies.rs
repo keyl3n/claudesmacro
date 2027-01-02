@@ -17,14 +17,13 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::CraftJob;
 use crate::config::calibration::Rect;
 use crate::data::daily_quests::{self, DailyAction, DailyWork};
 use crate::discord::messages::{STATUS_GREY, STATUS_RED};
 use crate::platform::capture::{Frame, rgb_close};
 use crate::platform::ocr::OcrOptions;
 use crate::tracking::stats::Stat;
-use crate::util::{atomic_write, data_dir, unix_now};
+use crate::util::{atomic_write, data_dir, load_saved, unix_now};
 
 use super::ctx::{Abort, Ctx, Step, fail};
 use super::tasks::TaskKind;
@@ -56,7 +55,7 @@ struct DayState {
     no_free_rerolls: bool,
     /// Quests (text without progress numbers) whose work is finished today.
     done: Vec<String>,
-    /// Quest -> fish caught / obby runs done so far for it.
+    /// Quest -> potions used / fish caught / obby runs done so far for it.
     progress: BTreeMap<String, u32>,
     /// Quest -> unix time of the last failed attempt.
     failed_at: BTreeMap<String, i64>,
@@ -71,9 +70,12 @@ fn state_path() -> std::path::PathBuf {
 }
 
 fn load() -> DayState {
-    let st: DayState =
-        std::fs::read_to_string(state_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    if st.day == today() { st } else { DayState { day: today(), ..DayState::default() } }
+    let st: DayState = load_saved(&state_path()).or_default();
+    if st.day != today() {
+        return DayState { day: today(), ..DayState::default() };
+    }
+    // An older version may have saved a title as OCR misread it.
+    DayState { done: st.done.iter().map(|t| daily_quests::title(t)).collect(), ..st }
 }
 
 fn save(st: &DayState) {
@@ -92,15 +94,6 @@ pub const SEASON_PASS_REQUIRED: &[&str] =
     &["menu_button", "season_pass_open_button", "season_pass_claim_all_button", "season_pass_close_button"];
 /// Calibration entries claiming the daily login reward can't run without.
 pub const DAILY_REWARD_REQUIRED: &[&str] = &[DAILY_REWARDS_TITLE, DAILY_REWARDS_CLAIM, DAILY_REWARDS_CLOSE];
-
-fn require(ctx: &Ctx, keys: &[&str]) -> Step {
-    for k in keys {
-        if !ctx.has_key(k) {
-            return fail(format!("'{k}' is not calibrated (Calibration tab)"));
-        }
-    }
-    Ok(())
-}
 
 fn obby_path_ready(ctx: &Ctx) -> bool {
     paths::exists(ctx.cfg.paths.slots.get("obby").map(String::as_str).unwrap_or("obby"))
@@ -326,18 +319,39 @@ fn wants_reroll(ctx: &Ctx, row: &Row) -> bool {
 }
 
 pub fn claim_dailies(ctx: &mut Ctx) -> Step {
-    require(ctx, CLAIM_REQUIRED)?;
+    ctx.require_places(CLAIM_REQUIRED)?;
     ctx.require_in_game()?;
     ctx.focus()?;
     guard(ctx)?;
     ctx.status("Claiming daily quests");
-    ctx.click_key("quest_menu")?;
-    ctx.sleep_ms(700)?;
+    let mut st = load();
+    // Its button also closes the quest menu, so another task mustn't cut in while it's open.
+    let rows = ctx.critical(|ctx| {
+        ui::open_menu(ctx, "quest_menu")?;
+        ctx.sleep_ms(700)?;
+        let rows = claim_slots(ctx, &mut st);
+        if !matches!(rows, Err(Abort::Stopped | Abort::Rejoined)) {
+            guard(ctx)?;
+            ctx.click_key("quest_menu")?;
+            ctx.sleep_ms(400)?;
+            ctx.shared.state.write().menu_open = false;
+        }
+        rows
+    })?;
+    ctx.stat(Stat::DailiesRun);
+    ctx.log("Daily quest claim pass done");
+    if ctx.cfg.dailies.do_quests {
+        plan(ctx, &rows, &mut st);
+    }
+    Ok(())
+}
+
+/// In the open quest menu: claim what's finished, reroll what's unwanted, and return the quests as they are then.
+fn claim_slots(ctx: &mut Ctx, st: &mut DayState) -> Step<Vec<Option<Row>>> {
     if ctx.cfg.dailies.screenshot {
         ctx.webhook_status("Daily quests", "Quest menu before claiming.", STATUS_GREY, true);
     }
     let read = ctx.cfg.dailies.do_quests && ctx.shared.ocr.status().is_ok();
-    let mut st = load();
     let mut rows: Vec<Option<Row>> = Vec::new();
     for (slot, button) in QUEST_KEYS.iter().enumerate() {
         guard(ctx)?;
@@ -349,7 +363,7 @@ pub fn claim_dailies(ctx: &mut Ctx) -> Step {
         // Reroll unwanted quests while free rerolls last (a reroll can land on another unwanted one).
         for _ in 0..3 {
             let Some(old) = row.clone().filter(|r| wants_reroll(ctx, r)) else { break };
-            if !try_reroll(ctx, &mut st, slot)? {
+            if !try_reroll(ctx, st, slot)? {
                 break;
             }
             ctx.sleep_ms(800)?;
@@ -364,15 +378,7 @@ pub fn claim_dailies(ctx: &mut Ctx) -> Step {
         }
         rows.push(row);
     }
-    guard(ctx)?;
-    ctx.click_key("quest_menu")?;
-    ctx.sleep_ms(400)?;
-    ctx.stat(Stat::DailiesRun);
-    ctx.log("Daily quest claim pass done");
-    if ctx.cfg.dailies.do_quests {
-        plan(ctx, &rows, &mut st);
-    }
-    Ok(())
+    Ok(rows)
 }
 
 /// Decide what to do with each quest that was read, and queue the work.
@@ -397,6 +403,12 @@ fn plan(ctx: &mut Ctx, rows: &[Option<Row>], st: &mut DayState) {
         if row.complete && !st.done.contains(&key) {
             st.done.push(key.clone());
         }
+        // What the game counts is right, also for what the user did by hand.
+        if let DailyWork::UseItem { amount: n, .. } | DailyWork::Fish { count: n } | DailyWork::Obby { count: n } = work
+            && row.progress.is_some_and(|(_, total)| total == n)
+        {
+            st.progress.insert(key.clone(), n - daily_quests::left(n, row.progress));
+        }
         let plan = match ctx.cfg.dailies.action_for(t.id) {
             DailyAction::Skip => "skipped".to_string(),
             _ if st.done.contains(&key) => "done".to_string(),
@@ -404,7 +416,7 @@ fn plan(ctx: &mut Ctx, rows: &[Option<Row>], st: &mut DayState) {
             DailyAction::Do => match &work {
                 DailyWork::Impossible => "the macro can't do this one: left undone".to_string(),
                 DailyWork::Obby { .. } if !obby_path_ready(ctx) => {
-                    "record the 'obby' path (Paths tab) to do this one: left undone".to_string()
+                    "record the 'obby' path (Paths page) to do this one: left undone".to_string()
                 }
                 DailyWork::Passive => describe(&work),
                 _ if st.failed_at.get(&key).is_some_and(|t| now - t < RETRY_AFTER_S) => {
@@ -438,16 +450,14 @@ pub fn work(ctx: &mut Ctx, quest: &str) -> Step {
         DailyWork::Passive | DailyWork::Impossible => return Ok(()),
         DailyWork::UseItem { item, amount } => {
             ctx.require_in_game()?;
-            match ui::use_item(ctx, item, *amount) {
+            let used = st.progress.get(quest).copied().unwrap_or(0);
+            match ui::use_item(ctx, item, amount.saturating_sub(used).max(1)) {
                 Ok(true) => Ok(()),
                 Ok(false) => fail(format!("{item} was not found in the inventory")),
                 Err(e) => Err(e),
             }
         }
-        DailyWork::Craft { potion } => crafting::craft(
-            ctx,
-            vec![CraftJob { enabled: true, potion: potion.clone(), cycles: 1, ..CraftJob::default() }],
-        ),
+        DailyWork::Craft { potion } => crafting::craft_once(ctx, potion),
         DailyWork::Fish { count } => fish(ctx, quest, *count, &mut st),
         DailyWork::Obby { count } => obby(ctx, quest, *count, &mut st),
     };
@@ -503,7 +513,7 @@ fn fish(ctx: &mut Ctx, quest: &str, count: u32, st: &mut DayState) -> Step {
 /// Run the recorded 'obby' path (spawn -> through the obby to the finish) `count` times.
 fn obby(ctx: &mut Ctx, quest: &str, count: u32, st: &mut DayState) -> Step {
     if !obby_path_ready(ctx) {
-        return fail("record the 'obby' path first (Paths tab)");
+        return fail("record the 'obby' path first (Paths page)");
     }
     ctx.require_in_game()?;
     ctx.moved = true;
@@ -521,21 +531,25 @@ fn obby(ctx: &mut Ctx, quest: &str, count: u32, st: &mut DayState) -> Step {
 }
 
 pub fn claim_season_pass(ctx: &mut Ctx) -> Step {
-    require(ctx, SEASON_PASS_REQUIRED)?;
+    ctx.require_places(SEASON_PASS_REQUIRED)?;
     ctx.require_in_game()?;
     ctx.focus()?;
     ctx.status("Claiming season pass rewards");
-    ctx.click_key("menu_button")?;
-    ctx.sleep_ms(700)?;
-    ctx.click_key("season_pass_open_button")?;
-    ctx.sleep_ms(1200)?;
-    ctx.click_key("season_pass_claim_all_button")?;
-    ctx.sleep_ms(1500)?;
-    if ctx.cfg.season_pass.screenshot {
-        ctx.webhook_status("Season Pass", "Claimed all available rewards.", STATUS_GREY, true);
-    }
-    ctx.click_key("season_pass_close_button")?;
-    ctx.sleep_ms(500)?;
+    ctx.critical(|ctx| {
+        ui::open_menu(ctx, "menu_button")?;
+        ctx.sleep_ms(700)?;
+        ctx.click_key("season_pass_open_button")?;
+        ctx.sleep_ms(1200)?;
+        ctx.click_key("season_pass_claim_all_button")?;
+        ctx.sleep_ms(1500)?;
+        if ctx.cfg.season_pass.screenshot {
+            ctx.webhook_status("Season Pass", "Claimed all available rewards.", STATUS_GREY, true);
+        }
+        ctx.click_key("season_pass_close_button")?;
+        ctx.sleep_ms(500)?;
+        ctx.shared.state.write().menu_open = false;
+        Ok(())
+    })?;
     ctx.stat(Stat::SeasonPassRun);
     ctx.log("Season pass claim pass done");
     Ok(())
@@ -577,7 +591,7 @@ fn daily_rewards_open(ctx: &mut Ctx) -> Step<bool> {
 /// The Daily Rewards (login reward) window: the game opens it after the daily reset at 00:00 UTC
 /// (and when joining a server on a new day). If it is open, click its Claim button and close it.
 pub fn claim_daily_reward(ctx: &mut Ctx) -> Step {
-    require(ctx, DAILY_REWARD_REQUIRED)?;
+    ctx.require_places(DAILY_REWARD_REQUIRED)?;
     ctx.require_in_game()?;
     ctx.focus()?;
     ctx.status("Looking for the Daily Rewards window");

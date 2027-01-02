@@ -201,6 +201,10 @@ pub fn task_running(label: &str) -> Value {
     embed(&format!("Running: {label}"), "", STATUS_YELLOW)
 }
 
+pub fn task_paused(label: &str) -> Value {
+    embed(&format!("Paused: {label}"), "A more urgent task cut in. This one goes on after it.", STATUS_YELLOW)
+}
+
 pub fn task_finished(label: &str, result: &Result<(), Abort>) -> Value {
     let (title, desc, color) = task_result(label, result);
     embed(&title, &desc, color)
@@ -215,6 +219,9 @@ pub fn task_result(label: &str, result: &Result<(), Abort>) -> (String, String, 
         }
         Err(Abort::Preempted) => {
             ("interrupted", "A higher-priority task needed the game. Run it again later.", STATUS_YELLOW)
+        }
+        Err(Abort::Rejoined) => {
+            ("interrupted", "The game joined a server again in the middle of it. Run it again.", STATUS_YELLOW)
         }
         Err(Abort::Failed(m)) => ("failed", m.as_str(), STATUS_RED),
     };

@@ -19,6 +19,7 @@ strsim.workspace = true
 semver.workspace = true
 sha2.workspace = true
 image.workspace = true
+base64.workspace = true
 reqwest.workspace = true
 tungstenite.workspace = true
 tracing.workspace = true
@@ -35,7 +36,9 @@ libc.workspace = true
 # Sober (the Roblox client on Linux) is an X11 window in an X11 session (x11rb) and a Wayland window
 # in a Wayland session (the others).
 [target.'cfg(target_os = "linux")'.dependencies]
+async-io.workspace = true
 evdev.workspace = true
+futures-lite.workspace = true
 libloading.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
@@ -47,4 +50,7 @@ zbus.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics.workspace = true
 core-foundation.workspace = true
+objc2.workspace = true
+objc2-core-foundation.workspace = true
+block2.workspace = true
 foreign-types.workspace = true

@@ -27,6 +27,7 @@ pub enum Section {
     Fishing,
     Quests,
     MemoryMatch,
+    Christmas,
     Crafting,
     Schedule,
     Relaunch,
@@ -59,6 +60,7 @@ pub const SECTIONS: &[(&str, &[(Section, &str)])] = &[
             (Section::Fishing, "Fishing"),
             (Section::Quests, "Quests"),
             (Section::MemoryMatch, "Memory Match"),
+            (Section::Christmas, "Christmas"),
             (Section::Crafting, "Crafting"),
             (Section::Schedule, "Schedule"),
             (Section::Relaunch, "Relaunch"),
@@ -133,6 +135,8 @@ pub struct App {
     pub offer_tutorial: bool,
     /// The update check, its prompt, and an update in progress.
     pub update: update::Updater,
+    /// The button that asks whether to go on (see `widgets::ask_first`).
+    pub asking: Option<String>,
     /// The "unsaved changes, exit anyway?" dialog is open.
     confirm_exit: bool,
     /// The user confirmed exiting; let the next close request through.
@@ -213,6 +217,7 @@ impl App {
             tutorial: None,
             offer_tutorial,
             update: Default::default(),
+            asking: None,
             confirm_exit: false,
             allow_close: false,
             disconnecting: false,
@@ -389,7 +394,10 @@ impl App {
                 self.show_changes = !shown;
                 self.changes_window_in = self.here;
             }
-            if dirty {
+            // The Start button saves first, but the hotkey and the Discord bot start with what was saved.
+            if dirty && self.engine.run_state() != RunState::Stopped {
+                ui.strong("The macro doesn't use your unsaved changes yet");
+            } else if dirty {
                 ui.weak("Unsaved changes");
             }
             if self.here == WindowId::Main {
@@ -456,6 +464,7 @@ impl App {
             Section::Fishing => tabs::automation::fishing(self, ui),
             Section::Quests => tabs::automation::quests(self, ui, st),
             Section::MemoryMatch => tabs::planned::memory_match(self, ui),
+            Section::Christmas => tabs::planned::christmas(self, ui),
             Section::Crafting => tabs::automation::crafting(self, ui),
             Section::Schedule => tabs::planned::schedule(self, ui),
             Section::Relaunch => tabs::automation::relaunch(self, ui, st),

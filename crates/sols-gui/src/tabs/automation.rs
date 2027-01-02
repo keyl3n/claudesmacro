@@ -1,11 +1,12 @@
 use egui::Ui;
-use sols_core::automation::{TaskKind, redeem};
+use sols_core::automation::{TaskKind, quest_board, redeem};
 use sols_core::config::{
     AutoAddState, BiomeItems, CraftJob, IdleActivity, IntervalItemRule, ItemUse, WorkshopJob, WorkshopTab,
 };
+use sols_core::data::anniversary::Anniversary;
 use sols_core::data::biomes;
 use sols_core::data::daily_quests::{self, DailyAction};
-use sols_core::data::fishing_shop;
+use sols_core::data::fishing_shop::{self, KINDS_OF_FISH};
 use sols_core::data::quests::{self, QuestAction};
 use sols_core::data::recipes::STELLA_CRAFTABLES;
 use sols_core::data::workshop;
@@ -109,6 +110,19 @@ pub fn general(app: &mut App, ui: &mut Ui) {
             sols_core::platform::open_folder(&dir);
         }
     });
+    let g = &mut app.draft.general;
+    ui.horizontal(|ui| {
+        ui.label("Keep the newest");
+        ui.add(egui::DragValue::new(&mut g.keep_screenshots).range(0..=10_000));
+        ui.label("screenshots of problems and");
+        ui.add(egui::DragValue::new(&mut g.keep_reels).range(0..=1_000));
+        ui.label("recordings of lost fish");
+    });
+    help(
+        ui,
+        "They're in the logs folder, and older ones are deleted once a day. 0 keeps all of them. To keep a single one, \
+         move it to another folder.",
+    );
 }
 
 pub fn items(app: &mut App, ui: &mut Ui) {
@@ -248,6 +262,10 @@ pub fn items(app: &mut App, ui: &mut Ui) {
     tutorial::mark(ui, Spot::TimedItems, top);
 
     let top = tutorial::top(ui);
+    anniversary(app, ui);
+    tutorial::mark(ui, Spot::Anniversary, top);
+
+    let top = tutorial::top(ui);
     section_title(ui, "Test");
     ui.horizontal(|ui| {
         item_field(ui, &mut app.test_item, 200.0);
@@ -264,6 +282,38 @@ pub fn items(app: &mut App, ui: &mut Ui) {
     let top = tutorial::top(ui);
     codes(app, ui);
     tutorial::mark(ui, Spot::Codes, top);
+}
+
+/// Items page: the potions that are all named "???".
+fn anniversary(app: &mut App, ui: &mut Ui) {
+    section_title(ui, "??? potions");
+    ui.colored_label(
+        ui.visuals().warn_fg_color,
+        "The macro isn't always accurate and may use one of your ??? potions by accident. It checks the description of \
+         every item before it presses Use, but a misread text or a wrong click is still possible.",
+    );
+    egui::Grid::new("anniversary_potions").num_columns(3).striped(true).show(ui, |ui| {
+        for (potion, effect) in [
+            (Anniversary::Third, "x2 total luck for 24 hours"),
+            (Anniversary::First, "x2 final luck for a week, but not during some events"),
+        ] {
+            ui.label(potion.name());
+            ui.weak(effect);
+            let rules = &mut app.draft.items.interval_rules;
+            let listed = rules.iter().any(|r| Anniversary::from_name(&r.item) == Some(potion));
+            let add = ui.add_enabled(!listed, egui::Button::new("Keep active").small());
+            if add.on_hover_text("Adds a timer that uses the next one when the last one is over").clicked() {
+                rules.push(IntervalItemRule { item: potion.name().into(), ..Default::default() });
+            }
+            ui.end_row();
+        }
+    });
+    help(
+        ui,
+        "You can also choose them by these names like any other item, for example to use one when a rare biome starts. \
+         Only one of them works at a time, so the macro doesn't use another one until the last one it used is over. \
+         The white one (2nd Anniversary) doesn't do anything anymore and is never used.",
+    );
 }
 
 /// Items page: offering biome items at the Grail of Resonance.
@@ -293,8 +343,9 @@ fn grail(app: &mut App, ui: &mut Ui) {
     });
     help(
         ui,
-        "Walks to the Grail with the 'grail' path and offers one. It uses the item up. The path is long and has to be \
-         recorded on the Paths page first; press Play there and check that it still ends at the Grail.",
+        "Walks to the Grail with the 'grail' path and offers one. It uses the item up. The walk takes about two and a \
+         half minutes; press Play on the Paths page once and check that it ends at the Grail. Windy, Snowy and Rainy \
+         are often over before the character is there. The macro then stops the walk and keeps the item.",
     );
 }
 
@@ -440,11 +491,20 @@ pub fn fishing(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.label("Sell after");
         ui.add(egui::DragValue::new(&mut c.casts_before_sell).range(1..=500));
-        ui.label("catches; up to");
-        ui.add(egui::DragValue::new(&mut c.sells_per_visit).range(1..=100));
-        ui.label("sells per visit");
+        ui.label("catches");
     });
-    ui.checkbox(&mut c.sell_all, "Use Sell All");
+    ui.horizontal(|ui| {
+        ui.label("Select the first fish and click Sell All up to");
+        ui.add(egui::DragValue::new(&mut c.sell_all_rounds).range(1..=500));
+        ui.label("times per visit");
+    });
+    help(
+        ui,
+        &format!(
+            "Sell All sells every fish of one kind, and there are {KINDS_OF_FISH} kinds. The macro stops earlier when \
+             your Fish Points don't go up anymore."
+        ),
+    );
     egui::Grid::new("fishing_timing").num_columns(2).show(ui, |ui| {
         ui.label("Time between reel clicks (ms)")
             .on_hover_text("Shortest gap between two clicks. The macro also waits until the screen shows a click lifting the tip before it clicks again.");
@@ -596,7 +656,7 @@ pub fn quests(app: &mut App, ui: &mut Ui, st: &SharedState) {
                 app.engine.run_now(TaskKind::SeasonPass);
             }
         });
-        help(ui, "Calibrate the Season Pass button, Claim All and close button first.");
+        help(ui, "Uses the Season Pass entries on the Calibration page.");
     }
     tutorial::mark(ui, Spot::SeasonPass, top);
     let top = tutorial::top(ui);
@@ -622,6 +682,7 @@ pub fn quests(app: &mut App, ui: &mut Ui, st: &SharedState) {
     let top = tutorial::top(ui);
     section_title(ui, "Quest board");
     {
+        let no_jester = quest_board::jester_blocker(&app.draft.merchants, &app.engine.config().calibration);
         let q = &mut app.draft.quest_board;
         ui.horizontal(|ui| {
             ui.checkbox(&mut q.enabled, "Visit the quest board every");
@@ -643,7 +704,8 @@ pub fn quests(app: &mut App, ui: &mut Ui, st: &SharedState) {
             "Needs the 'quest_board' path and the Quest Board calibration, including its Close button (the board is \
              closed after every visit, and before the next reset if a visit was stopped halfway). Accepted quests are completed by normal play \
              (hunts, breakthroughs, meditation), by fishing, or by the Grail/NPC helpers when their paths exist. \
-             Only quest types set to Dismiss are dismissed. The game allows 3 quests at once, so once 3 are accepted \
+             \"Finding a person\" is finished by the next visit to Jester, and dismissed if the macro doesn't visit him. \
+             Of the others, only quest types set to Dismiss are dismissed. The game allows 3 quests at once, so once 3 are accepted \
              the rest stay on the board until a slot frees up. Quests that cannot be completed with your setup yet (or \
              whose tier is not allowed) are also left on the board for a later visit. Accepted quests that are still \
              not completed after 24 hours are dismissed.",
@@ -669,6 +731,11 @@ pub fn quests(app: &mut App, ui: &mut Ui, st: &SharedState) {
                 ui.end_row();
             }
         });
+        if let Some(why) = no_jester
+            && q.actions.get("find_jester") == Some(&QuestAction::Accept)
+        {
+            ui.weak(format!("\"Finding a person\" is dismissed for now: {why}."));
+        }
         if !st.active_quests.is_empty() {
             ui.label(format!(
                 "Accepted ({}/3): {}",
@@ -702,7 +769,8 @@ pub fn crafting(app: &mut App, ui: &mut Ui) {
     section_title(ui, "Stella's cauldron");
     help(
         ui,
-        "Needs the 'stella_cauldron' path and the Crafting calibration (search box, first slot, Add Everything, Craft).",
+        "Record the walk to Stella's cauldron on the Paths page first. The places are in the Crafting group on the \
+         Calibration page.",
     );
     ui.horizontal(|ui| {
         ui.checkbox(&mut c.enabled, "Craft on a schedule");
@@ -838,7 +906,7 @@ pub fn relaunch(app: &mut App, ui: &mut Ui, st: &SharedState) {
     help(
         ui,
         "Relaunches into the private server (General page) when Roblox closes, when a disconnect is not recovered in \
-         time, or when the client sits in the main menu. Teleport-related log lines (reason 285) are ignored.",
+         time, or when Roblox stays outside the game or in the main menu. Teleport-related log lines (reason 285) are ignored.",
     );
     ui.checkbox(&mut c.enabled, "Relaunch Roblox automatically");
     egui::Grid::new("relaunch").num_columns(2).show(ui, |ui| {
@@ -856,6 +924,10 @@ pub fn relaunch(app: &mut App, ui: &mut Ui, st: &SharedState) {
         ui.end_row();
         ui.label("Wait for Roblox to start (s)");
         ui.add(egui::DragValue::new(&mut c.process_timeout_s).range(20..=300));
+        ui.end_row();
+        ui.label("Wait before trying a failed relaunch again (s)");
+        ui.add(egui::DragValue::new(&mut c.cooldown_s).range(10..=900))
+            .on_hover_text("After each further failure in a row it waits longer, up to 15 minutes.");
         ui.end_row();
     });
     if ui.button("Relaunch now").clicked() {
